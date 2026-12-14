@@ -558,7 +558,7 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
     // can both pass the isClosed() guard and both insert a booking. The DB unique
     // partial index on bookings(customer_id/provider_id) is the final safety net,
     // but the transaction ensures we re-read status inside the lock window.
-    await db.transaction(async (tx) => {
+    const committedBooking = await db.transaction(async (tx) => {
       for (const subjectId of [...new Set([neg.customerId, neg.providerId])].sort()) {
         await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`active-work:${subjectId}`}, 0))`);
       }
@@ -657,22 +657,27 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
           .set({ bookingId: newBookingId })
           .where(eq(negotiationsTable.id, String(req.params.id)));
 
-        emitToUser(neg.customerId, "booking:updated", { booking });
-        emitToUser(neg.providerId, "booking:new", { booking });
-        emitToRole("admin", "admin:event", { type: "booking:new" });
-
-        notifyUser({
-          userId: neg.customerId,
-          title: "Booking Confirmed!",
-          body: `Your ${neg.service} booking is confirmed at Rs. ${finalPrice}/hour${finalTravellingCharge ? ` + Rs. ${finalTravellingCharge} travel` : ""}`,
-          type: "booking",
-          link: `/bookings/${newBookingId}`,
-          data: { bookingId: newBookingId },
-        
-          email: { category: "booking" },
-        }).catch(() => undefined);
+        return booking;
       }
     });
+
+    if (committedBooking) {
+      const booking = committedBooking;
+      emitToUser(neg.customerId, "booking:updated", { booking });
+      emitToUser(neg.providerId, "booking:new", { booking });
+      emitToRole("admin", "admin:event", { type: "booking:new" });
+
+      notifyUser({
+        userId: neg.customerId,
+        title: "Booking Confirmed!",
+        body: `Your ${neg.service} booking is confirmed at Rs. ${finalPrice}/hour${finalTravellingCharge ? ` + Rs. ${finalTravellingCharge} travel` : ""}`,
+        type: "booking",
+        link: `/bookings/${newBookingId}`,
+        data: { bookingId: newBookingId },
+      
+        email: { category: "booking" },
+      }).catch(() => undefined);
+    }
 
     const updated = await db.query.negotiationsTable.findFirst({
       where: eq(negotiationsTable.id, String(req.params.id)),
