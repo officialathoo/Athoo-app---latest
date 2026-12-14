@@ -897,7 +897,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     emitToUser(providerId, "booking:new", { booking: sanitizeBookingForViewer(createdBooking, "provider", providerId) });
     emitToUser(userId, "booking:updated", { booking: sanitizeBookingForViewer(createdBooking, "customer", userId) });
     // Broadcast to all admin sockets so the live admin dashboard updates without polling.
-    emitToRole("admin", "admin:event", { type: "booking:new", booking: createdBooking });
+    emitToRole("admin", "admin:event", { type: "booking:new" });
     notifyUser({
       userId: providerId,
       title: "New booking request",
