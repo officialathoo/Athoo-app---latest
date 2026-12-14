@@ -224,23 +224,34 @@ router.post("/:chatId/messages", requireAuth, async (req: AuthRequest, res: Resp
       fileName: mediaUrl ? safeUploadName(String(req.body?.fileName || mediaUrl.split("/").pop() || "attachment")) : null,
       deliveryStatus: "sent", clientMessageId,
     };
-    const inserted = await db.insert(messagesTable).values(message).onConflictDoNothing().returning();
-    if (!inserted.length) {
-      const duplicate = await db.query.messagesTable.findFirst({ where: and(
-        eq(messagesTable.chatId, chatId), eq(messagesTable.senderId, userId), eq(messagesTable.clientMessageId, clientMessageId),
-      ) });
-      if (duplicate) return res.json({ message: duplicate, duplicate: true });
-      return res.status(409).json({ error: "Message could not be committed" });
-    }
-
     const recipientId = chat.participant1Id === userId ? chat.participant2Id : chat.participant1Id;
-    await db.update(chatsTable).set({
+    const result = await db.transaction(async (tx) => {
+      await tx.execute(sql`select id from chats where id = ${chatId} for update`);
+      const current = await tx.query.chatsTable.findFirst({ where: eq(chatsTable.id, chatId) });
+      if (!current || !isParticipant(current, userId)) return { kind: "unavailable" as const };
+      if (current.isLocked) return { kind: "locked" as const, reason: current.lockedReason };
+      const inserted = await tx.insert(messagesTable).values(message).onConflictDoNothing().returning();
+      if (!inserted.length) {
+        const duplicate = await tx.query.messagesTable.findFirst({ where: and(
+          eq(messagesTable.chatId, chatId), eq(messagesTable.senderId, userId), eq(messagesTable.clientMessageId, clientMessageId),
+        ) });
+        return { kind: "duplicate" as const, duplicate };
+      }
+      await tx.update(chatsTable).set({
       lastMessage: normalizedText || "Attachment", lastMessageAt: new Date(), updatedAt: new Date(),
       ...(chat.participant1Id === recipientId ? { participant1HiddenAt: null } : { participant2HiddenAt: null }),
       ...(chat.participant1Id === userId
         ? { participant1HiddenAt: null, participant1Name: senderName }
         : { participant2HiddenAt: null, participant2Name: senderName }),
     }).where(eq(chatsTable.id, chatId));
+      return { kind: "inserted" as const };
+    });
+    if (result.kind === "unavailable") return res.status(403).json({ error: "Chat unavailable" });
+    if (result.kind === "locked") return res.status(423).json({ error: result.reason || "This conversation is locked by Athoo support" });
+    if (result.kind === "duplicate") {
+      if (result.duplicate) return res.json({ message: result.duplicate, duplicate: true });
+      return res.status(409).json({ error: "Message could not be committed" });
+    }
 
     const liveRecipientConnections = emitToUser(recipientId, "chat:message", { message, chatId });
     if (liveRecipientConnections > 0) {
