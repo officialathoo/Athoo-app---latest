@@ -306,13 +306,10 @@ function AccountChatProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         [chatId]: [...(prev[chatId] || []), optimisticMsg],
       }));
-      setChats((prev) =>
-        prev.map((c) => c.id === chatId ? { ...c, lastMessage: text, lastMessageAt: new Date().toISOString() } : c)
-      );
-
       try {
         const res = await api.sendMessage(chatId, text, clientMessageId);
         const confirmedMsg = res.message as Message;
+        setChats((prev) => prev.map((chat) => chat.id === chatId && (!chat.lastMessageAt || Date.parse(chat.lastMessageAt) <= Date.parse(confirmedMsg.createdAt)) ? { ...chat, lastMessage: confirmedMsg.text, lastMessageAt: confirmedMsg.createdAt } : chat));
         // Replace the optimistic message with the confirmed server message.
         setMessages((prev) => {
           const arr = prev[chatId] || [];
