@@ -1315,10 +1315,11 @@ router.get("/users/:id", requireAuth, async (req: AuthRequest, res: Response) =>
 
     // Public profile responses must never inherit newly added private database columns.
     if (user.isBlocked || user.isDeactivated || user.accountStatus === "deleted" || user.role === "admin") {
-      return res.status(404).json({ error: "User not found" });
+      res.status(404).json({ error: "User not found" });
+      return;
     }
     const profile = toPublicProvider(user);
-    if (!profile) return res.status(404).json({ error: "User not found" });
+    if (!profile) { res.status(404).json({ error: "User not found" }); return; }
     const { location: _privateLocation, ...publicProfile } = profile;
     res.json({ user: publicProfile });
   } catch (e) {
