@@ -43,7 +43,7 @@ jobs:
           lines.splice(start+1,end-start-1,...retained,...entries);
           fs.writeFileSync(path,lines.join('\n'));
           JS
-      - name: Update direct admin dependencies in candidate
+      - name: Update direct admin and shared API dependencies in candidate
         run: |
           node --input-type=module <<'JS'
           import fs from 'node:fs';
@@ -52,6 +52,10 @@ jobs:
           pkg.devDependencies.vite = '7.3.7';
           pkg.devDependencies.zod = '4.6.6';
           fs.writeFileSync(path, JSON.stringify(pkg,null,2)+'\n');
+          const shared = 'lib/api-zod/package.json';
+          const api = JSON.parse(fs.readFileSync(shared,'utf8'));
+          api.dependencies.zod = '4.6.6';
+          fs.writeFileSync(shared, JSON.stringify(api,null,2)+'\n');
           JS
       - name: Resolve candidate lockfile
         run: pnpm install --lockfile-only --ignore-scripts
