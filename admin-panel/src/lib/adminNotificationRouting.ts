@@ -15,7 +15,15 @@ function cleanInternalLink(value: unknown): string | null {
   if (!raw || /[\r\n]/.test(raw)) return null;
   if (/^(?:https?:)?\/\//i.test(raw)) return null;
   if (/^(?:javascript|data):/i.test(raw)) return null;
-  return raw.startsWith("/") ? raw : `/${raw}`;
+  const normalized = raw.startsWith("/") ? raw : `/${raw}`;
+  try {
+    const path = normalized.split(/[?#]/, 1)[0];
+    const decoded = decodeURIComponent(path);
+    if (/[\\\x00-\x1f\x7f]/.test(decoded) || decoded.startsWith("//") || decoded.split("/").some(part => part === "." || part === "..")) return null;
+    const parsed = new URL(normalized, "https://admin.invalid");
+    if (parsed.origin !== "https://admin.invalid") return null;
+  } catch { return null; }
+  return normalized;
 }
 
 function decodeId(value: string | undefined): string | undefined {
