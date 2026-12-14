@@ -533,6 +533,17 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       return;
     }
 
+    // Monetary inputs are integer PKR amounts; reject malformed or negative offers
+    // rather than silently falling back to a different amount.
+    for (const [field, raw] of [["price", price], ["visitCharge", req.body.visitCharge]] as const) {
+      if (raw == null || raw === "") continue;
+      const amount = toNumber(raw);
+      if (amount === null || !Number.isSafeInteger(amount) || amount < 0 || amount > 2147483647) {
+        res.status(400).json({ error: `Invalid ${field}: expected a non-negative integer PKR amount` });
+        return;
+      }
+    }
+
     const normalizedAttachment = normalizeStoredObjectPath(attachment) || null;
     const normalizedVideoUrl = normalizeStoredObjectPath(videoUrl) || null;
     if (attachment && !normalizedAttachment) {
@@ -1691,7 +1702,7 @@ router.post("/:id/counter", requireAuth, async (req: AuthRequest, res: Response)
       return;
     }
     const amount = typeof req.body.amount === "number" ? Math.round(req.body.amount) : parseInt(String(req.body.amount), 10);
-    if (!amount || amount < 50) {
+    if (!Number.isSafeInteger(amount) || amount < 50 || amount > 2147483647) {
       res.status(400).json({ error: "A valid counter amount (minimum Rs. 50) is required" });
       return;
     }
