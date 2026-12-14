@@ -1962,14 +1962,14 @@ router.patch("/users/:id/commission-limit", requirePermission("finance.write"), 
       return res.status(400).json({ error: "Valid commissionLimit required (min 100)" });
     }
     const user = await db.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
-    if (!user) return res.status(404).json({ error: "User not found" });
+    if (!user || user.role !== "provider") return res.status(404).json({ error: "Provider not found" });
     const shouldBlock = sql<boolean>`coalesce(${usersTable.pendingCommission}, 0) >= ${limit}`;
     await db.update(usersTable).set({
       commissionLimit: limit,
       isBlocked: sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN TRUE ELSE ${shouldBlock} END`,
       blockedReason: sql<string | null>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN ${usersTable.blockedReason} WHEN ${shouldBlock} THEN ${"Commission due limit reached. Please clear your Athoo dues."} ELSE NULL END`,
       updatedAt: new Date(),
-    }).where(eq(usersTable.id, String(req.params.id)));
+    }).where(and(eq(usersTable.id, String(req.params.id)), eq(usersTable.role, "provider")));
     const updated = await db.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
     await logAdminAction(req, "user_commission_limit_updated", "user", req.params.id, { commissionLimit: limit, userName: user.name });
     return res.json({ user: safeUserAllowlist(updated) });
@@ -2702,7 +2702,7 @@ router.patch("/admin-users/:id", requireSuperAdmin, async (req: AuthRequest, res
       await tx.update(usersTable).set(updateData).where(and(eq(usersTable.id, String(req.params.id)), eq(usersTable.role, "admin")));
       return true;
     });
-    if (!changed) return res.status(409).json({ error: "Admin permissions changed or last active super admin cannot be demoted" });
+    if (!changed) return res.status(409).json({ error: "The last super admin cannot be demoted or admin permissions have changed" });
     const updated = await db.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
     if (!updated || updated.role !== "admin") return res.status(404).json({ error: "Admin not found" });
 
@@ -2734,7 +2734,7 @@ router.delete("/admin-users/:id", requireSuperAdmin, async (req: AuthRequest, re
       await tx.update(usersTable).set({ isDeactivated: true, accountStatus: "deactivated", updatedAt: new Date() }).where(eq(usersTable.id, target.id));
       return true;
     });
-    if (!changed) return res.status(409).json({ error: "Admin permissions changed or last active super admin cannot be deactivated" });
+    if (!changed) return res.status(409).json({ error: "The last active super admin cannot be deactivated or admin permissions have changed" });
     await revokeAllUserSessions(req.params.id, "admin_account_deactivated");
     await logAdminAction(req, "admin_user_deactivated", "admin_user", req.params.id, { name: admin.name });
     return res.json({ success: true });
