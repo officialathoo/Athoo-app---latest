@@ -55,9 +55,12 @@ function broadcastBookingUpdate(
   extra: Record<string, unknown> = {},
 ) {
   if (!booking) return;
-  const payload = { booking, ...extra };
-  if (booking.customerId) emitToUser(booking.customerId, event, payload);
-  if (booking.providerId) emitToUser(booking.providerId, event, payload);
+  if (booking.customerId) emitToUser(booking.customerId, event, {
+    ...extra, booking: sanitizeBookingForViewer(booking, "customer", booking.customerId),
+  });
+  if (booking.providerId) emitToUser(booking.providerId, event, {
+    ...extra, booking: sanitizeBookingForViewer(booking, "provider", booking.providerId),
+  });
 }
 
 const router = Router();
@@ -845,8 +848,8 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
     const createdBooking = createResult.booking;
 
-    emitToUser(providerId, "booking:new", { booking: createdBooking });
-    emitToUser(userId, "booking:updated", { booking: createdBooking });
+    emitToUser(providerId, "booking:new", { booking: sanitizeBookingForViewer(createdBooking, "provider", providerId) });
+    emitToUser(userId, "booking:updated", { booking: sanitizeBookingForViewer(createdBooking, "customer", userId) });
     // Broadcast to all admin sockets so the live admin dashboard updates without polling.
     emitToRole("admin", "admin:event", { type: "booking:new", booking: createdBooking });
     notifyUser({
