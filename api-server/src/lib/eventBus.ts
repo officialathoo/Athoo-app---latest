@@ -1,6 +1,7 @@
 import type { WebSocket } from "ws";
 
 const MAX_VIEWING_CHAT_ID_LENGTH = 120;
+const MAX_REALTIME_BUFFER_BYTES = 1024 * 1024;
 
 type Subscriber = {
   ws: WebSocket;
@@ -39,7 +40,7 @@ export function setSubscriberViewingChat(userId: string, ws: WebSocket, chatId: 
 export function isUserViewingChat(userId: string, chatId: string): boolean {
   if (!userId || !chatId) return false;
   for (const sub of subscribers) {
-    if (sub.userId === userId && sub.viewingChatId === chatId) return true;
+    if (sub.ws.readyState === 1 && sub.userId === userId && sub.viewingChatId === chatId) return true;
   }
   return false;
 }
@@ -89,6 +90,7 @@ type EventPayload = Record<string, unknown>;
 function safeSend(ws: WebSocket, message: string): void {
   try {
     if (ws.readyState === 1) {
+      if (ws.bufferedAmount + Buffer.byteLength(message) > MAX_REALTIME_BUFFER_BYTES) { ws.terminate(); return; }
       ws.send(message);
     }
   } catch {
