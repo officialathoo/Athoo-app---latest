@@ -1561,7 +1561,7 @@ router.post("/:id/mark-paid", requireAuth, async (req: AuthRequest, res: Respons
     const updated = await db.transaction(async (tx) => {
       const [changed] = await tx.update(bookingsTable)
         .set({ paymentStatus: "paid", paidAt: new Date(), updatedAt: new Date() })
-        .where(and(eq(bookingsTable.id, req.params.id as string), eq(bookingsTable.paymentStatus, "pending")))
+        .where(and(eq(bookingsTable.id, req.params.id as string), eq(bookingsTable.customerId, userId), eq(bookingsTable.status, "completed"), eq(bookingsTable.paymentStatus, "pending")))
         .returning();
       if (!changed) return null;
       await tx.update(invoicesTable).set({ status: "paid", updatedAt: new Date() }).where(eq(invoicesTable.bookingId, changed.id));
@@ -1623,7 +1623,7 @@ router.post("/:id/mark-received", requireAuth, async (req: AuthRequest, res: Res
     const updated = await db.transaction(async (tx) => {
       const [changed] = await tx.update(bookingsTable)
         .set({ paymentStatus: "received", receivedAt: new Date(), paidAt: booking.paidAt || new Date(), updatedAt: new Date() })
-        .where(and(eq(bookingsTable.id, req.params.id as string), inArray(bookingsTable.paymentStatus, ["pending", "paid"])))
+        .where(and(eq(bookingsTable.id, req.params.id as string), eq(bookingsTable.providerId, userId), eq(bookingsTable.status, "completed"), inArray(bookingsTable.paymentStatus, ["pending", "paid"])))
         .returning();
       if (!changed) return null;
       await tx.update(invoicesTable).set({ status: "paid", updatedAt: new Date() }).where(eq(invoicesTable.bookingId, changed.id));
