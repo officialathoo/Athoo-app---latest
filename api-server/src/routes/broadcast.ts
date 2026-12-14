@@ -751,7 +751,14 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       expiresAt: broadcastExpiry(settings.broadcastTTLMinutes),
     };
 
-    await db.insert(broadcastRequestsTable).values(request);
+    const concurrentBlock = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`booking-create:${userId}`}, 0))`);
+      const block = await getCustomerActiveWorkBlock(userId);
+      if (block.blocked) return block;
+      await tx.insert(broadcastRequestsTable).values(request);
+      return null;
+    });
+    if (concurrentBlock) { res.status(409).json(activeWorkHttpPayload(concurrentBlock)); return; }
 
     const deliverySummary = {
       candidateCount: 0,
