@@ -1,3 +1,4 @@
+import { isInProcessCacheEnabled } from "./lib/infrastructureConfiguration";
 import crypto from "crypto";
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
@@ -643,6 +644,72 @@ app.get("/api/health", async (_req, res) => {
 // Protected responses must pass route-level authentication and authorization on every request.
 // Do not cache responses before the router: bearer-token cache keys cannot enforce
 // session revocation, device binding, resource ownership or current permissions.
+// Short in-memory micro-cache for expensive polling/list endpoints.
+// Authenticated and cookie-bearing requests bypass this cache entirely.
+// This reduces duplicate mobile/admin polling pressure without locking Athoo to any provider.
+type MicroCacheEntry = { statusCode: number; body: unknown; expiresAt: number };
+const microCache = new Map<string, MicroCacheEntry>();
+const MICRO_CACHE_TTL_MS = Number(process.env.MICRO_CACHE_TTL_MS || 2500);
+const MICRO_CACHE_MAX_ITEMS = Number(process.env.MICRO_CACHE_MAX_ITEMS || 500);
+// Only routes confirmed to be public and independent of caller identity.
+const MICRO_CACHE_PATHS = [
+  /^\/api\/marketing\/(banners|announcements)$/,
+];
+
+function isMicroCacheable(req: Request): boolean {
+  if (!isInProcessCacheEnabled()) return false;
+  if (req.method !== "GET") return false;
+  if (req.headers.authorization || req.headers.cookie) return false;
+  if (MICRO_CACHE_TTL_MS <= 0) return false;
+  const path = req.path || "";
+  return MICRO_CACHE_PATHS.some((pattern) => pattern.test(path));
+}
+
+function pruneMicroCache() {
+  if (microCache.size <= MICRO_CACHE_MAX_ITEMS) return;
+  const now = Date.now();
+  for (const [key, entry] of microCache) {
+    if (entry.expiresAt <= now || microCache.size > MICRO_CACHE_MAX_ITEMS) microCache.delete(key);
+  }
+}
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (!isMicroCacheable(req)) return next();
+  const auth = req.headers.authorization || "";
+  const authKey = auth ? crypto.createHash("sha256").update(auth).digest("base64url").slice(0, 24) : "public";
+  const key = `${authKey}|${req.originalUrl}`;
+  const now = Date.now();
+  const hit = microCache.get(key);
+  if (hit && hit.expiresAt > now) {
+    res.setHeader("X-Athoo-Cache", "micro-hit");
+    res.status(hit.statusCode).json(hit.body);
+    return;
+  }
+
+  const originalJson = res.json.bind(res);
+  res.json = ((body: unknown) => {
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      microCache.set(key, { statusCode: res.statusCode, body, expiresAt: Date.now() + MICRO_CACHE_TTL_MS });
+      pruneMicroCache();
+      res.setHeader("X-Athoo-Cache", "micro-store");
+    }
+    return originalJson(body);
+  }) as Response["json"];
+  next();
+});
+
+// Any successful mutation invalidates the tiny process-local GET cache. The
+// cache is deliberately short-lived, so a full clear is cheaper and safer than
+// maintaining route-specific dependency graphs.
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (isInProcessCacheEnabled() && ["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
+    res.once("finish", () => {
+      if (res.statusCode >= 200 && res.statusCode < 400) microCache.clear();
+    });
+  }
+  next();
+});
+
 // Main API routes
 app.use("/api", router);
 
