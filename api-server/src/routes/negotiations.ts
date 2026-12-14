@@ -659,7 +659,7 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
 
         emitToUser(neg.customerId, "booking:updated", { booking });
         emitToUser(neg.providerId, "booking:new", { booking });
-        emitToRole("admin", "admin:event", { type: "booking:new", booking });
+        emitToRole("admin", "admin:event", { type: "booking:new" });
 
         notifyUser({
           userId: neg.customerId,
