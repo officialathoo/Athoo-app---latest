@@ -115,6 +115,24 @@ app.use(
 // Cuts JSON response size ~70% on typical admin/list endpoints.
 app.use(compression({ threshold: 1024 }));
 
+// Global API rate limit. Auth endpoints have stricter per-identity limits below.
+// Tune with env vars per hosting provider/instance size.
+const GLOBAL_RATE_LIMIT_WINDOW_MS = Number(process.env.GLOBAL_RATE_LIMIT_WINDOW_MS || 60_000);
+const GLOBAL_RATE_LIMIT_MAX = Number(process.env.GLOBAL_RATE_LIMIT_MAX || 600);
+app.use(
+  "/api",
+  rateLimit({
+    windowMs: GLOBAL_RATE_LIMIT_WINDOW_MS,
+    max: GLOBAL_RATE_LIMIT_MAX,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req: Request) =>
+      req.path.startsWith("/health") || req.path.startsWith("/healthz") || req.method === "OPTIONS",
+    message: { error: "Too many requests. Please slow down and try again." },
+  }),
+);
+
+
 const BODY_LIMIT = process.env.BODY_LIMIT || "2mb";
 
 // Never proxy large media through the API. Use /api/storage/uploads/request-url
@@ -150,24 +168,6 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   }
   next();
 });
-
-// Global API rate limit. Auth endpoints have stricter per-identity limits below.
-// Tune with env vars per hosting provider/instance size.
-const GLOBAL_RATE_LIMIT_WINDOW_MS = Number(process.env.GLOBAL_RATE_LIMIT_WINDOW_MS || 60_000);
-const GLOBAL_RATE_LIMIT_MAX = Number(process.env.GLOBAL_RATE_LIMIT_MAX || 600);
-app.use(
-  "/api",
-  rateLimit({
-    windowMs: GLOBAL_RATE_LIMIT_WINDOW_MS,
-    max: GLOBAL_RATE_LIMIT_MAX,
-    standardHeaders: true,
-    legacyHeaders: false,
-    skip: (req: Request) =>
-      req.path.startsWith("/health") || req.path.startsWith("/healthz") || req.method === "OPTIONS",
-    message: { error: "Too many requests. Please slow down and try again." },
-  }),
-);
-
 
 function boundedRuntimeInt(value: unknown, fallback: number, min: number, max: number): number {
   const parsed = Number(value);
