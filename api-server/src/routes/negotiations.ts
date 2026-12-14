@@ -659,6 +659,7 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
 
         return booking;
       }
+      throw new Error("PARTIES_UNAVAILABLE");
     });
 
     if (committedBooking) {
