@@ -236,7 +236,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
     if (!outcome.duplicate) {
       const row = outcome.refund;
-      emitToRole("admin", "admin:event", { type: "refund_requested", refundId: row.id, bookingId });
+      emitToRole("admin", "admin:event", { type: "refund_requested" });
       notifyUser({
         userId: row.providerId,
         title: "Refund / dispute opened",
