@@ -762,6 +762,8 @@ router.patch("/:id/reject", requireAuth, async (req: AuthRequest, res: Response)
       .where(and(
         eq(negotiationsTable.id, String(req.params.id)),
         eq(negotiationsTable.status, neg.status),
+        sql`${negotiationsTable.updatedAt} is not distinct from ${neg.updatedAt}`,
+        sql`(${negotiationsTable.expiresAt} is null or ${negotiationsTable.expiresAt} > now())`,
       ))
       .returning();
     if (!updated) {
