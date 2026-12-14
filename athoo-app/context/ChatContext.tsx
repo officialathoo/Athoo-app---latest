@@ -135,8 +135,17 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         // Merge: keep existing optimistic messages not yet confirmed by server,
         // replace with server truth for everything else. Deduplicates by id.
         const serverIds = new Set(incoming.map((m) => m.id));
-        const optimistic = existing.filter((m) => !serverIds.has(m.id) && (m as any)._optimistic);
-        const merged = [...incoming, ...optimistic].sort(
+        const key = (m: Message) => JSON.stringify([m.senderId, m.clientMessageId]);
+        const serverClientIds = new Set(incoming.filter((m) => m.clientMessageId).map(key));
+        const optimistic = existing.filter((m) => !serverIds.has(m.id) && (m as any)._optimistic && (!m.clientMessageId || !serverClientIds.has(key(m))));
+        const previousById = new Map(existing.map((m) => [m.id, m]));
+        const reconciled = incoming.map((m) => {
+          const previous = previousById.get(m.id);
+          if (previous?.isRead || previous?.deliveryStatus === "read") return { ...m, isRead: true, deliveryStatus: "read" };
+          if (previous?.deliveryStatus === "delivered" && m.deliveryStatus === "sent" && !m.isRead) return { ...m, deliveryStatus: "delivered" };
+          return m;
+        });
+        const merged = [...reconciled, ...optimistic].sort(
           (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
         );
         return { ...prev, [chatId]: merged };
