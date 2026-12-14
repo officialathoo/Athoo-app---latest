@@ -2,7 +2,7 @@ import { Router, type IRouter, type Request, type Response } from "express";
 import { getConfiguredStorageProvider, objectPathFromKey, StorageObjectNotFoundError, StorageNotConfiguredError, type StorageProvider } from "../lib/storageProvider";
 import { verifyActiveAccessToken, verifyActivePurposeToken } from "../middlewares/auth";
 import { createHash, randomUUID } from "node:crypto";
-import { and, eq, inArray, lt, or } from "drizzle-orm";
+import { and, eq, gt, inArray, lt, or } from "drizzle-orm";
 import { db, uploadSecurityRecordsTable } from "@workspace/db";
 import { isPublicStorageKey, safeUploadName, uploadScopeForName, userQuarantineKey, userScanQuarantineKey, userUploadKey, validateUploadPolicy } from "../lib/storageSecurity";
 import { scanStoredUpload, UploadScanUnavailableError } from "../lib/uploadScanner";
@@ -176,6 +176,7 @@ router.post("/storage/uploads/complete", async (req: Request, res: Response) => 
     res.status(400).json({ error: "Invalid upload reference" }); return;
   }
   let securityRecordPath: string | null = null;
+  let ownedScanStartedAt: Date | null = null;
   try {
     const provider = storageProvider();
     const record = await db.query.uploadSecurityRecordsTable.findFirst({
@@ -185,7 +186,6 @@ router.post("/storage/uploads/complete", async (req: Request, res: Response) => 
       ),
     });
     if (!record) {
-      await provider.deleteObject(objectPath).catch(() => undefined);
       res.status(409).json({ error: "Upload security record was not found. Please upload the file again.", code: "UPLOAD_NOT_REGISTERED" });
       return;
     }
@@ -230,14 +230,16 @@ router.post("/storage/uploads/complete", async (req: Request, res: Response) => 
     }
 
     const reclaimBefore = new Date(Date.now() - Math.max(60_000, Math.min(30 * 60_000, Number(process.env.UPLOAD_SCAN_RECLAIM_MS || 10 * 60_000))));
+    const scanStartedAt = new Date();
     const claimed = await db.update(uploadSecurityRecordsTable).set({
       scanStatus: "scanning",
-      scanStartedAt: new Date(),
+      scanStartedAt,
       rejectionReason: null,
       updatedAt: new Date(),
     }).where(and(
       eq(uploadSecurityRecordsTable.objectPath, record.objectPath),
       eq(uploadSecurityRecordsTable.ownerId, decoded.userId),
+      gt(uploadSecurityRecordsTable.expiresAt, scanStartedAt),
       or(
         inArray(uploadSecurityRecordsTable.scanStatus, ["pending", "error"]),
         and(eq(uploadSecurityRecordsTable.scanStatus, "scanning"), lt(uploadSecurityRecordsTable.scanStartedAt, reclaimBefore)),
@@ -247,6 +249,8 @@ router.post("/storage/uploads/complete", async (req: Request, res: Response) => 
       res.status(409).json({ error: "This file is already being checked. Please wait and try again.", code: "UPLOAD_SCAN_IN_PROGRESS" });
       return;
     }
+
+    ownedScanStartedAt = scanStartedAt;
 
     // Snapshot the client-writable object into a server-only path first. The
     // signed incoming PUT can be reused until it expires, so scanning it in
@@ -363,10 +367,11 @@ router.post("/storage/uploads/complete", async (req: Request, res: Response) => 
     });
   } catch (error) {
     if (error instanceof UploadScanUnavailableError) {
-      if (securityRecordPath) {
+      if (securityRecordPath && ownedScanStartedAt) {
         await db.update(uploadSecurityRecordsTable).set({ scanStatus: "error", rejectionReason: error.reasonCode, updatedAt: new Date() })
           .where(and(
             eq(uploadSecurityRecordsTable.objectPath, securityRecordPath),
+            eq(uploadSecurityRecordsTable.scanStartedAt, ownedScanStartedAt),
             eq(uploadSecurityRecordsTable.scanStatus, "scanning"),
           )).catch(() => undefined);
       }
@@ -374,10 +379,11 @@ router.post("/storage/uploads/complete", async (req: Request, res: Response) => 
       res.status(503).json({ error: "File security checking is temporarily unavailable. Your file was not accepted; please retry shortly.", code: "UPLOAD_SCAN_UNAVAILABLE" });
       return;
     }
-    if (securityRecordPath) {
+    if (securityRecordPath && ownedScanStartedAt) {
       await db.update(uploadSecurityRecordsTable).set({ scanStatus: "error", rejectionReason: "scan_failed", updatedAt: new Date() })
         .where(and(
           eq(uploadSecurityRecordsTable.objectPath, securityRecordPath),
+            eq(uploadSecurityRecordsTable.scanStartedAt, ownedScanStartedAt),
           eq(uploadSecurityRecordsTable.scanStatus, "scanning"),
         )).catch(() => undefined);
     }
