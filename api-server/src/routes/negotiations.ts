@@ -82,7 +82,7 @@ async function expireIfStale<T extends { id: string; status: string; expiresAt: 
   return claimed as T;
 }
 
-async function getNegotiationOr404(id: string, res: Response) {
+async function getNegotiationOr404(id: string, res: Response, userId: string) {
   const negotiation = await db.query.negotiationsTable.findFirst({
     where: eq(negotiationsTable.id, id),
   });
@@ -92,6 +92,10 @@ async function getNegotiationOr404(id: string, res: Response) {
     return null;
   }
 
+  if (negotiation.customerId !== userId && negotiation.providerId !== userId) {
+    res.status(403).json({ error: "You can only access your own negotiations" });
+    return null;
+  }
   return await expireIfStale(negotiation);
 }
 
@@ -119,7 +123,7 @@ router.get("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
 router.get("/:id", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const neg = await getNegotiationOr404(String(req.params.id), res);
+    const neg = await getNegotiationOr404(String(req.params.id), res, req.user!.userId);
     if (!neg) return;
     const userId = req.user!.userId;
     if (neg.customerId !== userId && neg.providerId !== userId) {
@@ -365,7 +369,7 @@ router.patch("/:id/counter", requireAuth, async (req: AuthRequest, res: Response
       return;
     }
 
-    const neg = await getNegotiationOr404(String(req.params.id), res);
+    const neg = await getNegotiationOr404(String(req.params.id), res, req.user!.userId);
     if (!neg) return;
 
     const userId = req.user!.userId;
@@ -492,7 +496,7 @@ router.patch("/:id/counter", requireAuth, async (req: AuthRequest, res: Response
 
 router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const neg = await getNegotiationOr404(String(req.params.id), res);
+    const neg = await getNegotiationOr404(String(req.params.id), res, req.user!.userId);
     if (!neg) return;
 
     const userId = req.user!.userId;
@@ -718,7 +722,7 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
 
 router.patch("/:id/reject", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const neg = await getNegotiationOr404(String(req.params.id), res);
+    const neg = await getNegotiationOr404(String(req.params.id), res, req.user!.userId);
     if (!neg) return;
 
     const userId = req.user!.userId;
