@@ -1892,11 +1892,14 @@ router.patch("/users/:id/profile", requirePermission("users.write"), async (req:
 router.patch("/users/:id/notes", requirePermission("users.write"), async (req: AuthRequest, res) => {
   try {
     const { notes } = req.body as { notes?: string };
-    await db.update(usersTable).set({
+    if (notes != null && (typeof notes !== "string" || notes.length > 10000)) {
+      return res.status(400).json({ error: "Notes must be text of at most 10000 characters" });
+    }
+    const [updated] = await db.update(usersTable).set({
       adminNotes: notes || null,
       updatedAt: new Date(),
-    }).where(eq(usersTable.id, String(req.params.id)));
-    const updated = await db.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
+    }).where(and(eq(usersTable.id, String(req.params.id)), inArray(usersTable.role, ["customer", "provider"]))).returning();
+    if (!updated) return res.status(404).json({ error: "User not found" });
     await logAdminAction(req, "user_notes_updated", "user", req.params.id, { userName: updated?.name });
     return res.json({ user: safeUserAllowlist(updated) });
   } catch (e) {
@@ -1917,7 +1920,7 @@ router.post("/users/:id/warn", requirePermission("users.write"), async (req: Aut
       return res.status(400).json({ error: "message required (max 1000 chars)" });
     }
     const user = await db.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
-    if (!user) return res.status(404).json({ error: "User not found" });
+    if (!user || (user.role !== "customer" && user.role !== "provider")) return res.status(404).json({ error: "User not found" });
 
     const title = kind === "warning" ? "Official Warning from Athoo" : "Notice from Athoo Admin";
     await notifyUser({
