@@ -397,6 +397,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         setMessages((prev) => ({
           ...prev,
           [chatId]: (prev[chatId] || []).map((message) =>
+            message.senderId === user.id && !message.isRead && message.deliveryStatus !== "read" &&
             (message.id === messageId || (!!clientMessageId && message.clientMessageId === clientMessageId))
               ? { ...message, deliveryStatus: "delivered" }
               : message
