@@ -30,8 +30,10 @@ function activeNegotiationStatusWhere() {
   );
 }
 
-export async function getCustomerActiveWorkBlock(customerId: string): Promise<ActiveWorkBlock> {
-  const activeBooking = await db.query.bookingsTable.findFirst({
+type ActiveWorkReader = Pick<typeof db, "query">;
+
+export async function getCustomerActiveWorkBlock(customerId: string, reader: ActiveWorkReader = db): Promise<ActiveWorkBlock> {
+  const activeBooking = await reader.query.bookingsTable.findFirst({
     where: and(eq(bookingsTable.customerId, customerId), activeBookingStatusWhere()),
   });
   if (activeBooking) {
@@ -43,7 +45,7 @@ export async function getCustomerActiveWorkBlock(customerId: string): Promise<Ac
     };
   }
 
-  const activeBroadcast = await db.query.broadcastRequestsTable.findFirst({
+  const activeBroadcast = await reader.query.broadcastRequestsTable.findFirst({
     where: and(eq(broadcastRequestsTable.customerId, customerId), eq(broadcastRequestsTable.status, "open")),
   });
   if (activeBroadcast) {
@@ -55,7 +57,7 @@ export async function getCustomerActiveWorkBlock(customerId: string): Promise<Ac
     };
   }
 
-  const activeNegotiation = await db.query.negotiationsTable.findFirst({
+  const activeNegotiation = await reader.query.negotiationsTable.findFirst({
     where: and(eq(negotiationsTable.customerId, customerId), activeNegotiationStatusWhere()),
   });
   if (activeNegotiation) {
@@ -70,7 +72,7 @@ export async function getCustomerActiveWorkBlock(customerId: string): Promise<Ac
   return { blocked: false };
 }
 
-export async function getProviderActiveWorkBlock(providerId: string, opts: { excludeBookingId?: string } = {}): Promise<ActiveWorkBlock> {
+export async function getProviderActiveWorkBlock(providerId: string, opts: { excludeBookingId?: string } = {}, reader: ActiveWorkReader = db): Promise<ActiveWorkBlock> {
   const bookingWhere = opts.excludeBookingId
     ? and(
         eq(bookingsTable.providerId, providerId),
@@ -79,7 +81,7 @@ export async function getProviderActiveWorkBlock(providerId: string, opts: { exc
       )
     : and(eq(bookingsTable.providerId, providerId), activeBookingStatusWhere());
 
-  const activeBooking = await db.query.bookingsTable.findFirst({ where: bookingWhere });
+  const activeBooking = await reader.query.bookingsTable.findFirst({ where: bookingWhere });
   if (activeBooking) {
     return {
       blocked: true,
@@ -89,7 +91,7 @@ export async function getProviderActiveWorkBlock(providerId: string, opts: { exc
     };
   }
 
-  const activeNegotiation = await db.query.negotiationsTable.findFirst({
+  const activeNegotiation = await reader.query.negotiationsTable.findFirst({
     where: and(eq(negotiationsTable.providerId, providerId), activeNegotiationStatusWhere()),
   });
   if (activeNegotiation) {
