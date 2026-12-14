@@ -296,8 +296,10 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     };
 
     const outcome = await db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`booking-create:${userId}`}, 0))`);
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`booking-provider:${negotiation.providerId}`}, 0))`);
+      for (const subjectId of [...new Set([userId, negotiation.providerId])].sort()) {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`active-work:${subjectId}`}, 0))`);
+      }
+
       const duplicate = await tx.query.negotiationsTable.findFirst({ where: and(eq(negotiationsTable.customerId, userId), eq(negotiationsTable.clientRequestId, requestId)) });
       if (duplicate) return { duplicate };
       const customerBlock = await getCustomerActiveWorkBlock(userId, tx);
