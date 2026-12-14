@@ -753,7 +753,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
     const concurrentBlock = await db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`booking-create:${userId}`}, 0))`);
-      const block = await getCustomerActiveWorkBlock(userId);
+      const block = await getCustomerActiveWorkBlock(userId, tx);
       if (block.blocked) return block;
       await tx.insert(broadcastRequestsTable).values(request);
       return null;
