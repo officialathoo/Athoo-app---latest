@@ -130,6 +130,22 @@ export function setupWebSocket(server: Server) {
   const callsWss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD_BYTES });
   const eventsWss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD_BYTES });
 
+  let pendingAuthentications = 0;
+  const configuredPendingLimit = Number(process.env.WS_MAX_PENDING_AUTH || 128);
+  const pendingLimit = Number.isSafeInteger(configuredPendingLimit) && configuredPendingLimit >= 1 && configuredPendingLimit <= 4096 ? configuredPendingLimit : 128;
+  function reserveAuthentication(ws: WebSocket): (() => void) | null {
+    if (pendingAuthentications >= pendingLimit) {
+      sendAuthError(ws, "realtime_busy", 4429);
+      return null;
+    }
+    pendingAuthentications += 1;
+    const timeout = setTimeout(() => { ws.terminate(); }, 15_000);
+    return makeCleanup(() => {
+      clearTimeout(timeout);
+      pendingAuthentications -= 1;
+    });
+  }
+
   server.on("upgrade", (req: IncomingMessage, socket, head) => {
     const url = req.url || "";
     const callMatch = url.match(/^(?:\/api)?\/ws\/calls\/([^/?]+)/);
@@ -147,6 +163,8 @@ export function setupWebSocket(server: Server) {
   });
 
   callsWss.on("connection", async (ws: WebSocket, req: IncomingMessage) => {
+    const releaseAuthentication = reserveAuthentication(ws);
+    if (!releaseAuthentication) return;
     try {
       const url = req.url || "";
       const match = url.match(/^(?:\/api)?\/ws\/calls\/([^/?]+)/);
@@ -204,10 +222,14 @@ export function setupWebSocket(server: Server) {
       ws.on("error", cleanup);
     } catch {
       sendAuthError(ws, "realtime_auth_unavailable", 1011);
+    } finally {
+      releaseAuthentication();
     }
   });
 
   eventsWss.on("connection", async (ws: WebSocket, req: IncomingMessage) => {
+    const releaseAuthentication = reserveAuthentication(ws);
+    if (!releaseAuthentication) return;
     try {
       const url = new URL(req.url || "", "http://localhost");
       const decoded = decodeToken(url.searchParams.get("token"));
@@ -254,6 +276,8 @@ export function setupWebSocket(server: Server) {
       ws.on("error", cleanup);
     } catch {
       sendAuthError(ws, "realtime_auth_unavailable", 1011);
+    } finally {
+      releaseAuthentication();
     }
   });
 }
