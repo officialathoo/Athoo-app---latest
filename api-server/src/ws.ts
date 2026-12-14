@@ -87,6 +87,28 @@ function startSessionHeartbeat(
   }, 25_000);
 }
 
+// Bound incoming work independently of the maximum individual frame size.
+function incomingMessageBudget(ws: WebSocket, maxMessages: number, maxBytes: number) {
+  let windowStart = Date.now();
+  let messages = 0;
+  let bytes = 0;
+  return (size: number): boolean => {
+    const now = Date.now();
+    if (now - windowStart >= 10_000) {
+      windowStart = now;
+      messages = 0;
+      bytes = 0;
+    }
+    messages += 1;
+    bytes += size;
+    if (messages > maxMessages || bytes > maxBytes) {
+      sendAuthError(ws, "realtime_rate_limited", 4429);
+      return false;
+    }
+    return true;
+  };
+}
+
 function makeCleanup(cleanup: () => void): () => void {
   let cleaned = false;
   return () => {
@@ -153,8 +175,9 @@ export function setupWebSocket(server: Server) {
         async () => Boolean(await getActiveCallForParticipant(callId, decoded.userId)),
       );
 
+      const acceptMessage = incomingMessageBudget(ws, 300, 2 * 1024 * 1024);
       ws.on("message", (data: Buffer, isBinary: boolean) => {
-        if (isBinary || ws.readyState !== WebSocket.OPEN) return;
+        if (ws.readyState !== WebSocket.OPEN || !acceptMessage(data.length) || isBinary) return;
         for (const client of room) {
           if (client !== ws && client.readyState === WebSocket.OPEN) {
             if (client.bufferedAmount + data.length > MAX_CALL_BUFFER_BYTES) { client.terminate(); continue; }
@@ -199,8 +222,9 @@ export function setupWebSocket(server: Server) {
       // Lightweight client signal: {"type":"chat:view","payload":{"chatId":"..."}} when a
       // chat room is on screen, chatId null (or "chat:view-end") when leaving. Used only
       // to suppress native push for the conversation the user is actively reading.
+      const acceptMessage = incomingMessageBudget(ws, 120, 128 * 1024);
       ws.on("message", (data: Buffer, isBinary: boolean) => {
-        if (isBinary || ws.readyState !== WebSocket.OPEN) return;
+        if (ws.readyState !== WebSocket.OPEN || !acceptMessage(data.length) || isBinary) return;
         try {
           const text = data.toString("utf8").slice(0, 512);
           const parsed = JSON.parse(text) as { type?: unknown; payload?: { chatId?: unknown } };
