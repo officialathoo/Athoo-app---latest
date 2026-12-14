@@ -5,7 +5,7 @@ import { addSubscriber, removeSubscriber, setSubscriberViewingChat } from "./lib
 import { registerSessionConnection, unregisterSessionConnection } from "./lib/sessionConnections";
 import { isSessionActive } from "./lib/session";
 import { db } from "@workspace/db";
-import { callsTable } from "@workspace/db/schema";
+import { callsTable, usersTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
 
 const jwtSecret = process.env["JWT_SECRET"];
@@ -53,6 +53,14 @@ async function getActiveCallForParticipant(callId: string, userId: string) {
   return call;
 }
 
+async function isRealtimeAccountActive(decoded: DecodedToken): Promise<boolean> {
+  const user = await db.query.usersTable.findFirst({
+    where: eq(usersTable.id, decoded.userId),
+    columns: { role: true, isBlocked: true, isDeactivated: true, accountStatus: true },
+  });
+  return Boolean(user && user.role === decoded.role && !user.isBlocked && !user.isDeactivated && user.accountStatus !== "deleted");
+}
+
 function startSessionHeartbeat(
   ws: WebSocket,
   decoded: DecodedToken,
@@ -67,7 +75,7 @@ function startSessionHeartbeat(
     validating = true;
     try {
       const active = await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId);
-      if (!active) {
+      if (!active || !(await isRealtimeAccountActive(decoded))) {
         sendAuthError(ws, "session_revoked", 4401);
         return;
       }
@@ -146,7 +154,7 @@ export function setupWebSocket(server: Server) {
 
       const parsedUrl = new URL(url, "http://localhost");
       const decoded = decodeToken(parsedUrl.searchParams.get("token"));
-      if (!decoded || !(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId))) {
+      if (!decoded || !(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId)) || !(await isRealtimeAccountActive(decoded))) {
         sendAuthError(ws, "invalid_or_revoked_session", 4401);
         return;
       }
@@ -203,7 +211,7 @@ export function setupWebSocket(server: Server) {
     try {
       const url = new URL(req.url || "", "http://localhost");
       const decoded = decodeToken(url.searchParams.get("token"));
-      if (!decoded || !(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId))) {
+      if (!decoded || !(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId)) || !(await isRealtimeAccountActive(decoded))) {
         sendAuthError(ws, "invalid_or_revoked_session", 4401);
         return;
       }
