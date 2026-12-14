@@ -802,6 +802,22 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     };
 
     const createResult = await db.transaction(async (tx) => {
+      // Serialize booking creation per customer, including concurrent retries.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`booking-create:${userId}`}, 0))`);
+      const retry = await tx.query.bookingsTable.findFirst({
+        where: and(eq(bookingsTable.customerId, userId), eq(bookingsTable.clientRequestId, normalizedClientRequestId)),
+      });
+      if (retry) return { booking: retry, duplicate: true as const };
+      const [dailyCount] = await tx.select({ count: sql<number>`count(*)::int` })
+        .from(bookingsTable).where(and(
+          eq(bookingsTable.customerId, userId),
+          not(eq(bookingsTable.status, "cancelled")),
+          gte(bookingsTable.createdAt, todayStart),
+          lt(bookingsTable.createdAt, tomorrowStart),
+        ));
+      if (Number(dailyCount?.count || 0) >= settings.maxBookingsPerDay) {
+        throw new PromoBookingError(429, `You can only create ${settings.maxBookingsPerDay} booking(s) per day.`, "BOOKING_DAILY_LIMIT");
+      }
       const [insertedBooking] = await tx.insert(bookingsTable)
         .values(booking)
         .onConflictDoNothing()
