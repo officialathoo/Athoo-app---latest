@@ -255,9 +255,14 @@ router.post("/:chatId/messages", requireAuth, async (req: AuthRequest, res: Resp
 
     const liveRecipientConnections = emitToUser(recipientId, "chat:message", { message, chatId });
     if (liveRecipientConnections > 0) {
-      message.deliveryStatus = "delivered";
-      await db.update(messagesTable).set({ deliveryStatus: "delivered" }).where(and(eq(messagesTable.id, message.id), eq(messagesTable.deliveryStatus, "sent")));
-      emitToUser(userId, "chat:delivered", { chatId, messageId: message.id, clientMessageId });
+      const [delivered] = await db.update(messagesTable).set({ deliveryStatus: "delivered" }).where(and(eq(messagesTable.id, message.id), eq(messagesTable.deliveryStatus, "sent"))).returning({ deliveryStatus: messagesTable.deliveryStatus });
+      if (delivered) {
+        message.deliveryStatus = delivered.deliveryStatus;
+        emitToUser(userId, "chat:delivered", { chatId, messageId: message.id, clientMessageId });
+      } else {
+        const current = await db.query.messagesTable.findFirst({ where: eq(messagesTable.id, message.id), columns: { deliveryStatus: true } });
+        if (current) message.deliveryStatus = current.deliveryStatus;
+      }
     }
     emitToUser(userId, "chat:message", { message, chatId });
     notifyUser({
