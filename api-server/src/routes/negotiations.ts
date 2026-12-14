@@ -559,11 +559,15 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
     // partial index on bookings(customer_id/provider_id) is the final safety net,
     // but the transaction ensures we re-read status inside the lock window.
     await db.transaction(async (tx) => {
-      // Re-verify status hasn't changed since the outer read.
+      for (const subjectId of [...new Set([neg.customerId, neg.providerId])].sort()) {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`active-work:${subjectId}`}, 0))`);
+      }
+      // Lock the offer before comparing the accepted snapshot.
+      await tx.execute(sql`select id from negotiations where id = ${neg.id} for update`);
       const freshNeg = await tx.query.negotiationsTable.findFirst({
         where: eq(negotiationsTable.id, String(req.params.id)),
       });
-      if (!freshNeg || isClosed(freshNeg.status)) {
+      if (!freshNeg || isClosed(freshNeg.status) || isExpired(freshNeg) || freshNeg.status !== neg.status || freshNeg.customerOffer !== neg.customerOffer || freshNeg.providerCounter !== neg.providerCounter || freshNeg.customerTravellingCharge !== neg.customerTravellingCharge || freshNeg.providerTravellingCharge !== neg.providerTravellingCharge || freshNeg.updatedAt?.getTime() !== neg.updatedAt?.getTime()) {
         throw new Error("ALREADY_CLOSED");
       }
 
@@ -587,6 +591,12 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
         tx.query.usersTable.findFirst({ where: eq(usersTable.id, neg.customerId) }),
         tx.query.usersTable.findFirst({ where: eq(usersTable.id, neg.providerId) }),
       ]);
+      if (!customer || !provider || customer.role !== "customer" || provider.role !== "provider" || customer.isBlocked || customer.isDeactivated || provider.isBlocked || provider.isDeactivated || provider.verificationStatus !== "approved") {
+        throw new Error("PARTIES_UNAVAILABLE");
+      }
+      const customerBlock = await getCustomerActiveWorkBlock(neg.customerId, tx);
+      const providerBlock = await getProviderActiveWorkBlock(neg.providerId, {}, tx);
+      if (customerBlock.blocked || providerBlock.blocked) throw new Error("PARTIES_UNAVAILABLE");
       if (customer && provider) {
         newBookingId = generateId();
         const today = new Date();
@@ -685,6 +695,10 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
     }
     res.json({ negotiation: updated, bookingId: newBookingId });
   } catch (e: any) {
+    if (e?.message === "PARTIES_UNAVAILABLE") {
+      res.status(409).json({ error: "Customer or provider is no longer eligible for this booking. Please refresh." });
+      return;
+    }
     if (e?.message === "ALREADY_CLOSED") {
       res.status(409).json({ error: "This offer was already accepted or closed by the other party. Please refresh." });
       return;
