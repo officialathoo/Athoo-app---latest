@@ -2,7 +2,7 @@ import { Router, type IRouter, type Request, type Response } from "express";
 import { getConfiguredStorageProvider, objectPathFromKey, StorageObjectNotFoundError, StorageNotConfiguredError, type StorageProvider } from "../lib/storageProvider";
 import { verifyActiveAccessToken, verifyActivePurposeToken } from "../middlewares/auth";
 import { createHash, randomUUID } from "node:crypto";
-import { and, eq, gt, inArray, lt, or } from "drizzle-orm";
+import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { db, uploadSecurityRecordsTable } from "@workspace/db";
 import { isPublicStorageKey, safeUploadName, uploadScopeForName, userQuarantineKey, userScanQuarantineKey, userUploadKey, validateUploadPolicy } from "../lib/storageSecurity";
 import { scanStoredUpload, UploadScanUnavailableError } from "../lib/uploadScanner";
@@ -229,7 +229,6 @@ router.post("/storage/uploads/complete", async (req: Request, res: Response) => 
       return;
     }
 
-    const reclaimBefore = new Date(Date.now() - Math.max(60_000, Math.min(30 * 60_000, Number(process.env.UPLOAD_SCAN_RECLAIM_MS || 10 * 60_000))));
     const scanStartedAt = new Date();
     const claimed = await db.update(uploadSecurityRecordsTable).set({
       scanStatus: "scanning",
@@ -240,10 +239,7 @@ router.post("/storage/uploads/complete", async (req: Request, res: Response) => 
       eq(uploadSecurityRecordsTable.objectPath, record.objectPath),
       eq(uploadSecurityRecordsTable.ownerId, decoded.userId),
       gt(uploadSecurityRecordsTable.expiresAt, scanStartedAt),
-      or(
-        inArray(uploadSecurityRecordsTable.scanStatus, ["pending", "error"]),
-        and(eq(uploadSecurityRecordsTable.scanStatus, "scanning"), lt(uploadSecurityRecordsTable.scanStartedAt, reclaimBefore)),
-      ),
+      inArray(uploadSecurityRecordsTable.scanStatus, ["pending", "error"]),
     )).returning({ objectPath: uploadSecurityRecordsTable.objectPath });
     if (!claimed.length) {
       res.status(409).json({ error: "This file is already being checked. Please wait and try again.", code: "UPLOAD_SCAN_IN_PROGRESS" });
@@ -259,12 +255,13 @@ router.post("/storage/uploads/complete", async (req: Request, res: Response) => 
     const incomingMetadata = await provider.statObject(record.quarantinePath);
     const incomingType = String(incomingMetadata.contentType || "").trim().toLowerCase();
     if (incomingMetadata.contentLength !== record.declaredSize || incomingType !== record.declaredContentType) {
-      await db.update(uploadSecurityRecordsTable).set({
+      const rejected = await db.update(uploadSecurityRecordsTable).set({
         scanStatus: "rejected",
         rejectionReason: "stored_metadata_mismatch",
         scannedAt: new Date(),
         updatedAt: new Date(),
-      }).where(eq(uploadSecurityRecordsTable.objectPath, record.objectPath));
+      }).where(and(eq(uploadSecurityRecordsTable.objectPath, record.objectPath), eq(uploadSecurityRecordsTable.scanStatus, "scanning"), eq(uploadSecurityRecordsTable.scanStartedAt, scanStartedAt))).returning({ objectPath: uploadSecurityRecordsTable.objectPath });
+      if (!rejected.length) { res.status(409).json({ error: "Upload state changed", code: "UPLOAD_SCAN_IN_PROGRESS" }); return; }
       await deleteTemporaryUploadObjects(provider, [record.quarantinePath, record.scanPath], req);
       res.status(409).json({ error: "Uploaded file metadata could not be verified", code: "UPLOAD_METADATA_MISMATCH" });
       return;
@@ -276,12 +273,13 @@ router.post("/storage/uploads/complete", async (req: Request, res: Response) => 
     });
     const metadata = await provider.statObject(record.scanPath);
     if (!metadata.contentLength || metadata.contentLength !== record.declaredSize) {
-      await db.update(uploadSecurityRecordsTable).set({
+      const rejected = await db.update(uploadSecurityRecordsTable).set({
         scanStatus: "rejected",
         rejectionReason: "snapshot_size_mismatch",
         scannedAt: new Date(),
         updatedAt: new Date(),
-      }).where(eq(uploadSecurityRecordsTable.objectPath, record.objectPath));
+      }).where(and(eq(uploadSecurityRecordsTable.objectPath, record.objectPath), eq(uploadSecurityRecordsTable.scanStatus, "scanning"), eq(uploadSecurityRecordsTable.scanStartedAt, scanStartedAt))).returning({ objectPath: uploadSecurityRecordsTable.objectPath });
+      if (!rejected.length) { res.status(409).json({ error: "Upload state changed", code: "UPLOAD_SCAN_IN_PROGRESS" }); return; }
       await deleteTemporaryUploadObjects(provider, [record.quarantinePath, record.scanPath], req);
       res.status(409).json({ error: "Uploaded file size could not be verified", code: "UPLOAD_SIZE_MISMATCH" });
       return;
@@ -292,12 +290,13 @@ router.post("/storage/uploads/complete", async (req: Request, res: Response) => 
       contentType: record.declaredContentType,
     });
     if (actualPolicyError) {
-      await db.update(uploadSecurityRecordsTable).set({
+      const rejected = await db.update(uploadSecurityRecordsTable).set({
         scanStatus: "rejected",
         rejectionReason: "current_policy_rejected",
         scannedAt: new Date(),
         updatedAt: new Date(),
-      }).where(eq(uploadSecurityRecordsTable.objectPath, record.objectPath));
+      }).where(and(eq(uploadSecurityRecordsTable.objectPath, record.objectPath), eq(uploadSecurityRecordsTable.scanStatus, "scanning"), eq(uploadSecurityRecordsTable.scanStartedAt, scanStartedAt))).returning({ objectPath: uploadSecurityRecordsTable.objectPath });
+      if (!rejected.length) { res.status(409).json({ error: "Upload state changed", code: "UPLOAD_SCAN_IN_PROGRESS" }); return; }
       await deleteTemporaryUploadObjects(provider, [record.quarantinePath, record.scanPath], req);
       res.status(409).json({ error: actualPolicyError, code: "UPLOAD_POLICY_REJECTED" });
       return;
@@ -311,7 +310,7 @@ router.post("/storage/uploads/complete", async (req: Request, res: Response) => 
       maxBytes: record.declaredSize,
     });
     if (!scan.clean) {
-      await db.update(uploadSecurityRecordsTable).set({
+      const rejected = await db.update(uploadSecurityRecordsTable).set({
         scanStatus: "rejected",
         detectedContentType: scan.detectedContentType,
         actualSize: scan.size || metadata.contentLength,
@@ -320,13 +319,18 @@ router.post("/storage/uploads/complete", async (req: Request, res: Response) => 
         rejectionReason: scan.reason || "security_rejected",
         scannedAt: new Date(),
         updatedAt: new Date(),
-      }).where(eq(uploadSecurityRecordsTable.objectPath, record.objectPath));
+      }).where(and(eq(uploadSecurityRecordsTable.objectPath, record.objectPath), eq(uploadSecurityRecordsTable.scanStatus, "scanning"), eq(uploadSecurityRecordsTable.scanStartedAt, scanStartedAt))).returning({ objectPath: uploadSecurityRecordsTable.objectPath });
+      if (!rejected.length) { res.status(409).json({ error: "Upload state changed", code: "UPLOAD_SCAN_IN_PROGRESS" }); return; }
       await deleteTemporaryUploadObjects(provider, [record.quarantinePath, record.scanPath], req);
       req.log.warn({ uploadRef: uploadLogReference(record.objectPath), reasonCode: scan.reason }, "Upload rejected by security policy");
       res.status(422).json({ error: "This file did not pass Athoo security checks. Choose a different file.", code: "UPLOAD_REJECTED" });
       return;
     }
 
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`select object_path from upload_security_records where object_path = ${record.objectPath} for update`);
+      const current = await tx.query.uploadSecurityRecordsTable.findFirst({ where: eq(uploadSecurityRecordsTable.objectPath, record.objectPath) });
+      if (!current || current.scanStatus !== "scanning" || current.scanStartedAt?.getTime() !== scanStartedAt.getTime()) throw new Error("UPLOAD_FINALIZATION_RACE");
     const promoted = await provider.copyObject(record.scanPath, {
       key: record.objectPath,
       contentType: scan.detectedContentType || record.declaredContentType,
@@ -342,7 +346,7 @@ router.post("/storage/uploads/complete", async (req: Request, res: Response) => 
       throw new Error("UPLOAD_PROMOTION_SIZE_MISMATCH");
     }
 
-    const finalized = await db.update(uploadSecurityRecordsTable).set({
+    const finalized = await tx.update(uploadSecurityRecordsTable).set({
       scanStatus: "clean",
       detectedContentType: scan.detectedContentType,
       actualSize: scan.size,
@@ -354,8 +358,10 @@ router.post("/storage/uploads/complete", async (req: Request, res: Response) => 
     }).where(and(
       eq(uploadSecurityRecordsTable.objectPath, record.objectPath),
       eq(uploadSecurityRecordsTable.scanStatus, "scanning"),
+      eq(uploadSecurityRecordsTable.scanStartedAt, scanStartedAt),
     )).returning({ objectPath: uploadSecurityRecordsTable.objectPath });
     if (!finalized.length) throw new Error("UPLOAD_FINALIZATION_RACE");
+    });
     await deleteTemporaryUploadObjects(provider, [record.quarantinePath, record.scanPath], req);
     res.json({
       success: true,
