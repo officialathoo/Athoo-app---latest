@@ -316,8 +316,13 @@ function AccountChatProvider({ children }: { children: React.ReactNode }) {
         setMessages((prev) => {
           const arr = prev[chatId] || [];
           // Remove temp + any duplicate of the confirmed id, then append confirmed.
-          const filtered = arr.filter((m) => m.id !== tempId && m.id !== confirmedMsg.id && m.clientMessageId !== confirmedMsg.clientMessageId);
-          return { ...prev, [chatId]: [...filtered, confirmedMsg] };
+          const matches = (m: Message) => m.id === tempId || m.id === confirmedMsg.id || (!!confirmedMsg.clientMessageId && m.senderId === confirmedMsg.senderId && m.clientMessageId === confirmedMsg.clientMessageId);
+          const previous = arr.filter(matches);
+          const read = confirmedMsg.isRead || confirmedMsg.deliveryStatus === "read" || previous.some((m) => m.isRead || m.deliveryStatus === "read");
+          const delivered = confirmedMsg.deliveryStatus === "delivered" || previous.some((m) => m.deliveryStatus === "delivered");
+          const reconciled = read ? { ...confirmedMsg, isRead: true, deliveryStatus: "read" } : delivered ? { ...confirmedMsg, deliveryStatus: "delivered" } : confirmedMsg;
+          const filtered = arr.filter((m) => !matches(m));
+          return { ...prev, [chatId]: [...filtered, reconciled].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) };
         });
       } catch (err) {
         // Rollback: remove the optimistic message so the user knows it failed.
