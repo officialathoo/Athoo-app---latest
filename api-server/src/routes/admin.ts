@@ -845,10 +845,8 @@ router.patch("/providers/:id/commission-limit", requirePermission("finance.write
       .update(usersTable)
       .set({
         commissionLimit: limit,
-        isBlocked: shouldBlock,
-        blockedReason: shouldBlock
-          ? "Commission due limit reached. Please clear your Athoo dues."
-          : null,
+        isBlocked: sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN TRUE ELSE ${shouldBlock} END`,
+        blockedReason: sql<string | null>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN ${usersTable.blockedReason} WHEN ${shouldBlock} THEN ${"Commission due limit reached. Please clear your Athoo dues."} ELSE NULL END`,
         updatedAt: new Date(),
       })
       .where(eq(usersTable.id, String(req.params.id)));
@@ -887,10 +885,8 @@ router.post("/providers/:id/commission-payment", requirePermission("finance.writ
       .update(usersTable)
       .set({
         pendingCommission: nextPending,
-        isBlocked: shouldBlock,
-        blockedReason: shouldBlock
-          ? "Commission due limit reached. Please clear your Athoo dues."
-          : null,
+        isBlocked: sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN TRUE ELSE ${shouldBlock} END`,
+        blockedReason: sql<string | null>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN ${usersTable.blockedReason} WHEN ${shouldBlock} THEN ${"Commission due limit reached. Please clear your Athoo dues."} ELSE NULL END`,
         lastCommissionPaymentAt: new Date(),
         updatedAt: new Date(),
       })
@@ -1954,8 +1950,8 @@ router.patch("/users/:id/commission-limit", requirePermission("finance.write"), 
     const shouldBlock = Number(user.pendingCommission || 0) >= limit;
     await db.update(usersTable).set({
       commissionLimit: limit,
-      isBlocked: shouldBlock,
-      blockedReason: shouldBlock ? "Commission due limit reached. Please clear your Athoo dues." : user.blockedReason,
+      isBlocked: sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN TRUE ELSE ${shouldBlock} END`,
+      blockedReason: sql<string | null>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN ${usersTable.blockedReason} WHEN ${shouldBlock} THEN ${"Commission due limit reached. Please clear your Athoo dues."} ELSE NULL END`,
       updatedAt: new Date(),
     }).where(eq(usersTable.id, String(req.params.id)));
     const updated = await db.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
