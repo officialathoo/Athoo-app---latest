@@ -21,6 +21,28 @@ jobs:
           node-version: 22
       - name: Generate candidate dependency fixes
         run: pnpm audit --fix
+      - name: Consolidate overlapping security overrides
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const path = 'pnpm-workspace.yaml';
+          let yaml = fs.readFileSync(path, 'utf8');
+          const targets = {
+            'brace-expansion': [['<1.1.21','1.1.21'],['>=2.0.0 <2.1.7','2.1.7'],['>=4.0.0 <5.0.12','5.0.12']],
+            'js-yaml': [['>=3.0.0 <3.15.2','3.15.2'],['>=4.0.0 <4.3.2','4.3.2']],
+            '@xmldom/xmldom': [['>=0.7.0 <0.8.15','0.8.15'],['>=0.9.0-beta.1 <0.9.12','0.9.12']],
+            'vite': [['>=7.0.0 <7.3.7','7.3.7']]
+          };
+          const lines = yaml.split('\n');
+          const start = lines.findIndex(l => l === 'overrides:');
+          if (start < 0) throw new Error('Missing overrides section');
+          let end = start + 1;
+          while (end < lines.length && /^\s+\S/.test(lines[end])) end++;
+          const retained = lines.slice(start+1,end).filter(l => !Object.keys(targets).some(p => l.trim().replace(/^['"]/, '').startsWith(p+'@')));
+          const entries = Object.entries(targets).flatMap(([p, ranges]) => ranges.map(([range,version]) => '  '+JSON.stringify(p+'@'+range)+': '+JSON.stringify(version)));
+          lines.splice(start+1,end-start-1,...retained,...entries);
+          fs.writeFileSync(path,lines.join('\n'));
+          JS
       - name: Resolve candidate lockfile
         run: pnpm install --lockfile-only --ignore-scripts
       - name: Save candidate dependency changes
