@@ -28,7 +28,7 @@ export interface AuthRequest extends Omit<Request, "params"> {
 }
 
 export function signToken(payload: JwtPayload, expiresIn = "15m"): string {
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: expiresIn as any, issuer: JWT_ISSUER, audience: JWT_AUDIENCE });
+  return jwt.sign(payload, JWT_SECRET, { algorithm: "HS256", expiresIn: expiresIn as any, issuer: JWT_ISSUER, audience: JWT_AUDIENCE });
 }
 
 export function signAccessToken(user: any, sessionId: string): string {
@@ -44,7 +44,7 @@ export function signPurposeToken(payload: Omit<JwtPayload, "tokenType">, expires
 }
 
 export function verifyToken(token: string): JwtPayload | null {
-  try { return jwt.verify(token, JWT_SECRET, { issuer: JWT_ISSUER, audience: JWT_AUDIENCE }) as unknown as JwtPayload; } catch { return null; }
+  try { return jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"], issuer: JWT_ISSUER, audience: JWT_AUDIENCE }) as unknown as JwtPayload; } catch { return null; }
 }
 
 export async function verifyActivePurposeToken(token: string, purpose: string): Promise<JwtPayload | null> {
@@ -89,7 +89,7 @@ function buildAuthMiddleware(opts: { allowDeactivated?: boolean } = {}) {
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith("Bearer ")) return void res.status(401).json({ error: "Unauthorized" });
     try {
-      const decoded = jwt.verify(authHeader.slice(7), JWT_SECRET, { issuer: JWT_ISSUER, audience: JWT_AUDIENCE }) as unknown as JwtPayload;
+      const decoded = jwt.verify(authHeader.slice(7), JWT_SECRET, { algorithms: ["HS256"], issuer: JWT_ISSUER, audience: JWT_AUDIENCE }) as unknown as JwtPayload;
       if (decoded.tokenType !== "access" || !decoded.sessionId) return void res.status(401).json({ error: "Invalid token type" });
       const { isSessionActive } = await import("../lib/session");
       if (!(await isSessionActive(decoded.sessionId, decoded.userId, req.headers["x-athoo-device-id"]))) {
