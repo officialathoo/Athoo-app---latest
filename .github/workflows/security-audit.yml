@@ -4,7 +4,8 @@ on:
     branches: [audit/security-verification-v2.2]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
+  actions: read
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -12,68 +13,26 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          persist-credentials: false
+          persist-credentials: true
       - uses: pnpm/action-setup@v6
         with:
           version: 10.33.2
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - name: Generate candidate dependency fixes
-        run: pnpm audit --fix
-      - name: Consolidate overlapping security overrides
-        run: |
-          node --input-type=module <<'JS'
-          import fs from 'node:fs';
-          const path = 'pnpm-workspace.yaml';
-          let yaml = fs.readFileSync(path, 'utf8');
-          const targets = {
-            'brace-expansion': [['<1.1.21','1.1.21'],['>=2.0.0 <2.1.7','2.1.7'],['>=4.0.0 <5.0.12','5.0.12']],
-            'js-yaml': [['>=3.0.0 <3.15.2','3.15.2'],['>=4.0.0 <4.3.2','4.3.2']],
-            '@xmldom/xmldom': [['>=0.7.0 <0.8.15','0.8.15'],['>=0.9.0-beta.1 <0.9.12','0.9.12']],
-            'vite': [['>=7.0.0 <7.3.7','7.3.7']]
-          };
-          const lines = yaml.split('\n');
-          const start = lines.findIndex(l => l === 'overrides:');
-          if (start < 0) throw new Error('Missing overrides section');
-          let end = start + 1;
-          while (end < lines.length && /^\s+\S/.test(lines[end])) end++;
-          const retained = lines.slice(start+1,end).filter(l => !Object.keys(targets).some(p => l.trim().replace(/^['"]/, '').startsWith(p+'@')));
-          const entries = Object.entries(targets).flatMap(([p, ranges]) => ranges.map(([range,version]) => '  '+JSON.stringify(p+'@'+range)+': '+JSON.stringify(version)));
-          lines.splice(start+1,end-start-1,...retained,...entries);
-          fs.writeFileSync(path,lines.join('\n'));
-          JS
-      - name: Update direct dependencies and shared workspace catalog in candidate
-        run: |
-          node --input-type=module <<'JS'
-          import fs from 'node:fs';
-          const path = 'admin-panel/package.json';
-          const pkg = JSON.parse(fs.readFileSync(path,'utf8'));
-          pkg.devDependencies.vite = '7.3.7';
-          pkg.devDependencies.zod = '4.6.6';
-          fs.writeFileSync(path, JSON.stringify(pkg,null,2)+'\n');
-          const shared = 'lib/api-zod/package.json';
-          const api = JSON.parse(fs.readFileSync(shared,'utf8'));
-          api.dependencies.zod = '4.6.6';
-          fs.writeFileSync(shared, JSON.stringify(api,null,2)+'\n');
-          const serverPath = 'api-server/package.json';
-          const server = JSON.parse(fs.readFileSync(serverPath,'utf8'));
-          server.devDependencies.esbuild = '0.28.2';
-          fs.writeFileSync(serverPath, JSON.stringify(server,null,2)+'\n');
-          const workspace = 'pnpm-workspace.yaml';
-          const yaml = fs.readFileSync(workspace,'utf8');
-          const updated = yaml.replace(/^  esbuild: 0\.27\.3$/m,'  esbuild: 0.28.2').replace(/^  zod: \^3\.25\.76$/m,'  zod: 4.6.6').replace(/^  vite: \^7\.3\.2$/m,'  vite: 7.3.7');
-          if (!/^  zod: 4\.6\.6$/m.test(updated)) throw new Error('Zod catalog not updated');
-          fs.writeFileSync(workspace,updated);
-          JS
-      - name: Resolve candidate lockfile
-        run: pnpm install --lockfile-only --ignore-scripts
-      - name: Save candidate dependency changes
-        run: git diff --binary > /tmp/dependency-fixes.patch
-      - uses: actions/upload-artifact@v4
+      - name: Download exact verified dependency patch
+        uses: actions/download-artifact@v4
         with:
           name: dependency-fix-candidate
-          path: /tmp/dependency-fixes.patch
+          run-id: 49364002215
+          github-token: ${{ github.token }}
+          path: /tmp/verified-dependencies
+      - name: Validate and apply verified patch
+        run: |
+          git apply --check /tmp/verified-dependencies/dependency-fixes.patch
+          git apply /tmp/verified-dependencies/dependency-fixes.patch
+          printf '%s\n' admin-panel/package.json api-server/package.json lib/api-zod/package.json pnpm-lock.yaml pnpm-workspace.yaml | sort > /tmp/expected-paths
+          git diff --name-only | sort | diff - /tmp/expected-paths
       - run: pnpm install --frozen-lockfile
       - name: Dependency audit
         if: always()
@@ -96,3 +55,11 @@ jobs:
       - name: Code verification
         if: always()
         run: pnpm release:verify:code
+      - name: Commit exact verified dependencies on audit branch
+        if: success() && github.ref == 'refs/heads/audit/security-verification-v2.2'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add admin-panel/package.json api-server/package.json lib/api-zod/package.json pnpm-lock.yaml pnpm-workspace.yaml
+          git commit -m "Persist verified zero-advisory dependency lockfile"
+          git push origin HEAD:refs/heads/audit/security-verification-v2.2
