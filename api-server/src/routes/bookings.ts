@@ -803,13 +803,14 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
     const createResult = await db.transaction(async (tx) => {
       // Serialize booking creation per customer, including concurrent retries.
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`booking-create:${userId}`}, 0))`);
+      for (const subjectId of [...new Set([userId, providerId])].sort()) {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`active-work:${subjectId}`}, 0))`);
+      }
       const retry = await tx.query.bookingsTable.findFirst({
         where: and(eq(bookingsTable.customerId, userId), eq(bookingsTable.clientRequestId, normalizedClientRequestId)),
       });
       if (retry) return { booking: retry, duplicate: true as const };
-      // All direct bookings for a provider share this lock, even across customers.
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`booking-provider:${providerId}`}, 0))`);
+
       const currentCustomerBlock = await getCustomerActiveWorkBlock(userId, tx);
       if (currentCustomerBlock.blocked) {
         throw new PromoBookingError(409, currentCustomerBlock.message || "Customer already has active work", currentCustomerBlock.code || "ACTIVE_WORK_BLOCKED");
