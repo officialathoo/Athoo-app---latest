@@ -463,7 +463,7 @@ router.patch("/:id/counter", requireAuth, async (req: AuthRequest, res: Response
       .where(and(
         eq(negotiationsTable.id, String(req.params.id)),
         eq(negotiationsTable.status, neg.status),
-        sql`${negotiationsTable.updatedAt} is not distinct from ${neg.updatedAt}`,
+        sql`date_trunc('milliseconds', ${negotiationsTable.updatedAt}) is not distinct from ${neg.updatedAt?.toISOString() ?? null}::timestamp`,
         sql`(${negotiationsTable.expiresAt} is null or ${negotiationsTable.expiresAt} > now())`,
       ))
       .returning();
@@ -766,7 +766,7 @@ router.patch("/:id/reject", requireAuth, async (req: AuthRequest, res: Response)
       .where(and(
         eq(negotiationsTable.id, String(req.params.id)),
         eq(negotiationsTable.status, neg.status),
-        sql`${negotiationsTable.updatedAt} is not distinct from ${neg.updatedAt}`,
+        sql`date_trunc('milliseconds', ${negotiationsTable.updatedAt}) is not distinct from ${neg.updatedAt?.toISOString() ?? null}::timestamp`,
         sql`(${negotiationsTable.expiresAt} is null or ${negotiationsTable.expiresAt} > now())`,
       ))
       .returning();
