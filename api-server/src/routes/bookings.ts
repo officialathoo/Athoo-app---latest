@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import rateLimit from "express-rate-limit";
 import { logger } from "../lib/logger";
 import { Router, type Response } from "express";
 import { db } from "@workspace/db";
@@ -64,6 +65,24 @@ function broadcastBookingUpdate(
 }
 
 const router = Router();
+
+// Authenticated account limits cannot be reset by changing IP or regenerating a PIN.
+const bookingPinVerifyLimiter = rateLimit({
+  windowMs: 3 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => (req as AuthRequest).user!.userId,
+  message: { error: "Too many PIN attempts. Please wait before trying again.", code: "RATE_LIMITED" },
+});
+const bookingPinGenerateLimiter = rateLimit({
+  windowMs: 3 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => (req as AuthRequest).user!.userId,
+  message: { error: "Too many PIN requests. Please wait before trying again.", code: "RATE_LIMITED" },
+});
 
 type AllowedStatus = BookingStatus;
 
@@ -1303,7 +1322,7 @@ router.post("/:id/arrived", requireAuth, async (req: AuthRequest, res: Response)
   }
 });
 
-router.post("/:id/generate-start-pin", requireAuth, async (req: AuthRequest, res: Response) => {
+router.post("/:id/generate-start-pin", requireAuth, bookingPinGenerateLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const booking = await getBookingOr404(req.params.id as string, res);
     if (!booking) return;
@@ -1352,7 +1371,7 @@ router.post("/:id/generate-start-pin", requireAuth, async (req: AuthRequest, res
   }
 });
 
-router.post("/:id/verify-start-pin", requireAuth, async (req: AuthRequest, res: Response) => {
+router.post("/:id/verify-start-pin", requireAuth, bookingPinVerifyLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const { pin } = req.body as { pin: string };
     const userId = req.user!.userId;
@@ -1441,7 +1460,7 @@ router.post("/:id/verify-start-pin", requireAuth, async (req: AuthRequest, res: 
   }
 });
 
-router.post("/:id/generate-complete-pin", requireAuth, async (req: AuthRequest, res: Response) => {
+router.post("/:id/generate-complete-pin", requireAuth, bookingPinGenerateLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const booking = await getBookingOr404(req.params.id as string, res);
     if (!booking) return;
@@ -1489,7 +1508,7 @@ router.post("/:id/generate-complete-pin", requireAuth, async (req: AuthRequest, 
   }
 });
 
-router.post("/:id/verify-complete-pin", requireAuth, async (req: AuthRequest, res: Response) => {
+router.post("/:id/verify-complete-pin", requireAuth, bookingPinVerifyLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const { pin } = req.body as { pin: string };
     const userId = req.user!.userId;
