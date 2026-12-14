@@ -1195,6 +1195,20 @@ router.patch("/me", requireAuth, async (req: AuthRequest, res: Response) => {
 
     const updates: Record<string, unknown> = { updatedAt: new Date() };
     const body = req.body ?? {};
+    if (typeof body !== "object" || Array.isArray(body)) {
+      res.status(400).json({ error: "Profile updates must be an object" });
+      return;
+    }
+    for (const field of ["name", "bio", "experience", "location", "profileImage", "profileColor"]) {
+      if (body[field] !== undefined && body[field] !== null && typeof body[field] !== "string") {
+        res.status(400).json({ error: `Invalid profile field: ${field}` });
+        return;
+      }
+    }
+    if (body.name === null) {
+      res.status(400).json({ error: "Name must be between 2 and 80 characters" });
+      return;
+    }
     if (body.name !== undefined) {
       const name = String(body.name).trim();
       if (name.length < 2 || name.length > 80) {
@@ -1249,7 +1263,7 @@ router.patch("/me", requireAuth, async (req: AuthRequest, res: Response) => {
       updates.profileColor = color || null;
     }
 
-    const forbidden = ["role", "email", "phone", "services", "ratePerHour", "isAvailable", "maxTravelDistanceKm", "verificationStatus", "isVerified"];
+    const forbidden = ["role", "email", "phone", "services", "ratePerHour", "isAvailable", "maxTravelDistanceKm", "verificationStatus", "isVerified", "adminRole", "adminPermissions", "pendingCommission", "totalCommission", "commissionLimit", "isBlocked", "isDeactivated", "accountStatus", "password", "adminNotes"];
     const attempted = forbidden.filter((field) => body[field] !== undefined);
     if (attempted.length) {
       res.status(403).json({ error: `Profile field changes require the approved workflow: ${attempted.join(", ")}` });
