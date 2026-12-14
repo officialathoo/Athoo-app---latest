@@ -279,19 +279,19 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
     });
     if (!provider) return res.status(404).json({ error: "Provider not found" });
 
-    const newPending = Math.max(0, (provider.pendingCommission ?? 0) - pay.amount);
     const settings = await getPlatformSettings();
-    const commissionLimit = Number(provider.commissionLimit || settings.defaultCommissionLimit || 5000);
-    const shouldUnblock = provider.isBlocked && newPending < commissionLimit;
 
     const adminUser = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
-    await db.transaction(async (tx) => {
+    const shouldUnblock = await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT id FROM users WHERE id = ${provider.id} FOR UPDATE`);
       const lockedProvider = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, provider.id) });
       if (!lockedProvider) throw new Error("PROVIDER_NOT_FOUND");
       const lockedPending = lockedProvider.pendingCommission ?? 0;
       const lockedNewPending = Math.max(0, lockedPending - pay.amount);
-      const lockedShouldUnblock = lockedProvider.isBlocked && lockedNewPending < commissionLimit;
+      const commissionLimit = Number(lockedProvider.commissionLimit || settings.defaultCommissionLimit || 5000);
+      const lockedShouldUnblock = Boolean(lockedProvider.isBlocked &&
+        lockedProvider.blockedReason === "Commission due limit reached. Please clear your Athoo dues." &&
+        lockedNewPending < commissionLimit);
       const changed = await tx
         .update(commissionPaymentsTable)
         .set({
@@ -328,6 +328,7 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
         providerId: provider.id, amount: pay.amount, paymentReference: pay.reference,
         note: pay.note, createdBy: req.user!.userId, occurredAt: new Date(),
       }).onConflictDoNothing({ target: [financeLedgerTable.referenceType, financeLedgerTable.referenceId] });
+      return lockedShouldUnblock;
     });
     // Notify provider in real-time (DB insert + WS emit + push notification)
     await notifyUser({
