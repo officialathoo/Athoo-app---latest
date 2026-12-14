@@ -150,11 +150,11 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       res.status(400).json({ error: "A valid clientRequestId is required" });
       return;
     }
-    if (!providerId || !service || !amount || amount < 100) {
+    if (!providerId || !service || !amount || amount < 100 || amount > 10_000_000) {
       res.status(400).json({ error: "Valid provider, service, and hourly offer are required" });
       return;
     }
-    if (customerTravellingCharge < 0 || customerTravellingCharge > 1_000_000) {
+    if ((travellingCharge != null && travellingCharge !== "" && toAmount(travellingCharge) === null) || customerTravellingCharge < 0 || customerTravellingCharge > 1_000_000) {
       res.status(400).json({ error: "Enter a valid travelling charge" });
       return;
     }
@@ -345,7 +345,7 @@ router.patch("/:id/counter", requireAuth, async (req: AuthRequest, res: Response
       res.status(400).json({ error: "Enter a valid hourly counter amount" });
       return;
     }
-    if (travellingCharge < 0 || travellingCharge > 1_000_000) {
+    if ((req.body?.travellingCharge != null && req.body.travellingCharge !== "" && toAmount(req.body.travellingCharge) === null) || travellingCharge < 0 || travellingCharge > 1_000_000) {
       res.status(400).json({ error: "Enter a valid travelling charge" });
       return;
     }
