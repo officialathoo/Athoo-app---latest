@@ -808,6 +808,16 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
         where: and(eq(bookingsTable.customerId, userId), eq(bookingsTable.clientRequestId, normalizedClientRequestId)),
       });
       if (retry) return { booking: retry, duplicate: true as const };
+      // All direct bookings for a provider share this lock, even across customers.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`booking-provider:${providerId}`}, 0))`);
+      const currentCustomerBlock = await getCustomerActiveWorkBlock(userId);
+      if (currentCustomerBlock.blocked) {
+        throw new PromoBookingError(409, currentCustomerBlock.message || "Customer already has active work", currentCustomerBlock.code || "ACTIVE_WORK_BLOCKED");
+      }
+      const currentProviderBlock = await getProviderActiveWorkBlock(providerId);
+      if (currentProviderBlock.blocked) {
+        throw new PromoBookingError(409, currentProviderBlock.message || "Provider already has active work", currentProviderBlock.code || "ACTIVE_WORK_BLOCKED");
+      }
       const [dailyCount] = await tx.select({ count: sql<number>`count(*)::int` })
         .from(bookingsTable).where(and(
           eq(bookingsTable.customerId, userId),
