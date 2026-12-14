@@ -540,7 +540,7 @@ async function deliverAcceptedBroadcast(
   // Every connected provider receives only the opaque request id and refreshes
   // their feed. Offline devices reconcile on their next foreground GET.
   emitToRole("provider", "broadcast:accepted" as EventName, { requestId: request.id });
-  emitToRole("admin", "admin:event" as EventName, { type: "booking:new", booking });
+  emitToRole("admin", "admin:event" as EventName, { type: "booking:new" });
 
   notifyUser({
     userId: booking.customerId,
@@ -904,7 +904,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
         );
       }
 
-      emitToRole("admin", "admin:event" as EventName, { type: "broadcast:new", request });
+      emitToRole("admin", "admin:event" as EventName, { type: "broadcast:new" });
 
     } catch (deliveryError) {
       logger.warn(
