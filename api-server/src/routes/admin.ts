@@ -840,7 +840,7 @@ router.patch("/providers/:id/commission-limit", requirePermission("finance.write
       return res.status(404).json({ error: "Provider not found" });
     }
 
-    const shouldBlock = Number(provider.pendingCommission || 0) >= limit;
+    const shouldBlock = sql<boolean>`coalesce(${usersTable.pendingCommission}, 0) >= ${limit}`;
     await db
       .update(usersTable)
       .set({
@@ -876,10 +876,9 @@ router.post("/providers/:id/commission-payment", requirePermission("finance.writ
       return res.status(404).json({ error: "Provider not found" });
     }
 
-    const nextPending = Math.max(0, Number(provider.pendingCommission || 0) - amount);
-    const shouldBlock =
-      nextPending >=
-      Number(provider.commissionLimit || DEFAULT_PLATFORM_SETTINGS.defaultCommissionLimit);
+    // Evaluate against the current row under PostgreSQL's update lock.
+    const nextPending = sql<number>`greatest(0, coalesce(${usersTable.pendingCommission}, 0) - ${amount})`;
+    const shouldBlock = sql<boolean>`${nextPending} >= coalesce(nullif(${usersTable.commissionLimit}, 0), ${DEFAULT_PLATFORM_SETTINGS.defaultCommissionLimit})`;
 
     await db
       .update(usersTable)
@@ -1947,7 +1946,7 @@ router.patch("/users/:id/commission-limit", requirePermission("finance.write"), 
     }
     const user = await db.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
     if (!user) return res.status(404).json({ error: "User not found" });
-    const shouldBlock = Number(user.pendingCommission || 0) >= limit;
+    const shouldBlock = sql<boolean>`coalesce(${usersTable.pendingCommission}, 0) >= ${limit}`;
     await db.update(usersTable).set({
       commissionLimit: limit,
       isBlocked: sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN TRUE ELSE ${shouldBlock} END`,
