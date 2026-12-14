@@ -60,6 +60,11 @@ const ChatContext = createContext<ChatContextType | null>(null);
 
 export function ChatProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
+  return <AccountChatProvider key={user?.id ?? "anonymous"}>{children}</AccountChatProvider>;
+}
+
+function AccountChatProvider({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
   const [chats, setChats] = useState<Chat[]>([]);
   const [messages, setMessages] = useState<Record<string, Message[]>>({});
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
