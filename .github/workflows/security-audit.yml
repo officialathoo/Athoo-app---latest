@@ -43,6 +43,16 @@ jobs:
           lines.splice(start+1,end-start-1,...retained,...entries);
           fs.writeFileSync(path,lines.join('\n'));
           JS
+      - name: Update direct admin dependencies in candidate
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const path = 'admin-panel/package.json';
+          const pkg = JSON.parse(fs.readFileSync(path,'utf8'));
+          pkg.devDependencies.vite = '7.3.7';
+          pkg.devDependencies.zod = '4.6.6';
+          fs.writeFileSync(path, JSON.stringify(pkg,null,2)+'\n');
+          JS
       - name: Resolve candidate lockfile
         run: pnpm install --lockfile-only --ignore-scripts
       - name: Save candidate dependency changes
