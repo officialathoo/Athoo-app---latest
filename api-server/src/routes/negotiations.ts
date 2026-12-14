@@ -28,10 +28,10 @@ function generateId(): string {
 }
 
 function toAmount(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return Math.round(value);
+  if (typeof value === "number") return Number.isSafeInteger(value) ? value : null;
   if (typeof value === "string" && value.trim() !== "") {
     const parsed = Number(value);
-    return Number.isFinite(parsed) ? Math.round(parsed) : null;
+    return Number.isSafeInteger(parsed) ? parsed : null;
   }
   return null;
 }
