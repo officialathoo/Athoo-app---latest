@@ -40,6 +40,7 @@ export async function submitBookingReview(input: {
       .where(and(
         eq(bookingsTable.id, input.bookingId),
         eq(bookingsTable.customerId, input.customerId),
+        eq(bookingsTable.status, "completed"),
         isNull(bookingsTable.rating),
       ))
       .returning();
@@ -60,6 +61,10 @@ export async function submitBookingReview(input: {
       review: review || null,
       updatedAt: new Date(),
     }).onConflictDoNothing({ target: reviewsTable.bookingId });
+
+    // Serialize aggregate refreshes for the same provider so concurrent reviews
+    // cannot overwrite a newer rating/count with an older snapshot.
+    await tx.execute(sql`SELECT id FROM users WHERE id = ${updated.providerId} FOR UPDATE`);
 
     const [summary] = await tx
       .select({
