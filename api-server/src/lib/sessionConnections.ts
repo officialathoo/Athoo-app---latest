@@ -7,29 +7,31 @@ export type SessionConnection = {
 };
 
 const connections = new Set<SessionConnection>();
+const sessionCounts = new Map<string, number>();
 const parsedMaxConnections = Number(process.env.WS_MAX_CONNECTIONS_PER_SESSION || 8);
 const MAX_CONNECTIONS_PER_SESSION = Number.isInteger(parsedMaxConnections) && parsedMaxConnections >= 1 && parsedMaxConnections <= 32
   ? parsedMaxConnections
   : 8;
 
 export function registerSessionConnection(ws: WebSocket, userId: string, sessionId: string): SessionConnection | null {
-  let count = 0;
-  for (const connection of connections) {
-    if (connection.sessionId === sessionId) count += 1;
-  }
+  const count = sessionCounts.get(sessionId) ?? 0;
   if (count >= MAX_CONNECTIONS_PER_SESSION) return null;
 
   const connection = { ws, userId, sessionId };
   connections.add(connection);
+  sessionCounts.set(sessionId, count + 1);
   return connection;
 }
 
 export function unregisterSessionConnection(connection: SessionConnection | null): void {
-  if (connection) connections.delete(connection);
+  if (!connection || !connections.delete(connection)) return;
+  const remaining = (sessionCounts.get(connection.sessionId) ?? 1) - 1;
+  if (remaining > 0) sessionCounts.set(connection.sessionId, remaining);
+  else sessionCounts.delete(connection.sessionId);
 }
 
 function closeConnection(connection: SessionConnection, reason: string): void {
-  connections.delete(connection);
+  unregisterSessionConnection(connection);
   try {
     if (connection.ws.readyState === 0 || connection.ws.readyState === 1) {
       connection.ws.close(4401, reason.slice(0, 120));
