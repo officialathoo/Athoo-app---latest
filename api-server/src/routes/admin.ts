@@ -2679,11 +2679,6 @@ router.patch("/admin-users/:id", requireSuperAdmin, async (req: AuthRequest, res
     if (password?.trim() && !isStrongAdminPassword(password)) {
       return res.status(400).json({ error: "Admin password must be at least 12 characters and include upper, lower, number, and symbol" });
     }
-    if (existingAdmin.adminRole === "super_admin" && adminRole && adminRole !== "super_admin") {
-      const superAdminCount = await db.$count(usersTable, and(eq(usersTable.role, "admin"), eq(usersTable.adminRole, "super_admin")));
-      if (Number(superAdminCount) <= 1) return res.status(409).json({ error: "The last super admin cannot be demoted" });
-    }
-
     const updateData: Record<string, any> = { updatedAt: new Date() };
     if (name?.trim()) updateData.name = name.trim();
     if (email !== undefined) updateData.email = email?.trim() || null;
@@ -2694,7 +2689,20 @@ router.patch("/admin-users/:id", requireSuperAdmin, async (req: AuthRequest, res
       updateData.password = await bcrypt.hash(password, 12);
     }
 
-    await db.update(usersTable).set(updateData).where(and(eq(usersTable.id, String(req.params.id)), eq(usersTable.role, "admin")));
+    const changed = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('admin-role-governance', 0))`);
+      const actor = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
+      if (!actor || actor.role !== "admin" || actor.adminRole !== "super_admin" || actor.isDeactivated || actor.isBlocked) return false;
+      const target = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
+      if (!target || target.role !== "admin") return false;
+      if (target.adminRole === "super_admin" && !target.isDeactivated && !target.isBlocked && adminRole && adminRole !== "super_admin") {
+        const count = await tx.$count(usersTable, and(eq(usersTable.role, "admin"), eq(usersTable.adminRole, "super_admin"), eq(usersTable.isDeactivated, false), eq(usersTable.isBlocked, false)));
+        if (Number(count) <= 1) return false;
+      }
+      await tx.update(usersTable).set(updateData).where(and(eq(usersTable.id, String(req.params.id)), eq(usersTable.role, "admin")));
+      return true;
+    });
+    if (!changed) return res.status(409).json({ error: "Admin permissions changed or last active super admin cannot be demoted" });
     const updated = await db.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
     if (!updated || updated.role !== "admin") return res.status(404).json({ error: "Admin not found" });
 
@@ -2713,12 +2721,21 @@ router.delete("/admin-users/:id", requireSuperAdmin, async (req: AuthRequest, re
     if (req.params.id === req.user!.userId) return res.status(400).json({ error: "Cannot deactivate your own admin account" });
     const admin = await db.query.usersTable.findFirst({ where: and(eq(usersTable.id, String(req.params.id)), eq(usersTable.role, "admin")) });
     if (!admin) return res.status(404).json({ error: "Admin not found" });
-    if (admin.adminRole === "super_admin") {
-      const superAdminCount = await db.$count(usersTable, and(eq(usersTable.role, "admin"), eq(usersTable.adminRole, "super_admin"), eq(usersTable.isDeactivated, false)));
-      if (Number(superAdminCount) <= 1) return res.status(409).json({ error: "The last active super admin cannot be deactivated" });
-    }
+    const changed = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('admin-role-governance', 0))`);
+      const actor = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
+      if (!actor || actor.role !== "admin" || actor.adminRole !== "super_admin" || actor.isDeactivated || actor.isBlocked) return false;
+      const target = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
+      if (!target || target.role !== "admin") return false;
+      if (target.adminRole === "super_admin" && !target.isDeactivated && !target.isBlocked) {
+        const count = await tx.$count(usersTable, and(eq(usersTable.role, "admin"), eq(usersTable.adminRole, "super_admin"), eq(usersTable.isDeactivated, false), eq(usersTable.isBlocked, false)));
+        if (Number(count) <= 1) return false;
+      }
+      await tx.update(usersTable).set({ isDeactivated: true, accountStatus: "deactivated", updatedAt: new Date() }).where(eq(usersTable.id, target.id));
+      return true;
+    });
+    if (!changed) return res.status(409).json({ error: "Admin permissions changed or last active super admin cannot be deactivated" });
     await revokeAllUserSessions(req.params.id, "admin_account_deactivated");
-    await db.update(usersTable).set({ isDeactivated: true, accountStatus: "deactivated", updatedAt: new Date() }).where(eq(usersTable.id, String(req.params.id)));
     await logAdminAction(req, "admin_user_deactivated", "admin_user", req.params.id, { name: admin.name });
     return res.json({ success: true });
   } catch (e) {
