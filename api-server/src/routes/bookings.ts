@@ -1320,12 +1320,19 @@ router.post("/:id/generate-start-pin", requireAuth, async (req: AuthRequest, res
     const force = (req.body as any)?.regenerate === true;
     const expired = isPinExpired(booking.startPinExpiresAt);
     const pin = (force || !booking.startPin || expired) ? generatePin() : booking.startPin;
-    await db.update(bookingsTable).set({
+    const [updated] = await db.update(bookingsTable).set({
       startPin: pin,
       startPinExpiresAt: pinExpiry(),
       updatedAt: new Date(),
-    }).where(eq(bookingsTable.id, req.params.id as string));
-    const updated = await db.query.bookingsTable.findFirst({ where: eq(bookingsTable.id, req.params.id as string) });
+    }).where(and(
+      eq(bookingsTable.id, req.params.id as string),
+      eq(bookingsTable.providerId, userId),
+      eq(bookingsTable.status, "accepted"),
+    )).returning();
+    if (!updated) {
+      res.status(409).json({ error: "Booking state changed. Please refresh and try again." });
+      return;
+    }
     if (updated) {
       // Push fresh booking (with new PIN visible) to the customer in real time.
       broadcastBookingUpdate(updated, "booking:updated");
@@ -1450,12 +1457,19 @@ router.post("/:id/generate-complete-pin", requireAuth, async (req: AuthRequest, 
     const force = (req.body as any)?.regenerate === true;
     const expired = isPinExpired(booking.completePinExpiresAt);
     const pin = (force || !booking.completePin || expired) ? generatePin() : booking.completePin;
-    await db.update(bookingsTable).set({
+    const [updated] = await db.update(bookingsTable).set({
       completePin: pin,
       completePinExpiresAt: pinExpiry(),
       updatedAt: new Date(),
-    }).where(eq(bookingsTable.id, req.params.id as string));
-    const updated = await db.query.bookingsTable.findFirst({ where: eq(bookingsTable.id, req.params.id as string) });
+    }).where(and(
+      eq(bookingsTable.id, req.params.id as string),
+      eq(bookingsTable.providerId, userId),
+      eq(bookingsTable.status, "in_progress"),
+    )).returning();
+    if (!updated) {
+      res.status(409).json({ error: "Booking state changed. Please refresh and try again." });
+      return;
+    }
     if (updated) {
       // Broadcast so the customer's screen updates with the in-app PIN immediately.
       broadcastBookingUpdate(updated, "booking:updated");
