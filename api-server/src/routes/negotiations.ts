@@ -3,7 +3,7 @@ import { logger } from "../lib/logger";
 import { Router } from "express";
 import { db } from "@workspace/db";
 import { negotiationsTable, usersTable, bookingsTable } from "@workspace/db/schema";
-import { and, eq, or, inArray, lte } from "drizzle-orm";
+import { and, eq, or, inArray, lte, sql } from "drizzle-orm";
 import { requireAuth, AuthRequest } from "../middlewares/auth";
 import type { NegotiationMessage } from "@workspace/db/schema";
 import { Response } from "express";
@@ -295,7 +295,20 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       messages: [firstMsg],
     };
 
-    const inserted = await db.insert(negotiationsTable).values(negotiation).onConflictDoNothing().returning();
+    const outcome = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`booking-create:${userId}`}, 0))`);
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`booking-provider:${negotiation.providerId}`}, 0))`);
+      const duplicate = await tx.query.negotiationsTable.findFirst({ where: and(eq(negotiationsTable.customerId, userId), eq(negotiationsTable.clientRequestId, requestId)) });
+      if (duplicate) return { duplicate };
+      const customerBlock = await getCustomerActiveWorkBlock(userId);
+      if (customerBlock.blocked) return { block: customerBlock };
+      const providerBlock = await getProviderActiveWorkBlock(negotiation.providerId);
+      if (providerBlock.blocked) return { block: providerBlock };
+      return { inserted: await tx.insert(negotiationsTable).values(negotiation).onConflictDoNothing().returning() };
+    });
+    if (outcome.duplicate) { res.json({ negotiation: outcome.duplicate, duplicate: true }); return; }
+    if (outcome.block) { res.status(409).json(activeWorkHttpPayload(outcome.block)); return; }
+    const inserted = outcome.inserted || [];
     if (!inserted.length) {
       const duplicate = await db.query.negotiationsTable.findFirst({
         where: and(
