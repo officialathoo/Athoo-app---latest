@@ -1,0 +1,31 @@
+name: ATHOO Security Audit
+on:
+  push:
+    branches: [audit/security-verification-v2.2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - name: Dependency audit
+        if: always()
+        run: pnpm audit --audit-level high
+      - name: Source security checks
+        if: always()
+        run: pnpm security:scan
+      - name: Code verification
+        if: always()
+        run: pnpm release:verify:code
