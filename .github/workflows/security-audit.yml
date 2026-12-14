@@ -43,7 +43,7 @@ jobs:
           lines.splice(start+1,end-start-1,...retained,...entries);
           fs.writeFileSync(path,lines.join('\n'));
           JS
-      - name: Update direct admin and shared API dependencies in candidate
+      - name: Update direct dependencies and shared workspace catalog in candidate
         run: |
           node --input-type=module <<'JS'
           import fs from 'node:fs';
@@ -56,6 +56,11 @@ jobs:
           const api = JSON.parse(fs.readFileSync(shared,'utf8'));
           api.dependencies.zod = '4.6.6';
           fs.writeFileSync(shared, JSON.stringify(api,null,2)+'\n');
+          const workspace = 'pnpm-workspace.yaml';
+          const yaml = fs.readFileSync(workspace,'utf8');
+          const updated = yaml.replace(/^  zod: \^3\.25\.76$/m,'  zod: 4.6.6').replace(/^  vite: \^7\.3\.2$/m,'  vite: 7.3.7');
+          if (!/^  zod: 4\.6\.6$/m.test(updated)) throw new Error('Zod catalog not updated');
+          fs.writeFileSync(workspace,updated);
           JS
       - name: Resolve candidate lockfile
         run: pnpm install --lockfile-only --ignore-scripts
