@@ -5,7 +5,7 @@ import { usersTable, otpsTable, loginHistoryTable, adminBlacklistTable, emailPre
 import { eq, and, or, desc, sql, ne } from "drizzle-orm";
 import { signAccessToken, signPurposeToken, verifyToken, requireAuth, type AuthRequest } from "../middlewares/auth";
 import { createSession, rotateSession, revokeSession, revokeAllUserSessions, normalizeSessionDeviceId } from "../lib/session";
-import { getPlatformSettings, safeUserAllowlist } from "../lib/admin";
+import { getPlatformSettings, toPublicProvider } from "../lib/admin";
 import { LEGAL_VERSION } from "../lib/legal";
 import { normalizeStoredObjectPath } from "../lib/storageSecurity";
 import { isCleanOwnedUploadObjectPath } from "../lib/verifiedUploads";
@@ -1313,7 +1313,14 @@ router.get("/users/:id", requireAuth, async (req: AuthRequest, res: Response) =>
       return;
     }
 
-    res.json({ user: safeUserAllowlist(user) });
+    // Public profile responses must never inherit newly added private database columns.
+    if (user.isBlocked || user.isDeactivated || user.accountStatus === "deleted" || user.role === "admin") {
+      return res.status(404).json({ error: "User not found" });
+    }
+    const profile = toPublicProvider(user);
+    if (!profile) return res.status(404).json({ error: "User not found" });
+    const { location: _privateLocation, ...publicProfile } = profile;
+    res.json({ user: publicProfile });
   } catch (e) {
     logger.error({ err: e }, "get user error");
     res.status(500).json({ error: "Failed to get user" });
