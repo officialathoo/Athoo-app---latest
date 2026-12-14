@@ -27,7 +27,7 @@ type DecodedToken = { userId: string; role: string; sessionId: string; deviceId?
 function decodeToken(token: string | null): DecodedToken | null {
   if (!token) return null;
   try {
-    const decoded = jwt.verify(token, JWT_SECRET, { issuer: JWT_ISSUER, audience: JWT_AUDIENCE }) as unknown as DecodedToken;
+    const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"], issuer: JWT_ISSUER, audience: JWT_AUDIENCE }) as unknown as DecodedToken;
     if (decoded.tokenType !== "purpose" || decoded.purpose !== "realtime") return null;
     if (!decoded?.userId || !decoded?.role || !decoded?.sessionId) return null;
     return { userId: decoded.userId, role: decoded.role, sessionId: decoded.sessionId, deviceId: decoded.deviceId };
@@ -58,8 +58,11 @@ function startSessionHeartbeat(
   additionalValidation?: () => Promise<boolean>,
 ): ReturnType<typeof setInterval> {
   let validating = false;
+  let awaitingPong = false;
+  ws.on("pong", () => { awaitingPong = false; });
   return setInterval(async () => {
     if (validating || ws.readyState !== WebSocket.OPEN) return;
+    if (awaitingPong) { ws.terminate(); return; }
     validating = true;
     try {
       const active = await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId);
@@ -71,11 +74,12 @@ function startSessionHeartbeat(
         sendAuthError(ws, "call_inactive", 4404);
         return;
       }
+      awaitingPong = true;
       ws.ping();
     } catch {
       // Do not disconnect on a single transient database failure. The next
       // heartbeat retries, while the connection remains bounded by session caps.
-      try { ws.ping(); } catch { /* ignore */ }
+      try { awaitingPong = true; ws.ping(); } catch { /* ignore */ }
     } finally {
       validating = false;
     }
@@ -131,6 +135,7 @@ export function setupWebSocket(server: Server) {
         return;
       }
 
+      if (ws.readyState !== WebSocket.OPEN) return;
       const sessionConnection = registerSessionConnection(ws, decoded.userId, decoded.sessionId);
       if (!sessionConnection) {
         sendAuthError(ws, "too_many_realtime_connections", 4429);
@@ -178,6 +183,7 @@ export function setupWebSocket(server: Server) {
         return;
       }
 
+      if (ws.readyState !== WebSocket.OPEN) return;
       const sessionConnection = registerSessionConnection(ws, decoded.userId, decoded.sessionId);
       if (!sessionConnection) {
         sendAuthError(ws, "too_many_realtime_connections", 4429);
