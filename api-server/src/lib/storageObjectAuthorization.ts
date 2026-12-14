@@ -28,6 +28,7 @@ function normalizeServiceKey(value: unknown): string {
 }
 
 function numericCoordinate(value: unknown): number | null {
+  if (value == null || (typeof value === "string" && !value.trim())) return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
 }
@@ -68,6 +69,7 @@ async function providerCanReadOpenBroadcastMedia(
   const requestLat = numericCoordinate(request.latitude);
   const requestLng = numericCoordinate(request.longitude);
   if (providerLat === null || providerLng === null || requestLat === null || requestLng === null) return false;
+  if (Math.abs(providerLat) > 90 || Math.abs(requestLat) > 90 || Math.abs(providerLng) > 180 || Math.abs(requestLng) > 180) return false;
 
   const activeWork = await db.select({ id: bookingsTable.id })
     .from(bookingsTable)
