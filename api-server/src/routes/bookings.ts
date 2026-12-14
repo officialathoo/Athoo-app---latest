@@ -805,6 +805,10 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
           })
           .where(and(
             eq(promotionsTable.id, promoSnapshot.id),
+            eq(promotionsTable.code, promoSnapshot.code),
+            eq(promotionsTable.discountType, promoSnapshot.discountType),
+            eq(promotionsTable.discountValue, promoSnapshot.discountValue),
+            or(isNull(promotionsTable.minBookingValue), lte(promotionsTable.minBookingValue, Math.max(0, Number(parsedPrice || 0) + Number(visitCharge || 0)))),
             eq(promotionsTable.isActive, true),
             or(isNull(promotionsTable.validFrom), lte(promotionsTable.validFrom, bookingCreatedAt)),
             or(isNull(promotionsTable.validUntil), gte(promotionsTable.validUntil, bookingCreatedAt)),
