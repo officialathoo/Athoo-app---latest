@@ -87,15 +87,17 @@ export type EventName =
 
 type EventPayload = Record<string, unknown>;
 
-function safeSend(ws: WebSocket, message: string): void {
+function safeSend(ws: WebSocket, message: string): boolean {
   try {
     if (ws.readyState === 1) {
-      if (ws.bufferedAmount + Buffer.byteLength(message) > MAX_REALTIME_BUFFER_BYTES) { ws.terminate(); return; }
+      if (ws.bufferedAmount + Buffer.byteLength(message) > MAX_REALTIME_BUFFER_BYTES) { ws.terminate(); return false; }
       ws.send(message);
+      return true;
     }
   } catch {
     /* swallow */
   }
+  return false;
 }
 
 export function emitToUser(userId: string, event: EventName, payload: EventPayload): number {
@@ -104,8 +106,7 @@ export function emitToUser(userId: string, event: EventName, payload: EventPaylo
   let count = 0;
   for (const sub of subscribers) {
     if (sub.userId === userId) {
-      safeSend(sub.ws, message);
-      count += 1;
+      if (safeSend(sub.ws, message)) count += 1;
     }
   }
   return count;
