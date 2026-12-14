@@ -1,6 +1,7 @@
-import { Router, type IRouter, type Request, type Response } from "express";
+import { Router, type IRouter, type Request, type Response, type NextFunction } from "express";
 import { getConfiguredStorageProvider, objectPathFromKey, StorageObjectNotFoundError, StorageNotConfiguredError, type StorageProvider } from "../lib/storageProvider";
 import { verifyActiveAccessToken, verifyActivePurposeToken } from "../middlewares/auth";
+import rateLimit from "express-rate-limit";
 import { createHash, randomUUID } from "node:crypto";
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { db, uploadSecurityRecordsTable } from "@workspace/db";
@@ -32,6 +33,25 @@ function parseUploadUrlBody(body: unknown): { success: true; data: UploadUrlBody
 }
 
 const router: IRouter = Router();
+const uploadAccountWindowMs = 60 * 60 * 1000;
+const configuredUploadLimit = Number(process.env.UPLOAD_URL_RATE_LIMIT_MAX || 120);
+const uploadAccountLimiter = rateLimit({
+  windowMs: uploadAccountWindowMs,
+  max: Number.isSafeInteger(configuredUploadLimit) && configuredUploadLimit > 0 ? configuredUploadLimit : 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (_req, res) => String(res.locals.uploadAccountId),
+  message: { error: "Too many upload requests. Please try again later.", code: "RATE_LIMITED" },
+});
+async function authenticateUpload(req: Request, res: Response, next: NextFunction) {
+  const token = extractToken(req);
+  const decoded = token ? await verifyActiveAccessToken(token, req.headers["x-athoo-device-id"]) : null;
+  if (!decoded) { res.status(401).json({ error: "Unauthorized" }); return; }
+  res.locals.uploadAccountId = decoded.userId;
+  res.locals.uploadIdentity = decoded;
+  next();
+}
+
 
 function storageProvider() {
   return getConfiguredStorageProvider();
@@ -94,18 +114,8 @@ function extractToken(req: Request): string | null {
  * immutable clean objectPath that application routes are allowed to persist.
  * Requires a valid JWT.
  */
-router.post("/storage/uploads/request-url", async (req: Request, res: Response) => {
-  const token = extractToken(req);
-  if (!token) {
-    res.status(401).json({ error: "Unauthorized" });
-    return;
-  }
-  const decoded = await verifyActiveAccessToken(token, req.headers["x-athoo-device-id"]);
-  if (!decoded) {
-    res.status(401).json({ error: "Invalid or expired token" });
-    return;
-  }
-
+router.post("/storage/uploads/request-url", authenticateUpload, uploadAccountLimiter, async (req: Request, res: Response) => {
+  const decoded = res.locals.uploadIdentity as NonNullable<Awaited<ReturnType<typeof verifyActiveAccessToken>>>;
   const parsed = parseUploadUrlBody(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "Missing or invalid required fields" });
@@ -164,10 +174,8 @@ router.post("/storage/uploads/request-url", async (req: Request, res: Response) 
   }
 });
 
-router.post("/storage/uploads/complete", async (req: Request, res: Response) => {
-  const token = extractToken(req);
-  const decoded = token ? await verifyActiveAccessToken(token, req.headers["x-athoo-device-id"]) : null;
-  if (!decoded) { res.status(401).json({ error: "Unauthorized" }); return; }
+router.post("/storage/uploads/complete", authenticateUpload, uploadAccountLimiter, async (req: Request, res: Response) => {
+  const decoded = res.locals.uploadIdentity as NonNullable<Awaited<ReturnType<typeof verifyActiveAccessToken>>>;
   const objectPath = typeof req.body?.objectPath === "string" ? req.body.objectPath.trim() : "";
   const expectedSize = Number(req.body?.size);
   const expectedContentType = typeof req.body?.contentType === "string" ? req.body.contentType.trim().toLowerCase() : "";
