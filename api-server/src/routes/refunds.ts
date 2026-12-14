@@ -4,7 +4,7 @@ import crypto from "crypto";
 import { logger } from "../lib/logger";
 import { Router, type Response } from "express";
 import { db } from "@workspace/db";
-import { refundRequestsTable, bookingsTable, usersTable, auditLogTable, financeLedgerTable } from "@workspace/db/schema";
+import { refundRequestsTable, bookingsTable, usersTable, auditLogTable, financeLedgerTable, invoicesTable } from "@workspace/db/schema";
 import { and, eq, desc, gte, ilike, inArray, lte, or, sql } from "drizzle-orm";
 import { requireAuth, requireAdmin, requirePermission, type AuthRequest } from "../middlewares/auth";
 import { emitToUser, emitToRole } from "../lib/eventBus";
@@ -75,6 +75,7 @@ router.get("/eligible-bookings", requireAuth, async (req: AuthRequest, res: Resp
       from refund_requests rr
       where rr.booking_id = ${bookingsTable.id} and rr.status = 'paid'
     ), 0)::int`;
+    const refundableAmount = sql<number>`coalesce((select i.total_amount from invoices i where i.booking_id = ${bookingsTable.id} limit 1), coalesce(${bookingsTable.price}, 0) + coalesce(${bookingsTable.visitCharge}, 0))`;
     const rows = await db.select({
       id: bookingsTable.id,
       publicId: bookingsTable.publicId,
@@ -87,6 +88,7 @@ router.get("/eligible-bookings", requireAuth, async (req: AuthRequest, res: Resp
       scheduledTime: bookingsTable.scheduledTime,
       createdAt: bookingsTable.createdAt,
       paidRefundTotal,
+      refundableAmount,
     }).from(bookingsTable).where(and(
       eq(bookingsTable.customerId, req.user!.userId),
       inArray(bookingsTable.status, ["completed", "cancelled"]),
@@ -96,11 +98,11 @@ router.get("/eligible-bookings", requireAuth, async (req: AuthRequest, res: Resp
         where unresolved.booking_id = ${bookingsTable.id}
           and unresolved.status in ('pending', 'approved')
       )`,
-      sql`(coalesce(${bookingsTable.price}, 0) + coalesce(${bookingsTable.visitCharge}, 0)) > ${paidRefundTotal}`,
+      sql`${refundableAmount} > ${paidRefundTotal}`,
     )).orderBy(desc(bookingsTable.createdAt)).limit(limit + 1);
 
     const eligibleBookings = rows.slice(0, limit).map((booking) => {
-      const refundableTotal = Number(booking.price || 0) + Number(booking.visitCharge || 0);
+      const refundableTotal = Number(booking.refundableAmount);
       return {
         ...booking,
         refundableTotal,
@@ -202,7 +204,11 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
         eq(refundRequestsTable.bookingId, bookingId),
         eq(refundRequestsTable.status, "paid"),
       ));
-      const refundableTotal = Number(booking.price || 0) + Number(booking.visitCharge || 0);
+      const invoice = await tx.query.invoicesTable.findFirst({
+        where: eq(invoicesTable.bookingId, bookingId),
+        columns: { totalAmount: true },
+      });
+      const refundableTotal = Number(invoice?.totalAmount ?? (Number(booking.price || 0) + Number(booking.visitCharge || 0)));
       const remainingRefundable = Math.max(0, refundableTotal - Number(paid?.total || 0));
       const amountError = validateRefundAmount(amount, remainingRefundable);
       if (amountError) throw new RefundRequestError(400, "INVALID_REFUND_AMOUNT", amountError);
