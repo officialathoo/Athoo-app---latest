@@ -74,6 +74,7 @@ function AccountChatProvider({ children }: { children: React.ReactNode }) {
   const chatPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastMsgTimeRef = useRef<Record<string, string>>({});
   const chatsLoadedRef = useRef(false);
+  const seenRealtimeMessagesRef = useRef(new Set<string>());
   const chatsInFlightRef = useRef(false);
   const messagesInFlightRef = useRef<Set<string>>(new Set());
   const appStateRef = useRef<AppStateStatus>(AppState.currentState);
@@ -442,12 +443,20 @@ function AccountChatProvider({ children }: { children: React.ReactNode }) {
       const incoming = (msg.payload as any)?.message as Message | undefined;
       const chatId = (msg.payload as any)?.chatId as string | undefined;
       if (!incoming?.id || !chatId) return;
+      const eventKey = JSON.stringify([chatId, incoming.id]);
+      const seen = seenRealtimeMessagesRef.current;
+      if (seen.has(eventKey)) return;
+      seen.add(eventKey);
+      if (seen.size > 2048) {
+        const oldest = seen.values().next().value;
+        if (oldest !== undefined) seen.delete(oldest);
+      }
 
       setMessages((prev) => {
         const existing = prev[chatId] || [];
         if (existing.some((m) => m.id === incoming.id)) return prev;
         const filtered = existing.filter(
-          (m) => !(m as any)._optimistic || m.clientMessageId !== incoming.clientMessageId
+          (m) => !(m as any)._optimistic || m.senderId !== incoming.senderId || !incoming.clientMessageId || m.clientMessageId !== incoming.clientMessageId
         );
         return { ...prev, [chatId]: [...filtered, incoming] };
       });
@@ -467,8 +476,7 @@ function AccountChatProvider({ children }: { children: React.ReactNode }) {
         return prev.map((chat) => chat.id === chatId
           ? {
               ...chat,
-              lastMessage: incoming.text,
-              lastMessageAt: incoming.createdAt,
+              ...(chat.lastMessageAt && Date.parse(chat.lastMessageAt) > Date.parse(incoming.createdAt) ? {} : { lastMessage: incoming.text, lastMessageAt: incoming.createdAt }),
               unreadCount: incoming.senderId !== user.id && activeChatId !== chatId
                 ? (chat.unreadCount || 0) + 1
                 : chat.unreadCount || 0,
