@@ -207,15 +207,23 @@ router.post("/storage/uploads/complete", async (req: Request, res: Response) => 
       return;
     }
     if (record.expiresAt.getTime() <= Date.now()) {
-      await db.update(uploadSecurityRecordsTable).set({ scanStatus: "expired", rejectionReason: "upload_expired", updatedAt: new Date() })
-        .where(eq(uploadSecurityRecordsTable.objectPath, record.objectPath));
+      const changed = await db.update(uploadSecurityRecordsTable).set({ scanStatus: "expired", rejectionReason: "upload_expired", updatedAt: new Date() })
+        .where(and(eq(uploadSecurityRecordsTable.objectPath, record.objectPath), inArray(uploadSecurityRecordsTable.scanStatus, ["pending", "error"]))).returning({ objectPath: uploadSecurityRecordsTable.objectPath });
+      if (!changed.length) {
+        res.status(409).json({ error: "Upload state changed. Please retry.", code: "UPLOAD_SCAN_IN_PROGRESS" });
+        return;
+      }
       await deleteTemporaryUploadObjects(provider, [record.quarantinePath, record.scanPath], req);
       res.status(410).json({ error: "This upload expired. Please upload the file again.", code: "UPLOAD_EXPIRED" });
       return;
     }
     if (expectedSize !== record.declaredSize || expectedContentType !== record.declaredContentType) {
-      await db.update(uploadSecurityRecordsTable).set({ scanStatus: "rejected", rejectionReason: "metadata_mismatch", scannedAt: new Date(), updatedAt: new Date() })
-        .where(eq(uploadSecurityRecordsTable.objectPath, record.objectPath));
+      const changed = await db.update(uploadSecurityRecordsTable).set({ scanStatus: "rejected", rejectionReason: "metadata_mismatch", scannedAt: new Date(), updatedAt: new Date() })
+        .where(and(eq(uploadSecurityRecordsTable.objectPath, record.objectPath), inArray(uploadSecurityRecordsTable.scanStatus, ["pending", "error"]))).returning({ objectPath: uploadSecurityRecordsTable.objectPath });
+      if (!changed.length) {
+        res.status(409).json({ error: "Upload state changed. Please retry.", code: "UPLOAD_SCAN_IN_PROGRESS" });
+        return;
+      }
       await deleteTemporaryUploadObjects(provider, [record.quarantinePath, record.scanPath], req);
       res.status(409).json({ error: "Uploaded file metadata could not be verified", code: "UPLOAD_METADATA_MISMATCH" });
       return;
