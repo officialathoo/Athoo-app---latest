@@ -74,6 +74,18 @@ jobs:
       - name: Dependency audit
         if: always()
         run: pnpm audit --audit-level high
+      - name: Record all remaining advisory details
+        if: always()
+        run: |
+          pnpm audit --json > /tmp/athoo-audit.json || true
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const report = JSON.parse(fs.readFileSync('/tmp/athoo-audit.json','utf8'));
+          for (const a of Object.values(report.advisories || {})) {
+            console.log(JSON.stringify({module:a.module_name,severity:a.severity,title:a.title,patched:a.patched_versions,paths:a.findings?.flatMap(f=>f.paths||[])}));
+          }
+          console.log(JSON.stringify(report.metadata || {}));
+          JS
       - name: Source security checks
         if: always()
         run: pnpm security:scan
