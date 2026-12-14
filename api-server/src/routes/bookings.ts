@@ -1742,8 +1742,8 @@ router.post("/:id/counter", requireAuth, async (req: AuthRequest, res: Response)
       res.status(400).json({ error: "Counter offers can only be sent on pending bookings" });
       return;
     }
-    const amount = typeof req.body.amount === "number" ? Math.round(req.body.amount) : parseInt(String(req.body.amount), 10);
-    if (!Number.isSafeInteger(amount) || amount < 50 || amount > 2147483647) {
+    const amount = toNumber(req.body.amount);
+    if (amount === null || !Number.isSafeInteger(amount) || amount < 50 || amount > 2147483647) {
       res.status(400).json({ error: "A valid counter amount (minimum Rs. 50) is required" });
       return;
     }
