@@ -284,6 +284,7 @@ async function sendEvolutionWhatsApp(args: AuthenticationOtpDeliveryArgs): Promi
           number: normalizePakistanPhone(args.phone),
           text: renderEvolutionWhatsAppMessage(args),
         }),
+        redirect: "error",
         signal: controller.signal,
       },
     );
