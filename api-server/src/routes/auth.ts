@@ -360,12 +360,16 @@ router.post("/verify-otp", async (req, res) => {
 
     const validCode = otpHashMatches(otp.code, hashOtp(normalizedPhone, code.trim(), purpose));
     if (!validCode) {
-      const attempts = (otp.attempts || 0) + 1;
-      const exhausted = attempts >= (otp.maxAttempts || OTP_MAX_ATTEMPTS);
-      await db.update(otpsTable).set({
-        attempts,
-        ...(exhausted ? { used: true, invalidatedReason: "attempt_limit" } : {}),
-      }).where(eq(otpsTable.id, otp.id));
+      const nextAttempts = sql<number>`coalesce(${otpsTable.attempts}, 0) + 1`;
+      const limit = sql<number>`coalesce(nullif(${otpsTable.maxAttempts}, 0), ${OTP_MAX_ATTEMPTS})`;
+      const [updated] = await db.update(otpsTable).set({
+        attempts: nextAttempts,
+        used: sql<boolean>`${nextAttempts} >= ${limit}`,
+        invalidatedReason: sql<string | null>`case when ${nextAttempts} >= ${limit} then 'attempt_limit' else ${otpsTable.invalidatedReason} end`,
+      }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false), sql`${otpsTable.expiresAt} > now()`, sql`coalesce(${otpsTable.attempts}, 0) < ${limit}`)).returning({ attempts: otpsTable.attempts, used: otpsTable.used });
+      if (!updated) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
+      const attempts = updated.attempts || 0;
+      const exhausted = updated.used;
       return res.status(exhausted ? 429 : 400).json({
         error: exhausted ? "Too many incorrect attempts. Please request a new code." : "The verification code is incorrect.",
         code: exhausted ? "OTP_ATTEMPT_LIMIT" : "OTP_INCORRECT",
@@ -373,7 +377,12 @@ router.post("/verify-otp", async (req, res) => {
       });
     }
 
-    await db.update(otpsTable).set({ used: true, invalidatedReason: "verified" }).where(eq(otpsTable.id, otp.id));
+    const [consumed] = await db.update(otpsTable).set({ used: true, invalidatedReason: "verified" }).where(and(
+      eq(otpsTable.id, otp.id), eq(otpsTable.used, false),
+      sql`${otpsTable.expiresAt} > now()`,
+      sql`coalesce(${otpsTable.attempts}, 0) < coalesce(nullif(${otpsTable.maxAttempts}, 0), ${OTP_MAX_ATTEMPTS})`,
+    )).returning({ id: otpsTable.id });
+    if (!consumed) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
 
     if (purpose === "registration") {
       const existingUser = await db.query.usersTable.findFirst({ where: eq(usersTable.phone, normalizedPhone) });
@@ -1730,19 +1739,28 @@ router.post("/forgot-password/verify-otp", async (req, res) => {
     }
     const validCode = otpHashMatches(otp.code, hashOtp(normalizedPhone, code.trim(), "password_reset"));
     if (!validCode) {
-      const attempts = (otp.attempts || 0) + 1;
-      const exhausted = attempts >= (otp.maxAttempts || OTP_MAX_ATTEMPTS);
-      await db.update(otpsTable).set({
-        attempts,
-        ...(exhausted ? { used: true, invalidatedReason: "attempt_limit" } : {}),
-      }).where(eq(otpsTable.id, otp.id));
+      const nextAttempts = sql<number>`coalesce(${otpsTable.attempts}, 0) + 1`;
+      const limit = sql<number>`coalesce(nullif(${otpsTable.maxAttempts}, 0), ${OTP_MAX_ATTEMPTS})`;
+      const [updated] = await db.update(otpsTable).set({
+        attempts: nextAttempts,
+        used: sql<boolean>`${nextAttempts} >= ${limit}`,
+        invalidatedReason: sql<string | null>`case when ${nextAttempts} >= ${limit} then 'attempt_limit' else ${otpsTable.invalidatedReason} end`,
+      }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false), sql`${otpsTable.expiresAt} > now()`, sql`coalesce(${otpsTable.attempts}, 0) < ${limit}`)).returning({ attempts: otpsTable.attempts, used: otpsTable.used });
+      if (!updated) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
+      const attempts = updated.attempts || 0;
+      const exhausted = updated.used;
       return res.status(exhausted ? 429 : 400).json({
         error: exhausted ? "Too many incorrect attempts. Please request a new code." : "The OTP is incorrect.",
         code: exhausted ? "OTP_ATTEMPT_LIMIT" : "OTP_INCORRECT",
       });
     }
 
-    await db.update(otpsTable).set({ used: true, invalidatedReason: "verified" }).where(eq(otpsTable.id, otp.id));
+    const [consumed] = await db.update(otpsTable).set({ used: true, invalidatedReason: "verified" }).where(and(
+      eq(otpsTable.id, otp.id), eq(otpsTable.used, false),
+      sql`${otpsTable.expiresAt} > now()`,
+      sql`coalesce(${otpsTable.attempts}, 0) < coalesce(nullif(${otpsTable.maxAttempts}, 0), ${OTP_MAX_ATTEMPTS})`,
+    )).returning({ id: otpsTable.id });
+    if (!consumed) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
 
     // Issue a short-lived reset token — step 3 MUST present this to prove OTP was verified.
     // Without it, any caller who knows a phone number could skip to step 3.
