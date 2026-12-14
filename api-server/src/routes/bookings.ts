@@ -810,11 +810,11 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       if (retry) return { booking: retry, duplicate: true as const };
       // All direct bookings for a provider share this lock, even across customers.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`booking-provider:${providerId}`}, 0))`);
-      const currentCustomerBlock = await getCustomerActiveWorkBlock(userId);
+      const currentCustomerBlock = await getCustomerActiveWorkBlock(userId, tx);
       if (currentCustomerBlock.blocked) {
         throw new PromoBookingError(409, currentCustomerBlock.message || "Customer already has active work", currentCustomerBlock.code || "ACTIVE_WORK_BLOCKED");
       }
-      const currentProviderBlock = await getProviderActiveWorkBlock(providerId);
+      const currentProviderBlock = await getProviderActiveWorkBlock(providerId, {}, tx);
       if (currentProviderBlock.blocked) {
         throw new PromoBookingError(409, currentProviderBlock.message || "Provider already has active work", currentProviderBlock.code || "ACTIVE_WORK_BLOCKED");
       }
