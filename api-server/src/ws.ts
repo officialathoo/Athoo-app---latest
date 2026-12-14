@@ -20,6 +20,7 @@ if (!Number.isInteger(WS_MAX_PAYLOAD_BYTES) || WS_MAX_PAYLOAD_BYTES < 1024 || WS
   throw new Error("WS_MAX_PAYLOAD_BYTES must be an integer between 1024 and 1048576");
 }
 
+const MAX_CALL_BUFFER_BYTES = 1024 * 1024;
 const ACTIVE_CALL_STATUSES = new Set(["ringing", "active"]);
 
 type DecodedToken = { userId: string; role: string; sessionId: string; deviceId?: string; tokenType?: string; purpose?: string };
@@ -156,6 +157,7 @@ export function setupWebSocket(server: Server) {
         if (isBinary || ws.readyState !== WebSocket.OPEN) return;
         for (const client of room) {
           if (client !== ws && client.readyState === WebSocket.OPEN) {
+            if (client.bufferedAmount + data.length > MAX_CALL_BUFFER_BYTES) { client.terminate(); continue; }
             try { client.send(data, { binary: false }); } catch { /* peer cleanup handles failure */ }
           }
         }
