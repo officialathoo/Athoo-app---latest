@@ -451,7 +451,7 @@ router.get("/storage/objects/*path", async (req: Request, res: Response) => {
     const object = await storageProvider().getObject(objectPath);
     const verifiedType = securityRecord?.detectedContentType || object.contentType || "application/octet-stream";
     const fileName = safeUploadName(wildcardPath.split("/").pop() || "athoo-file");
-    res.setHeader("Cache-Control", req.query.token ? "private, no-store" : (object.cacheControl || "private, max-age=86400, stale-while-revalidate=604800"));
+    res.setHeader("Cache-Control", req.query.token || securityRecord?.scope === "private" ? "private, no-store" : (object.cacheControl || "private, max-age=86400, stale-while-revalidate=604800"));
     res.setHeader("Content-Type", verifiedType);
     res.setHeader("Content-Disposition", `${verifiedType === "application/pdf" ? "attachment" : "inline"}; filename="${fileName}"`);
     if (object.contentLength) res.setHeader("Content-Length", String(object.contentLength));
