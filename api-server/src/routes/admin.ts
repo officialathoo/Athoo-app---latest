@@ -865,7 +865,7 @@ router.patch("/providers/:id/commission-limit", requirePermission("finance.write
 router.post("/providers/:id/commission-payment", requirePermission("finance.write"), async (req: AuthRequest, res) => {
   try {
     const amount = Number((req.body as any).amount);
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 2147483647) {
       return res.status(400).json({ error: "Valid payment amount is required" });
     }
 
@@ -876,12 +876,24 @@ router.post("/providers/:id/commission-payment", requirePermission("finance.writ
       return res.status(404).json({ error: "Provider not found" });
     }
 
-    // Evaluate against the current row under PostgreSQL's update lock.
-    const nextPending = sql<number>`greatest(0, coalesce(${usersTable.pendingCommission}, 0) - ${amount})`;
-    const shouldBlock = sql<boolean>`${nextPending} >= coalesce(nullif(${usersTable.commissionLimit}, 0), ${DEFAULT_PLATFORM_SETTINGS.defaultCommissionLimit})`;
-
-    await db
-      .update(usersTable)
+    const rawReference = req.get("Idempotency-Key") ?? req.body?.paymentReference;
+    if (rawReference != null && (typeof rawReference !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(rawReference))) {
+      return res.status(400).json({ error: "Invalid payment reference" });
+    }
+    const referenceId = rawReference ? `${provider.id}:${rawReference}` : generateId();
+    const outcome = await db.transaction(async (tx) => {
+      await tx.execute(sql`select id from users where id = ${provider.id} for update`);
+      const current = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, provider.id) });
+      if (!current || current.role !== "provider") return { error: "Provider not found" };
+      const prior = await tx.query.financeLedgerTable.findFirst({ where: and(eq(financeLedgerTable.referenceType, "manual_commission_payment"), eq(financeLedgerTable.referenceId, referenceId)) });
+      if (prior) {
+        if (prior.amount !== amount || prior.providerId !== provider.id) return { error: "Payment reference already used with different details" };
+        return { updated: current, duplicate: true };
+      }
+      if (amount > Number(current.pendingCommission || 0)) return { error: "Payment exceeds pending commission" };
+      const nextPending = Number(current.pendingCommission || 0) - amount;
+      const shouldBlock = nextPending >= Number(current.commissionLimit || DEFAULT_PLATFORM_SETTINGS.defaultCommissionLimit);
+      const [updated] = await tx.update(usersTable)
       .set({
         pendingCommission: nextPending,
         isBlocked: sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN TRUE ELSE ${shouldBlock} END`,
@@ -889,12 +901,17 @@ router.post("/providers/:id/commission-payment", requirePermission("finance.writ
         lastCommissionPaymentAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(eq(usersTable.id, String(req.params.id)));
-
-    const updated = await db.query.usersTable.findFirst({
-      where: eq(usersTable.id, String(req.params.id)),
+      .where(eq(usersTable.id, provider.id)).returning();
+      await tx.insert(financeLedgerTable).values({
+        id: generateId(), entryType: "commission_received", referenceType: "manual_commission_payment",
+        referenceId, providerId: provider.id, amount, paymentReference: rawReference ?? null,
+        createdBy: req.user!.userId, occurredAt: new Date(),
+      });
+      return { updated, duplicate: false };
     });
-    await logAdminAction(req, "provider_commission_payment_recorded", "user", req.params.id, { amount });
+    if ("error" in outcome) return res.status(409).json({ error: outcome.error });
+    const updated = outcome.updated;
+    if (!outcome.duplicate) await logAdminAction(req, "provider_commission_payment_recorded", "user", req.params.id, { amount, referenceId });
     return res.json({ provider: safeUserAllowlist(updated) });
   } catch (error) {
     logger.error({ err: error }, "admin commission payment error");
