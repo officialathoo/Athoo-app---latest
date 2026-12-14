@@ -148,7 +148,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     }
 
     if (!result.existing) {
-      emitToRole("admin", "notification:new", { type: "withdrawal", providerId: userId, amount: row.amount });
+      emitToRole("admin", "notification:new", { type: "withdrawal" });
     }
 
     res.status(result.existing ? 200 : 201).json({ withdrawal: result.existing || row, duplicate: Boolean(result.existing) });
