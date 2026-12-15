@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -74,4 +75,89 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
   assert.equal(verifyStatus, 200, verified.code);
   assert.equal(verified.isNewUser, true);
   assert.ok(verified.registrationToken);
+
+  const { Pool } = createRequire(new URL("../../../lib/db/package.json", import.meta.url))("pg");
+  const bcrypt = createRequire(new URL("../../package.json", import.meta.url))("bcryptjs");
+  const database = new Pool({ connectionString: process.env.DATABASE_URL });
+  t.after(() => database.end());
+  const fixturePassword = "isolated-commission-test-only";
+  const passwordHash = await bcrypt.hash(fixturePassword, 4);
+  const providerId = "isolated-payment-provider";
+  await database.query(
+    `INSERT INTO users (id, name, phone, role, public_id, password, is_blocked, is_available, pending_commission, blocked_reason, admin_role)
+     VALUES ($1, 'CI provider', '03000000006', 'provider', 'P00003', $2, true, false, 500,
+            'Your Athoo commission is overdue. Please clear your balance.', null),
+            ('isolated-payment-admin', 'CI finance admin', '03000000007', 'admin', 'A00001', $2, false, false, 0, null, 'super_admin'),
+            ('isolated-lockout-admin', 'CI lockout admin', '03000000008', 'admin', 'A00002', $2, false, false, 0, null, 'super_admin')`,
+    [providerId, passwordHash],
+  );
+
+  async function apiRequest(path, { body, token, device = "isolated-provider-device" } = {}) {
+    const response = await fetch(base + "/api" + path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: {
+        "content-type": "application/json", "x-forwarded-proto": "https", "x-athoo-device-id": device,
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+    return { status: response.status, payload: await response.json() };
+  }
+
+  await t.test("an overdue provider can submit a receipt and regain access only after approval", async () => {
+    const proof = `/objects/uploads/private/${providerId}/2026-12-15/fixture-commission-payment-receipt.png`;
+    await database.query("INSERT INTO payment_accounts (id, label, account_title, account_number) VALUES ('fixture-account', 'CI bank', 'CI account', '0000')");
+    await database.query(
+      `INSERT INTO upload_security_records (
+         object_path, quarantine_path, scan_path, owner_id, scope, original_name,
+         declared_content_type, detected_content_type, declared_size, actual_size, sha256, scan_status, expires_at
+       ) VALUES ($1, $2, $3, $4, 'private', 'commission-payment-receipt.png',
+         'image/png', 'image/png', 20, 20, $5, 'clean', now() + interval '1 day')`,
+      [proof, `/objects/uploads/quarantine/incoming/${providerId}/receipt`,
+        `/objects/uploads/quarantine/locked/${providerId}/receipt`, providerId, "f".repeat(64)],
+    );
+
+    const signed = await apiRequest("/auth/login", { body: { identifier: "03000000006", role: "provider", password: fixturePassword } });
+    assert.equal(signed.status, 200);
+    assert.equal(signed.payload.user.commissionRestricted, true);
+    const token = signed.payload.token;
+    const restricted = await apiRequest("/bookings", { token });
+    assert.equal(restricted.status, 403);
+    assert.equal(restricted.payload.code, "COMMISSION_PAYMENT_REQUIRED");
+    assert.equal((await apiRequest("/payments/accounts", { token })).status, 200);
+    assert.equal((await apiRequest("/storage/uploads/request-url", {
+      token, body: { name: "profile.png", contentType: "image/png", size: 20, scope: "private" },
+    })).status, 403);
+
+    const submitted = await apiRequest("/payments", {
+      token, body: { accountId: "fixture-account", amount: 500, reference: "fixture-reference", clientRequestId: "fixture-key", screenshotUrl: proof },
+    });
+    assert.equal(submitted.status, 201);
+    assert.equal((await apiRequest("/bookings", { token })).status, 403);
+    const device = "isolated-admin-device";
+    const admin = await apiRequest("/auth/admin-login", { device, body: { identifier: "03000000007", password: fixturePassword } });
+    assert.equal(admin.status, 200);
+    const approved = await apiRequest(`/admin/payments/commission/${submitted.payload.payment.id}/approve`, {
+      token: admin.payload.token, device, body: {},
+    });
+    assert.equal(approved.status, 200);
+    const profile = await apiRequest("/auth/me", { token });
+    assert.equal(profile.payload.user.pendingCommission, 0);
+    assert.equal(profile.payload.user.commissionRestricted, false);
+    assert.equal(profile.payload.user.isAvailable, false);
+    assert.equal((await apiRequest("/bookings", { token })).status, 200);
+  });
+
+  await t.test("concurrent failed admin sign-ins trigger the account lock", async () => {
+    const results = await Promise.all(Array.from({ length: 5 }, () => apiRequest("/auth/admin-login", {
+      device: "isolated-lockout-device",
+      body: { identifier: "03000000008", password: "wrong-fixture-password" },
+    })));
+    assert.deepEqual(results.map(({ status }) => status).sort(), [401, 401, 401, 401, 423]);
+    const { rows: [admin] } = await database.query(
+      "SELECT admin_locked_until IS NOT NULL AS locked FROM users WHERE id = 'isolated-lockout-admin'",
+    );
+    assert.equal(admin.locked, true);
+  });
 });

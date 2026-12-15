@@ -2,7 +2,7 @@ import { Router, type Response } from "express";
 import { logger } from "../lib/logger";
 import { db } from "@workspace/db";
 import { usersTable, otpsTable, loginHistoryTable, adminBlacklistTable, emailPreferencesTable, pushTokensTable } from "@workspace/db/schema";
-import { eq, and, or, desc, sql, ne } from "drizzle-orm";
+import { eq, and, or, desc, sql, ne, isNull, lte } from "drizzle-orm";
 import { isCommissionRestricted } from "../domain/commissionDeadline";
 import { signAccessToken, signPurposeToken, verifyToken, requireAuth, requireAuthAllowCommissionRecovery, type AuthRequest } from "../middlewares/auth";
 import { createSession, rotateSession, revokeSession, revokeAllUserSessions, normalizeSessionDeviceId } from "../lib/session";
@@ -1346,15 +1346,37 @@ router.post("/admin-login", async (req, res) => {
     }
 
     const valid = await bcrypt.compare(password, user.password);
+    const now = new Date();
+    const canRecordAttempt = and(
+      eq(usersTable.id, user.id),
+      eq(usersTable.role, "admin"),
+      eq(usersTable.password, user.password),
+      sql`${usersTable.isBlocked} IS NOT TRUE`,
+      sql`${usersTable.isDeactivated} IS NOT TRUE`,
+      sql`${usersTable.accountStatus} IS DISTINCT FROM 'deleted'`,
+      or(isNull(usersTable.adminLockedUntil), lte(usersTable.adminLockedUntil, now)),
+    );
+
     if (!valid) {
-      const failures = Number(user.adminFailedLoginCount || 0) + 1;
-      const lockedUntil = failures >= 5 ? new Date(Date.now() + 15 * 60 * 1000) : null;
-      await db.update(usersTable).set({ adminFailedLoginCount: lockedUntil ? 0 : failures, adminLockedUntil: lockedUntil, updatedAt: new Date() }).where(eq(usersTable.id, user.id));
-      await db.insert(loginHistoryTable).values({ id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: "admin", method: "password", success: false, failReason: lockedUntil ? "Admin account temporarily locked" : "Invalid admin credentials", ipAddress: req.ip, userAgent: req.headers["user-agent"] || null, deviceId: String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase() || null }).catch(() => {});
-      return res.status(lockedUntil ? 423 : 401).json(lockedUntil ? { error: "Admin account is temporarily locked for 15 minutes" } : genericError);
+      const failures = sql`coalesce(${usersTable.adminFailedLoginCount}, 0) + 1`;
+      const lockedUntil = new Date(now.getTime() + 15 * 60 * 1000).toISOString();
+      const [attempt] = await db.update(usersTable).set({
+        adminFailedLoginCount: sql<number>`case when ${failures} >= 5 then 0 else ${failures} end`,
+        adminLockedUntil: sql<Date | null>`case when ${failures} >= 5 then ${lockedUntil}::timestamp else null end`,
+        updatedAt: now,
+      }).where(canRecordAttempt).returning({ lockedUntil: usersTable.adminLockedUntil });
+      const locked = Boolean(attempt?.lockedUntil);
+      await db.insert(loginHistoryTable).values({ id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: "admin", method: "password", success: false, failReason: locked ? "Admin account temporarily locked" : "Invalid admin credentials", ipAddress: req.ip, userAgent: req.headers["user-agent"] || null, deviceId: String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase() || null }).catch(() => {});
+      return res.status(locked ? 423 : 401).json(locked ? { error: "Admin account is temporarily locked for 15 minutes" } : genericError);
     }
 
-    await db.update(usersTable).set({ adminFailedLoginCount: 0, adminLockedUntil: null, updatedAt: new Date() }).where(eq(usersTable.id, user.id));
+    const [accepted] = await db.update(usersTable)
+      .set({ adminFailedLoginCount: 0, adminLockedUntil: null, updatedAt: now })
+      .where(canRecordAttempt)
+      .returning({ id: usersTable.id });
+    if (!accepted) {
+      return res.status(401).json(genericError);
+    }
     const session = await createSession(user, {
       ipAddress: req.ip ?? null,
       userAgent: req.headers["user-agent"] ?? null,
