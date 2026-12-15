@@ -72,3 +72,9 @@ jobs:
           pnpm exec esbuild test/runtime/otp-runtime.ts --bundle --platform=node --format=cjs --outfile="$output"
           node --test "$output"
           node --test test/runtime/otp-http.mjs
+      - name: Export the Android, iOS and web bundles
+        env:
+          EXPO_OFFLINE: "1"
+          APP_ENV: development
+          EXPO_PUBLIC_API_BASE_URL: http://127.0.0.1:18001
+        run: pnpm --filter @workspace/athoo-app exec expo export --platform all --max-workers 2 --output-dir "$RUNNER_TEMP/athoo-mobile-audit"

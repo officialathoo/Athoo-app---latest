@@ -1,0 +1,30 @@
+diff --git a/src/Assets.js b/src/Assets.js
+index b34df882c0205ec80afa4e916daee6baa60e05db..f1eda17141d4ff953dbc3050d7fd9ded91301dba 100644
+--- a/src/Assets.js
++++ b/src/Assets.js
+@@ -15,6 +15,7 @@ var AssetPaths = _interopRequireWildcard(
+ var _crypto = _interopRequireDefault(require("crypto"));
+ var _fs = _interopRequireDefault(require("fs"));
+ var _imageSize = _interopRequireDefault(require("image-size"));
++var _imageSizeFromFile = require("image-size/fromFile");
+ var _path = _interopRequireDefault(require("path"));
+ function _interopRequireDefault(e) {
+   return e && e.__esModule ? e : { default: e };
+@@ -171,10 +172,13 @@ async function getAssetData(
+   assetUrlPath = (0, _pathUtils.normalizePathSeparatorsToPosix)(assetUrlPath);
+   const isImage = isAssetTypeAnImage(_path.default.extname(assetPath).slice(1));
+   const assetInfo = await getAbsoluteAssetInfo(assetPath, platform ?? null);
+-  const isImageInput = assetInfo.files[0].includes(".zip/")
+-    ? _fs.default.readFileSync(assetInfo.files[0])
+-    : assetInfo.files[0];
+-  const dimensions = isImage ? (0, _imageSize.default)(isImageInput) : null;
++  let dimensions = null;
++  if (isImage) {
++    const file = assetInfo.files[0];
++    dimensions = file.includes(".zip/")
++      ? (0, _imageSize.default)(_fs.default.readFileSync(file))
++      : await (0, _imageSizeFromFile.imageSizeFromFile)(file);
++  }
+   const scale = assetInfo.scales[0];
+   const assetData = {
+     __packager_asset: true,
