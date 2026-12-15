@@ -1,11 +1,12 @@
 import { Router } from "express";
 import crypto from "crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { adminBlacklistTable, otpsTable, usersTable } from "@workspace/db/schema";
-import { cleanOtpPurpose, type OtpPurpose } from "../lib/authOtpPolicy";
+import { type OtpPurpose } from "../lib/authOtpPolicy";
 import { normalizeEmailAddress } from "../lib/emailAuth";
 import { logger } from "../lib/logger";
+import { reserveAuthenticationOtp } from "../lib/otpReservation";
 import { deliverAuthenticationOtp } from "../lib/otpDelivery";
 import { signPurposeToken } from "../middlewares/auth";
 
@@ -56,17 +57,6 @@ async function isAuthIdentityBlacklisted(phone: string, email?: string | null): 
     if (row) return true;
   }
   return false;
-}
-
-async function latestOtp(phone: string, purpose: OtpPurpose, role?: "customer" | "provider" | null) {
-  return db.query.otpsTable.findFirst({
-    where: and(
-      eq(otpsTable.phone, phone),
-      eq(otpsTable.purpose, purpose),
-      role ? eq(otpsTable.role, role) : undefined,
-    ),
-    orderBy: desc(otpsTable.createdAt),
-  });
 }
 
 function maskedResetPhone(normalizedPhone: string): string {
@@ -136,45 +126,27 @@ router.post("/forgot-password/send-otp", async (req, res) => {
     let smsSent = false;
     let deliveryChannel: string | null = null;
     let otpId: string | null = null;
-    let shouldIssueOtp = Boolean(user);
 
     if (user) {
       if (await isAuthIdentityBlacklisted(user.phone, user.email)) {
         return res.status(403).json({ error: "This account is suspended. Please contact Athoo Support.", code: "ACCOUNT_SUSPENDED" });
       }
 
-      const userRole = user.role === "provider" ? "provider" : "customer";
-      const previousOtp = await latestOtp(normalizedPhone, "password_reset", userRole);
-      const previousCreatedAt = previousOtp?.createdAt ? new Date(previousOtp.createdAt).getTime() : 0;
-      const remainingMs = previousCreatedAt + OTP_RESEND_COOLDOWN_SECONDS * 1000 - Date.now();
-      if (previousOtp && !previousOtp.used && remainingMs > 0) shouldIssueOtp = false;
+      const reservation = await reserveAuthenticationOtp({
+        id: generateId(),
+        phone: normalizedPhone,
+        purpose: "password_reset",
+        role: user.role === "provider" ? "provider" : "customer",
+        codeHash: hashOtp(normalizedPhone, code, "password_reset"),
+        ttlSeconds: OTP_TTL_SECONDS,
+        cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+        maxAttempts: OTP_MAX_ATTEMPTS,
+      });
+      if (reservation.ok) otpId = reservation.id;
     }
 
-    if (user && shouldIssueOtp) {
-      const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000);
-      await db
-        .update(otpsTable)
-        .set({ used: true })
-        .where(and(
-          eq(otpsTable.phone, normalizedPhone),
-          eq(otpsTable.purpose, "password_reset"),
-          eq(otpsTable.used, false),
-        ));
-
-      otpId = generateId();
+    if (user && otpId) {
       const userRole = user.role === "provider" ? "provider" : "customer";
-      await db.insert(otpsTable).values({
-        id: otpId,
-        phone: normalizedPhone,
-        code: hashOtp(normalizedPhone, code, cleanOtpPurpose("password_reset")!),
-        purpose: "password_reset",
-        role: userRole,
-        attempts: 0,
-        maxAttempts: OTP_MAX_ATTEMPTS,
-        expiresAt,
-        used: false,
-      });
-
       if (isDev) logger.info(`[auth-otp/reset] phone=${normalizedPhone} code=${code} (expires in 10m)`);
 
       const otpDelivery = await deliverAuthenticationOtp({

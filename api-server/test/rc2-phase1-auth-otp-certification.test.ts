@@ -40,7 +40,7 @@ test("OTP hash comparison is constant-time compatible and rejects malformed lega
 test("auth route validates account before login OTP and scopes OTP by purpose and role", () => {
   const auth = read("api-server/src/routes/auth.ts");
   const accountCheck = auth.indexOf("accountUnavailableResponse(existingUser, expectedRole)");
-  const insert = auth.indexOf(".insert(otpsTable)", accountCheck);
+  const insert = auth.indexOf("await reserveAuthenticationOtp(", accountCheck);
   assert.ok(accountCheck >= 0 && insert > accountCheck);
   assert.match(auth, /purpose: rawPurpose/);
   assert.match(auth, /role: rawRole/);

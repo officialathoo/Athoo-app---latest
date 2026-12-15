@@ -15,6 +15,7 @@ import * as bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { accountUnavailableResponse, cleanOtpPurpose, otpHashMatches, type OtpPurpose } from "../lib/authOtpPolicy";
 import { hasSeenDevice, normalizeEmailAddress, queueNewDeviceEmail, queuePasswordChangedEmail, queueWelcomeEmail, sendEmailChallenge, verifyEmailChallenge } from "../lib/emailAuth";
+import { reserveAuthenticationOtp } from "../lib/otpReservation";
 import { deliverAuthenticationOtp } from "../lib/otpDelivery";
 import { recordUserActivity } from "../lib/inactivityLifecycle";
 import { recordUserEvent } from "../lib/userAudit";
@@ -119,13 +120,6 @@ async function latestOtp(phone: string, purpose: OtpPurpose, role?: "customer" |
   });
 }
 
-async function invalidateOpenOtps(phone: string, purpose: OtpPurpose, reason: string) {
-  await db
-    .update(otpsTable)
-    .set({ used: true, invalidatedReason: reason })
-    .where(and(eq(otpsTable.phone, phone), eq(otpsTable.purpose, purpose), eq(otpsTable.used, false)));
-}
-
 router.post("/purpose-token", requireAuth, async (req: AuthRequest, res: Response) => {
   const purpose = String(req.body?.purpose || "");
   if (!new Set(["realtime", "object-read"]).has(purpose)) return res.status(400).json({ error: "Unsupported token purpose" });
@@ -188,45 +182,20 @@ router.post("/send-otp", async (req, res) => {
       }
     }
 
-    const previousOtp = await latestOtp(normalizedPhone, purpose, expectedRole);
-    const previousCreatedAt = previousOtp?.createdAt ? new Date(previousOtp.createdAt).getTime() : 0;
-    const cooldownMs = OTP_RESEND_COOLDOWN_SECONDS * 1000;
-    const remainingMs = previousCreatedAt + cooldownMs - Date.now();
-    if (previousOtp && !previousOtp.used && remainingMs > 0) {
-      return res.status(429).json({
-        error: `Please wait ${Math.ceil(remainingMs / 1000)} seconds before requesting another code.`,
-        code: "OTP_RESEND_COOLDOWN",
-        retryAfterSeconds: Math.ceil(remainingMs / 1000),
-      });
-    }
-
     const code = generateOtp();
-    const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000);
-    await invalidateOpenOtps(normalizedPhone, purpose, "replaced_by_new_code");
-
     const otpId = generateId();
-    let insertedOtp;
+    let reservation;
     try {
-      insertedOtp = await db
-        .insert(otpsTable)
-        .values({
-          id: otpId,
-          phone: normalizedPhone,
-          code: hashOtp(normalizedPhone, code, purpose),
-          purpose,
-          role: expectedRole,
-          attempts: 0,
-          maxAttempts: OTP_MAX_ATTEMPTS,
-          expiresAt,
-          used: false,
-        })
-        .returning({
-          id: otpsTable.id,
-          phone: otpsTable.phone,
-          purpose: otpsTable.purpose,
-          expiresAt: otpsTable.expiresAt,
-          createdAt: otpsTable.createdAt,
-        });
+      reservation = await reserveAuthenticationOtp({
+        id: otpId,
+        phone: normalizedPhone,
+        purpose,
+        role: expectedRole,
+        codeHash: hashOtp(normalizedPhone, code, purpose),
+        ttlSeconds: OTP_TTL_SECONDS,
+        cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+        maxAttempts: OTP_MAX_ATTEMPTS,
+      });
     } catch (error) {
       if (postgresErrorCode(error) === "23505") {
         return res.status(429).json({
@@ -237,11 +206,14 @@ router.post("/send-otp", async (req, res) => {
       }
       throw error;
     }
-
-    const persistedOtp = insertedOtp[0];
-    if (!persistedOtp || persistedOtp.id !== otpId || persistedOtp.purpose !== purpose) {
-      throw new Error("OTP persistence verification failed");
+    if (!reservation.ok) {
+      return res.status(429).json({
+        error: `Please wait ${reservation.retryAfterSeconds} seconds before requesting another code.`,
+        code: "OTP_RESEND_COOLDOWN",
+        retryAfterSeconds: reservation.retryAfterSeconds,
+      });
     }
+    const { expiresAt } = reservation;
 
     logger.info({ otpId, phone: normalizedPhone, purpose, role: expectedRole }, "authentication OTP persisted");
 
@@ -1621,49 +1593,21 @@ router.post("/forgot-password/send-otp", async (req, res) => {
     let smsSent = false;
     let deliveryChannel: string | null = null;
     let otpId: string | null = null;
-    let shouldIssueOtp = Boolean(user);
-
     if (user) {
-      const previousOtp = await latestOtp(
-        normalizedPhone,
-        "password_reset",
-        user.role === "provider" ? "provider" : "customer",
-      );
-      const previousCreatedAt = previousOtp?.createdAt
-        ? new Date(previousOtp.createdAt).getTime()
-        : 0;
-      const remainingMs =
-        previousCreatedAt + OTP_RESEND_COOLDOWN_SECONDS * 1000 - Date.now();
-
-      if (previousOtp && !previousOtp.used && remainingMs > 0) {
-        shouldIssueOtp = false;
-      }
-    }
-
-    if (user && shouldIssueOtp) {
-      const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000);
-      await db
-        .update(otpsTable)
-        .set({ used: true })
-        .where(and(
-          eq(otpsTable.phone, normalizedPhone),
-          eq(otpsTable.purpose, "password_reset"),
-          eq(otpsTable.used, false),
-        ));
-
-      otpId = generateId();
-      await db.insert(otpsTable).values({
-        id: otpId,
+      const reservation = await reserveAuthenticationOtp({
+        id: generateId(),
         phone: normalizedPhone,
-        code: hashOtp(normalizedPhone, code, "password_reset"),
         purpose: "password_reset",
         role: user.role === "provider" ? "provider" : "customer",
-        attempts: 0,
+        codeHash: hashOtp(normalizedPhone, code, "password_reset"),
+        ttlSeconds: OTP_TTL_SECONDS,
+        cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
         maxAttempts: OTP_MAX_ATTEMPTS,
-        expiresAt,
-        used: false,
       });
+      if (reservation.ok) otpId = reservation.id;
+    }
 
+    if (user && otpId) {
       if (isDev) {
         logger.info(`[auth-otp/reset] phone=${normalizedPhone} code=${code} (expires in 10m)`);
       }

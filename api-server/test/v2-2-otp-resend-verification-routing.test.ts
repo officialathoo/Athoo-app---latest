@@ -34,7 +34,7 @@ test("forgot password has expiry and resend UX", () => {
   assert.ok(mobile.includes("otpExpiresIn"));
   assert.ok(mobile.includes("otpResendIn"));
   assert.ok(mobile.includes("Resend OTP"));
-  assert.ok(backend.includes("let shouldIssueOtp = Boolean(user);"));
+  assert.ok(backend.includes("if (reservation.ok) otpId = reservation.id;"));
   assert.ok(backend.includes("resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS"));
 });
 

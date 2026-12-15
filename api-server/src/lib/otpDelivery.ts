@@ -343,6 +343,7 @@ async function sendWhatsApp(args: AuthenticationOtpDeliveryArgs): Promise<OtpCha
           components: [{ type: "body", parameters: [{ type: "text", text: args.code }] }],
         },
       }),
+      redirect: "error",
       signal: controller.signal,
     });
     if (!response.ok) {
@@ -431,6 +432,7 @@ async function sendHttpSms(args: AuthenticationOtpDeliveryArgs): Promise<OtpChan
       method: config.method,
       headers,
       body: JSON.stringify(body),
+      redirect: "error",
       signal: controller.signal,
     });
     if (!response.ok) {
