@@ -134,6 +134,19 @@ app.use(
 );
 
 
+// Readiness calls may query the database and provider configuration.
+app.use(
+  ["/api/health", "/api/healthz/deep"],
+  rateLimit({
+    windowMs: 60_000,
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req: Request) => req.method === "OPTIONS",
+    message: { error: "Too many readiness requests. Please try again later." },
+  }),
+);
+
 const BODY_LIMIT = process.env.BODY_LIMIT || "2mb";
 
 // Never proxy large media through the API. Use /api/storage/uploads/request-url
@@ -616,13 +629,14 @@ app.get("/api/health", async (_req, res) => {
     getRuntimePushConfigurationStatus(),
     getOtpDeliveryConfigurationStatus(),
   ]);
+  const { lastError: queueError, handlers: _handlers, ...publicQueue } = queueStats();
   res.json({
     status: "ok",
     service: "athoo-api",
     uptime: process.uptime(),
     timestamp: new Date().toISOString(),
     release: getReleaseIdentity(),
-    queue: queueStats(),
+    queue: { ...publicQueue, lastError: queueError ? "Queue check failed" : null },
     nativeReadiness: {
       turnConfigured: getCallConfigurationStatus().productionReady,
       redisConfigured: Boolean(process.env.REDIS_URL),

@@ -51,6 +51,13 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
   }
   assert.ok(healthy, "the isolated API started with the migrated database");
 
+  const publicHealth = await (await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(1000) })).json();
+  assert.equal(publicHealth.queue.provider, "postgres");
+  assert.equal(Object.hasOwn(publicHealth.queue, "handlers"), false);
+  const deepHealth = await (await fetch(`${base}/api/healthz/deep`, { signal: AbortSignal.timeout(1000) })).json();
+  assert.equal(deepHealth.checks.database.ok, true);
+  assert.equal(Object.hasOwn(deepHealth.checks.queue, "handlers"), false);
+
   async function request(path, body) {
     const response = await fetch(`${base}/api/auth/${path}`, {
       method: "POST",
