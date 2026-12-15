@@ -74,6 +74,10 @@ function SessionRouteGuard() {
       if (pathname !== "/auth/welcome") destination = "/auth/welcome";
     } else if (!user) {
       if (!publicPath) destination = "/auth/welcome";
+    } else if (user.commissionRestricted) {
+      if (pathname !== "/commission-required" && pathname !== "/commission-recovery-payment") {
+        destination = "/commission-required";
+      }
     } else {
       const home = user.role === "provider"
         ? "/(provider)/(tabs)/dashboard"
@@ -85,7 +89,7 @@ function SessionRouteGuard() {
       const authenticatedAuthPathAllowed =
         pathname === "/auth/email-verification" ||
         pathname === "/auth/forgot-password";
-      if (pathname === "/" || (pathname.startsWith("/auth") && !authenticatedAuthPathAllowed) || wrongRolePath) {
+      if (pathname.startsWith("/commission-") || pathname === "/" || (pathname.startsWith("/auth") && !authenticatedAuthPathAllowed) || wrongRolePath) {
         destination = home;
       }
     }
@@ -126,6 +130,8 @@ function SessionRouteGuard() {
 
 function RootLayoutNav() {
   const { theme } = useTheme();
+  const { user, requiresBiometric } = useAuth();
+  const recoveryOnly = Boolean(user?.commissionRestricted && !requiresBiometric);
   return (
     <>
       <SessionRouteGuard />
@@ -138,18 +144,24 @@ function RootLayoutNav() {
       >
         <Stack.Screen name="index" />
         <Stack.Screen name="auth" />
-        <Stack.Screen name="(customer)" />
-        <Stack.Screen name="(provider)" />
-        <Stack.Screen name="appearance" />
-        <Stack.Screen name="language" />
-        <Stack.Screen name="legal" />
-        <Stack.Screen name="call" />
-        <Stack.Screen name="notification-preferences" />
-        <Stack.Screen name="email-preferences" />
+        <Stack.Protected guard={!recoveryOnly}>
+          <Stack.Screen name="(customer)" />
+          <Stack.Screen name="(provider)" />
+          <Stack.Screen name="appearance" />
+          <Stack.Screen name="language" />
+          <Stack.Screen name="legal" />
+          <Stack.Screen name="call" />
+          <Stack.Screen name="notification-preferences" />
+          <Stack.Screen name="email-preferences" />
+        </Stack.Protected>
+        <Stack.Protected guard={recoveryOnly}>
+          <Stack.Screen name="commission-required" />
+          <Stack.Screen name="commission-recovery-payment" />
+        </Stack.Protected>
         <Stack.Screen name="+not-found" />
       </Stack>
       <OfflineBanner />
-      <LegalConsentGate />
+      {!recoveryOnly && <LegalConsentGate />}
     </>
   );
 }

@@ -1,3 +1,4 @@
+import { COMMISSION_PROOF_NAME } from "../domain/commissionDeadline";
 import { Router, type IRouter, type Request, type Response, type NextFunction } from "express";
 import { getConfiguredStorageProvider, objectPathFromKey, StorageObjectNotFoundError, StorageNotConfiguredError, type StorageProvider } from "../lib/storageProvider";
 import { verifyActiveAccessToken, verifyActivePurposeToken } from "../middlewares/auth";
@@ -45,7 +46,7 @@ const uploadAccountLimiter = rateLimit({
 });
 async function authenticateUpload(req: Request, res: Response, next: NextFunction) {
   const token = extractToken(req);
-  const decoded = token ? await verifyActiveAccessToken(token, req.headers["x-athoo-device-id"]) : null;
+  const decoded = token ? await verifyActiveAccessToken(token, req.headers["x-athoo-device-id"], { allowCommissionRecovery: true }) : null;
   if (!decoded) { res.status(401).json({ error: "Unauthorized" }); return; }
   res.locals.uploadAccountId = decoded.userId;
   res.locals.uploadIdentity = decoded;
@@ -130,6 +131,10 @@ router.post("/storage/uploads/request-url", authenticateUpload, uploadAccountLim
     }
 
     const { name, size, contentType, scope } = parsed.data;
+    if (decoded.commissionRestricted && (!COMMISSION_PROOF_NAME.test(name) || !["image/jpeg", "image/png"].includes(contentType || ""))) {
+      res.status(403).json({ error: "Only a commission payment receipt can be uploaded." });
+      return;
+    }
     const inferredScope = uploadScopeForName(name);
     const resolvedScope = inferredScope === "private" ? "private" : (scope || "shared");
     const ttlSeconds = Math.max(60, Math.min(3600, Number(process.env.SIGNED_UPLOAD_TTL_SECONDS || 900)));
@@ -195,6 +200,10 @@ router.post("/storage/uploads/complete", authenticateUpload, uploadAccountLimite
     });
     if (!record) {
       res.status(409).json({ error: "Upload security record was not found. Please upload the file again.", code: "UPLOAD_NOT_REGISTERED" });
+      return;
+    }
+    if (decoded.commissionRestricted && (record.scope !== "private" || !COMMISSION_PROOF_NAME.test(record.originalName))) {
+      res.status(403).json({ error: "Only a commission payment receipt can be uploaded." });
       return;
     }
     securityRecordPath = record.objectPath;

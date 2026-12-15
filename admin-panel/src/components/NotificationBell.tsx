@@ -116,11 +116,8 @@ export function NotificationBell() {
 
   function handleNotificationClick(n: AdminNotification) {
     if (!n.isRead) markReadMut.mutate(n.id);
-    const target = resolveAdminNotificationLink(n);
-    if (target) {
-      setOpen(false);
-      navigate(target);
-    }
+    setOpen(false);
+    navigate(resolveAdminNotificationLink(n) ?? "/operations-inbox");
   }
 
   return (
@@ -181,11 +178,9 @@ export function NotificationBell() {
               notifications.map(n => (
                 <div
                   key={n.id}
-                  onClick={() => handleNotificationClick(n)}
-                  className={`flex gap-3 px-4 py-3 transition-colors ${
-                    resolveAdminNotificationLink(n) ? "cursor-pointer hover:bg-slate-50 active:bg-slate-100" : "hover:bg-slate-50"
-                  } ${!n.isRead ? "bg-blue-50/50" : ""}`}
+                  className={`flex gap-2 px-4 py-3 transition-colors hover:bg-slate-50 ${!n.isRead ? "bg-blue-50/50" : ""}`}
                 >
+                  <button type="button" onClick={() => handleNotificationClick(n)} className="flex min-w-0 flex-1 gap-3 rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500">
                   {/* Type icon */}
                   <div className="mt-0.5 shrink-0">
                     {TYPE_ICONS[n.type] || TYPE_ICONS.info}
@@ -200,10 +195,8 @@ export function NotificationBell() {
                       <span className="text-xs text-slate-400 whitespace-nowrap shrink-0">{timeAgo(n.createdAt)}</span>
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5 line-clamp-2">{n.message}</p>
-                    {resolveAdminNotificationLink(n) && (
-                      <p className="text-xs text-blue-500 mt-1 font-medium">Tap to view →</p>
-                    )}
                   </div>
+                  </button>
 
                   {/* Mark read button */}
                   {!n.isRead && (

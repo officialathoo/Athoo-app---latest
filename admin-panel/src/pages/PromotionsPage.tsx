@@ -207,9 +207,12 @@ export function PromotionsPage() {
   const [error, setError] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  const [activeOnly, setActiveOnly] = useState(new URLSearchParams(window.location.search).get("status") === "active");
   const { data, isLoading } = useQuery({
-    queryKey: ["promotions"],
-    queryFn: () => api<{ promotions: Promotion[] }>("/api/admin/promotions"),
+    queryKey: ["promotions", activeOnly],
+    queryFn: () => api<{ promotions: Promotion[] }>("/api/admin/promotions", {
+      params: { status: activeOnly ? "active" : undefined },
+    }),
   });
 
   const createMut = useMutation({
@@ -293,6 +296,10 @@ export function PromotionsPage() {
         <div className="bg-red-50 border border-red-200 rounded-xl p-4 text-red-700 text-sm">{error}</div>
       )}
 
+      <label className="inline-flex items-center gap-2 text-sm text-slate-600">
+        <input type="checkbox" checked={activeOnly} onChange={(event) => setActiveOnly(event.target.checked)} />
+        Active promotions only
+      </label>
       {isLoading ? (
         <div className="flex items-center justify-center h-48 text-slate-400">
           <Loader2 size={24} className="animate-spin mr-2" /> Loading promotions…

@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { isCommissionRestricted } from "../domain/commissionDeadline.ts";
 
 export type OtpPurpose = "login" | "registration" | "password_reset";
 export type AppAccountRole = "customer" | "provider";
@@ -13,6 +14,8 @@ export type AuthAccountSnapshot = {
   role?: string | null;
   isDeactivated?: boolean | null;
   isBlocked?: boolean | null;
+  blockedReason?: string | null;
+  pendingCommission?: number | null;
   accountStatus?: string | null;
 };
 
@@ -45,7 +48,7 @@ export function accountUnavailableResponse(
   if (user.isDeactivated || user.accountStatus === "deactivated") {
     return { status: 403, code: "ACCOUNT_DEACTIVATED", error: "This account has been deactivated. Please contact Athoo Support." };
   }
-  if (user.isBlocked) {
+  if (user.isBlocked && !isCommissionRestricted(user)) {
     return { status: 403, code: "ACCOUNT_BLOCKED", error: "This account is blocked. Please contact Athoo Support." };
   }
   if (user.accountStatus && user.accountStatus !== "active") {

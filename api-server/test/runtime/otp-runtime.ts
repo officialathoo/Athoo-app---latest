@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { pool } from "@workspace/db";
 import { withBookingSweepLock } from "../../src/lib/bookingSweepLock";
+import { sweepCommissionDeadlines } from "../../src/lib/commissionDeadline";
+import { COMMISSION_OVERDUE_REASON } from "../../src/domain/commissionDeadline";
 import { claimExpiredNegotiations } from "../../src/lib/negotiationExpiry";
 import { commitPasswordReset } from "../../src/lib/passwordReset";
 import { reserveAuthenticationOtp } from "../../src/lib/otpReservation";
@@ -194,4 +196,58 @@ test("audit staging delivers OTP only through Evolution to its configured test n
   process.env.OTP_TEST_RECIPIENT = "+923000000010";
   assert.deepEqual((await deliverAuthenticationOtp(request)).deliveredChannels, ["evolution_whatsapp"]);
   assert.equal(fetchMock.mock.callCount(), 1);
+});
+
+
+test("commission age survives partial payment and concurrent sweeps queue each deadline once", async () => {
+  const userId = "commission-deadline-provider";
+  const sessionId = "commission-deadline-session";
+  const cycle = "2026-12-01T00:00:00.000Z";
+  await pool.query(
+    `INSERT INTO users (id, name, phone, role, public_id, pending_commission, commission_outstanding_since)
+     VALUES ($1, 'CI commission provider', '03000000004', 'provider', 'P00002', 500, $2::timestamp)`,
+    [userId, cycle],
+  );
+  await pool.query(
+    `INSERT INTO auth_sessions (id, user_id, refresh_token_hash, expires_at)
+     VALUES ($1, $2, 'ci-commission-refresh-hash', now() + interval '1 day')`,
+    [sessionId, userId],
+  );
+
+  async function runAt(date: string) {
+    await Promise.all([sweepCommissionDeadlines(new Date(date)), sweepCommissionDeadlines(new Date(date))]);
+  }
+  async function stages() {
+    const { rows } = await pool.query<{ stage: number }>(
+      `SELECT (payload->>'stage')::int AS stage FROM background_jobs
+       WHERE name = 'commission.deadline-notice' AND payload->>'providerId' = $1 ORDER BY stage`,
+      [userId],
+    );
+    return rows.map(({ stage }) => stage);
+  }
+
+  await runAt("2026-12-07T23:59:59.999Z");
+  assert.deepEqual(await stages(), []);
+  await runAt("2026-12-08T00:00:00.000Z");
+  assert.deepEqual(await stages(), [7]);
+  await pool.query("UPDATE users SET pending_commission = 250 WHERE id = $1", [userId]);
+  await runAt("2026-12-11T00:00:00.000Z");
+  assert.deepEqual(await stages(), [7, 10]);
+  await runAt("2026-12-16T00:00:00.000Z");
+  assert.deepEqual(await stages(), [7, 10, 15]);
+  const { rows: [provider] } = await pool.query(
+    "SELECT is_blocked, is_available, blocked_reason, commission_reminder_stage FROM users WHERE id = $1",
+    [userId],
+  );
+  assert.deepEqual(provider, {
+    is_blocked: true, is_available: false, blocked_reason: COMMISSION_OVERDUE_REASON, commission_reminder_stage: 15,
+  });
+  const { rows: [session] } = await pool.query("SELECT revoke_reason FROM auth_sessions WHERE id = $1", [sessionId]);
+  assert.equal(session.revoke_reason, "commission_overdue");
+  await pool.query("UPDATE users SET pending_commission = 0 WHERE id = $1", [userId]);
+  const { rows: [cleared] } = await pool.query(
+    "SELECT commission_outstanding_since, commission_reminder_stage FROM users WHERE id = $1",
+    [userId],
+  );
+  assert.deepEqual(cleared, { commission_outstanding_since: null, commission_reminder_stage: 0 });
 });

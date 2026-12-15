@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
+import { isCommissionRestricted } from "../domain/commissionDeadline";
 import { db } from "@workspace/db";
 import { usersTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
@@ -22,6 +23,7 @@ export interface JwtPayload {
   adminRole?: string;
   adminPermissions?: string[];
   deviceId?: string;
+  commissionRestricted?: boolean;
 }
 export interface AuthRequest extends Omit<Request, "params"> {
   user?: JwtPayload & { phone?: string };
@@ -58,14 +60,15 @@ export async function verifyActivePurposeToken(token: string, purpose: string): 
   return { userId: user!.id, role: user!.role, sessionId: decoded.sessionId, tokenType: "purpose", purpose, adminRole: user!.adminRole ?? undefined, adminPermissions: Array.isArray(user!.adminPermissions) ? user!.adminPermissions as string[] : [] };
 }
 
-export async function verifyActiveAccessToken(token: string, deviceId?: unknown): Promise<JwtPayload | null> {
+export async function verifyActiveAccessToken(token: string, deviceId?: unknown, opts?: { allowCommissionRecovery?: boolean }): Promise<JwtPayload | null> {
   const decoded = verifyToken(token);
   if (!decoded || decoded.tokenType !== "access" || !decoded.sessionId) return null;
   const { isSessionActive } = await import("../lib/session");
   if (!(await isSessionActive(decoded.sessionId, decoded.userId, deviceId))) return null;
   const user = await loadUserFromToken(decoded);
-  if (accountError(user)) return null;
+  if (accountError(user, opts)) return null;
   return {
+    commissionRestricted: isCommissionRestricted(user),
     userId: user!.id,
     role: user!.role,
     sessionId: decoded.sessionId,
@@ -78,14 +81,17 @@ export async function verifyActiveAccessToken(token: string, deviceId?: unknown)
 async function loadUserFromToken(decoded: JwtPayload) {
   return db.query.usersTable.findFirst({ where: eq(usersTable.id, decoded.userId) });
 }
-function accountError(user: any, opts?: { allowDeactivated?: boolean }) {
+function accountError(user: any, opts?: { allowDeactivated?: boolean; allowCommissionRecovery?: boolean }) {
   if (!user) return { status: 401, error: "Account not found" };
   if (user.isDeactivated && !opts?.allowDeactivated) return { status: 403, error: "This account has been deactivated. Please contact support." };
-  if (user.isBlocked) return { status: 403, error: user.blockedReason || "This account has been blocked. Please contact support." };
+  if (user.isBlocked && !(opts?.allowCommissionRecovery && user.accountStatus === "active" && isCommissionRestricted(user))) {
+    const commissionRestricted = isCommissionRestricted(user);
+    return { status: 403, error: commissionRestricted ? "Commission payment is required." : user.blockedReason || "This account has been blocked. Please contact support.", code: commissionRestricted ? "COMMISSION_PAYMENT_REQUIRED" : "ACCOUNT_BLOCKED" };
+  }
   if (user.accountStatus === "deleted") return { status: 403, error: "This account is no longer available." };
   return null;
 }
-function buildAuthMiddleware(opts: { allowDeactivated?: boolean } = {}) {
+function buildAuthMiddleware(opts: { allowDeactivated?: boolean; allowCommissionRecovery?: boolean } = {}) {
   return async function (req: AuthRequest, res: Response, next: NextFunction) {
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith("Bearer ")) return void res.status(401).json({ error: "Unauthorized" });
@@ -98,7 +104,7 @@ function buildAuthMiddleware(opts: { allowDeactivated?: boolean } = {}) {
       }
       const user = await loadUserFromToken(decoded);
       const error = accountError(user, opts);
-      if (error) return void res.status(error.status).json({ error: error.error });
+      if (error) return void res.status(error.status).json({ error: error.error, code: error.code });
       req.user = { userId: user!.id, role: user!.role, sessionId: decoded.sessionId, tokenType: "access", adminRole: user!.adminRole ?? undefined, adminPermissions: Array.isArray(user!.adminPermissions) ? user!.adminPermissions as string[] : [] };
       void recordUserActivity(user!).catch(() => undefined);
       next();
@@ -106,6 +112,7 @@ function buildAuthMiddleware(opts: { allowDeactivated?: boolean } = {}) {
   };
 }
 export const requireAuth = buildAuthMiddleware();
+export const requireAuthAllowCommissionRecovery = buildAuthMiddleware({ allowCommissionRecovery: true });
 export const requireAuthAllowDeactivated = buildAuthMiddleware({ allowDeactivated: true });
 export function requireAdmin(req: AuthRequest, res: Response, next: NextFunction) {
   if (!req.user) return void res.status(401).json({ error: "Unauthorized" });

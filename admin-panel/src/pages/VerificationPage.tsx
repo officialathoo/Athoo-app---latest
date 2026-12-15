@@ -75,7 +75,7 @@ export function VerificationPage() {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>("pending");
+  const [tab, setTab] = useState<Tab>(new URLSearchParams(window.location.search).get("status") === "approved" ? "approved" : "pending");
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [selected, setSelected] = useState<User | null>(null);
   const [docs, setDocs] = useState<ProviderDocument[]>([]);

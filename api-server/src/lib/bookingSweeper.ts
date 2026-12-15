@@ -6,6 +6,7 @@ import { withBookingSweepLock } from "./bookingSweepLock";
 import { claimExpiredNegotiations } from "./negotiationExpiry";
 import { notifyUser } from "./notifications";
 import { logger } from "./logger";
+import { sweepCommissionDeadlines } from "./commissionDeadline";
 import { sweepInactiveAccounts } from "./inactivityLifecycle";
 import {
   restoreProviderAvailabilityIfCompliant,
@@ -584,6 +585,7 @@ async function runAllSweeps(): Promise<void> {
         sweepPremiumExpiryReminders(),
         sweepExpiredNegotiations(),
         sweepInactiveAccounts(),
+        sweepCommissionDeadlines(),
         sweepProviderDocumentCompliance(),
       ]);
       const rejected = results.filter((result) => result.status === "rejected");

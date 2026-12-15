@@ -57,7 +57,8 @@ export function UserActivityPage() {
   const [data, setData] = useState<ActivityResp | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
-  const [tab, setTab] = useState<TabKey>("overview");
+  const notificationId = new URLSearchParams(window.location.search).get("notification");
+  const [tab, setTab] = useState<TabKey>(notificationId ? "notifications" : "overview");
 
   // Filters
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -79,7 +80,7 @@ export function UserActivityPage() {
   const load = useCallback(() => {
     if (!userId) return;
     setLoading(true); setErr(null);
-    api<ActivityResp>(`/api/admin/users/${userId}/activity`)
+    api<ActivityResp>(`/api/admin/users/${userId}/activity`, { params: { notification: notificationId ?? undefined } })
       .then((d) => {
         setData(d);
         setNotesDraft(d.user?.adminNotes || "");
@@ -88,7 +89,7 @@ export function UserActivityPage() {
       })
       .catch((e) => setErr((e as Error).message || "Failed to load"))
       .finally(() => setLoading(false));
-  }, [userId]);
+  }, [userId, notificationId]);
 
   useEffect(load, [load]);
 
@@ -419,7 +420,7 @@ export function UserActivityPage() {
           }} empty="No chat history" />}
 
           {tab === "notifications" && <ListGeneric items={data.notifications} renderRow={(n: any) => (
-            <Row key={n.id} title={n.title} subtitle={n.body} status={n.isRead ? "read" : "unread"} id={n.id} createdAt={n.createdAt} onCopy={copyId} />
+            <div key={n.id} className={n.id === notificationId ? "rounded-lg ring-2 ring-blue-400" : undefined}><Row title={n.title} subtitle={n.body} status={n.isRead ? "read" : "unread"} id={n.id} createdAt={n.createdAt} onCopy={copyId} /></div>
           )} empty="No notifications" />}
 
           {tab === "logins" && <ListGeneric items={data.loginHistory} renderRow={(l: any) => (

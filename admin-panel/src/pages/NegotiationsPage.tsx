@@ -21,7 +21,7 @@ export function NegotiationsPage() {
   const [rows, setRows] = useState<NegotiationRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState(focusId);
-  const [status, setStatus] = useState("all");
+  const [status, setStatus] = useState(new URLSearchParams(window.location.search).get("status") === "overdue" ? "overdue" : "all");
 
   async function load() {
     setLoading(true);
@@ -55,7 +55,7 @@ export function NegotiationsPage() {
       <div className="rounded-2xl border bg-white overflow-hidden">
         <div className="p-4 border-b flex flex-col md:flex-row gap-3">
           <div className="relative flex-1"><Search className="absolute left-3 top-2.5 text-slate-400" size={16}/><input className="w-full border rounded-lg pl-9 pr-3 py-2" value={q} onChange={(e)=>setQ(e.target.value)} placeholder="Search customer, provider, service or ID" /></div>
-          <select className="border rounded-lg px-3 py-2" value={status} onChange={(e)=>setStatus(e.target.value)}><option value="all">All statuses</option><option value="customer_offer">Customer offer</option><option value="provider_counter">Provider counter</option><option value="accepted">Accepted</option><option value="rejected">Closed</option></select>
+          <select className="border rounded-lg px-3 py-2" value={status} onChange={(e)=>setStatus(e.target.value)}><option value="overdue">Overdue</option><option value="all">All statuses</option><option value="customer_offer">Customer offer</option><option value="provider_counter">Provider counter</option><option value="accepted">Accepted</option><option value="rejected">Closed</option></select>
           <button onClick={load} className="border rounded-lg px-3 py-2 flex items-center gap-2"><RefreshCw size={15}/> Refresh</button>
         </div>
         {loading ? <div className="p-10 text-center text-slate-400">Loading negotiations…</div> : (

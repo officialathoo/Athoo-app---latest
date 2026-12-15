@@ -56,6 +56,7 @@ import { restoreProviderAvailabilityIfCompliant } from "../lib/documentComplianc
 import { createAdminNotification } from "../lib/adminNotifications";
 import { sendEmail, renderVerificationEmail } from "../lib/email";
 import { ADMIN_ROLES, validateAdminPermissions, hasAdminPermission } from "../lib/adminPermissions";
+import { COMMISSION_OVERDUE_REASON } from "../domain/commissionDeadline";
 import { revokeAllUserSessions } from "../lib/session";
 import { emitToRole, emitToUser, emitToUsers } from "../lib/eventBus";
 import { getProviderActiveWorkBlock } from "../lib/businessRules";
@@ -126,18 +127,38 @@ router.get("/me", async (req: AuthRequest, res) => {
   }
 });
 
+const availableProvider = and(
+  eq(usersTable.isAvailable, true),
+  eq(usersTable.isBlocked, false),
+  eq(usersTable.isDeactivated, false),
+);
+const unresolvedSupportTicket = inArray(supportTicketsTable.status, ["open", "in_progress"]);
+const openNegotiation = inArray(negotiationsTable.status, ["customer_offer", "provider_counter"]);
+
+function overdueNegotiation(now: Date) {
+  return and(openNegotiation, lte(negotiationsTable.expiresAt, now));
+}
+
+function activePromotion(now: Date) {
+  return and(
+    eq(promotionsTable.isActive, true),
+    or(sql`${promotionsTable.validFrom} is null`, lte(promotionsTable.validFrom, now)),
+    or(sql`${promotionsTable.validUntil} is null`, gte(promotionsTable.validUntil, now)),
+    sql`(${promotionsTable.maxUses} IS NULL OR coalesce(${promotionsTable.usedCount}, 0) < ${promotionsTable.maxUses})`,
+  );
+}
+
+function staleAcceptedBooking(now: Date) {
+  return and(eq(bookingsTable.status, "accepted"), lte(bookingsTable.updatedAt, new Date(now.getTime() - 2 * 60 * 60 * 1000)));
+}
+
 router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) => {
   try {
     const now = new Date();
-    const staleAcceptedCutoff = new Date(now.getTime() - 2 * 60 * 60 * 1000);
 
     const [
       userStats,
       bookingStats,
-      pendingVerification,
-      approvedVerification,
-      onlineProviders,
-      blockedProviders,
       openSupportTickets,
       activePromotions,
       activeCategories,
@@ -151,7 +172,6 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
       activeSubscriptions,
       activeNegotiations,
       overdueNegotiations,
-      staleAcceptedBookings,
       recentBookings,
       settings,
     ] = await Promise.all([
@@ -160,6 +180,10 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
         providers: sql<number>`count(*) filter (where ${usersTable.role} = 'provider')::int`,
         customers: sql<number>`count(*) filter (where ${usersTable.role} = 'customer')::int`,
         admins: sql<number>`count(*) filter (where ${usersTable.role} = 'admin')::int`,
+        pendingVerification: sql<number>`count(*) filter (where ${usersTable.role} = 'provider' and ${usersTable.isDeactivated} = false and ${eq(usersTable.verificationStatus, "pending")})::int`,
+        approvedVerification: sql<number>`count(*) filter (where ${usersTable.role} = 'provider' and ${usersTable.isDeactivated} = false and ${eq(usersTable.verificationStatus, "approved")})::int`,
+        onlineProviders: sql<number>`count(*) filter (where ${usersTable.role} = 'provider' and ${availableProvider})::int`,
+        blockedProviders: sql<number>`count(*) filter (where ${usersTable.role} = 'provider' and ${usersTable.isBlocked} = true)::int`,
         premiumUsers: sql<number>`count(*) filter (where ${usersTable.isPremium} = true)::int`,
         totalCommission: sql<number>`coalesce(sum(${usersTable.totalCommission}) filter (where ${usersTable.role} = 'provider'), 0)`,
         pendingCommission: sql<number>`coalesce(sum(${usersTable.pendingCommission}) filter (where ${usersTable.role} = 'provider'), 0)`,
@@ -170,15 +194,12 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
         inProgressBookings: sql<number>`count(*) filter (where ${bookingsTable.status} = 'in_progress')::int`,
         completedBookings: sql<number>`count(*) filter (where ${bookingsTable.status} = 'completed')::int`,
         cancelledBookings: sql<number>`count(*) filter (where ${bookingsTable.status} = 'cancelled')::int`,
+        staleAcceptedBookings: sql<number>`count(*) filter (where ${staleAcceptedBooking(now)})::int`,
         completedJobValue: sql<number>`coalesce(sum(${bookingsTable.price}) filter (where ${bookingsTable.status} = 'completed'), 0)`,
         earnedCommission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}) filter (where ${bookingsTable.status} = 'completed'), 0)`,
       }).from(bookingsTable),
-      db.$count(usersTable, and(eq(usersTable.role, "provider"), eq(usersTable.verificationStatus, "pending"), eq(usersTable.isDeactivated, false))),
-      db.$count(usersTable, and(eq(usersTable.role, "provider"), eq(usersTable.verificationStatus, "approved"), eq(usersTable.isDeactivated, false))),
-      db.$count(usersTable, and(eq(usersTable.role, "provider"), eq(usersTable.isAvailable, true), eq(usersTable.isBlocked, false), eq(usersTable.isDeactivated, false))),
-      db.$count(usersTable, and(eq(usersTable.role, "provider"), eq(usersTable.isBlocked, true))),
-      db.$count(supportTicketsTable, inArray(supportTicketsTable.status, ["open", "in_progress"])),
-      db.$count(promotionsTable, and(eq(promotionsTable.isActive, true), or(sql`${promotionsTable.validUntil} IS NULL`, gte(promotionsTable.validUntil, now)))),
+      db.$count(supportTicketsTable, unresolvedSupportTicket),
+      db.$count(promotionsTable, activePromotion(now)),
       db.$count(serviceCategoriesTable, eq(serviceCategoriesTable.isActive, true)),
       db.$count(commissionPaymentsTable, eq(commissionPaymentsTable.status, "pending")),
       db.$count(withdrawalRequestsTable, eq(withdrawalRequestsTable.status, "pending")),
@@ -189,12 +210,7 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
       db.$count(userSubscriptionsTable, eq(userSubscriptionsTable.status, "pending")),
       db.$count(userSubscriptionsTable, eq(userSubscriptionsTable.status, "active")),
       db.$count(negotiationsTable, inArray(negotiationsTable.status, ["customer_offer", "provider_counter"])),
-      db.$count(negotiationsTable, and(
-        inArray(negotiationsTable.status, ["customer_offer", "provider_counter"]),
-        sql`${negotiationsTable.expiresAt} IS NOT NULL`,
-        lte(negotiationsTable.expiresAt, now),
-      )),
-      db.$count(bookingsTable, and(eq(bookingsTable.status, "accepted"), lte(bookingsTable.updatedAt, staleAcceptedCutoff))),
+      db.$count(negotiationsTable, overdueNegotiation(now)),
       db.execute<{ id: string; service: string; status: string; price: number | null; customer_name: string | null; provider_name: string | null; created_at: Date }>(
         sql`SELECT b.id, b.service, b.status, b.price, cu.name AS customer_name, pu.name AS provider_name, b.created_at FROM bookings b LEFT JOIN users cu ON cu.id = b.customer_id LEFT JOIN users pu ON pu.id = b.provider_id ORDER BY b.created_at DESC LIMIT 8`
       ),
@@ -204,13 +220,15 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
     const users = userStats[0] || {} as any;
     const bookings = bookingStats[0] || {} as any;
     const activeBookings = Number(bookings.acceptedBookings || 0) + Number(bookings.inProgressBookings || 0);
+    const { pendingVerification, approvedVerification, onlineProviders, blockedProviders } = users;
+    const { staleAcceptedBookings } = bookings;
     const alerts = [
       { key: "verification", label: "Provider verifications waiting", count: Number(pendingVerification), severity: Number(pendingVerification) >= 10 ? "high" : "medium", to: "/verification" },
-      { key: "withdrawals", label: "Withdrawal requests waiting", count: Number(pendingWithdrawals), severity: Number(pendingWithdrawals) >= 10 ? "high" : "medium", to: "/withdrawals" },
-      { key: "refunds", label: "Refund requests waiting", count: Number(pendingRefunds), severity: Number(pendingRefunds) >= 5 ? "high" : "medium", to: "/refunds" },
-      { key: "negotiations", label: "Overdue negotiations", count: Number(overdueNegotiations), severity: "high", to: "/negotiations" },
-      { key: "accepted", label: "Accepted jobs idle for 2+ hours", count: Number(staleAcceptedBookings), severity: "high", to: "/bookings" },
-      { key: "support", label: "Open support tickets", count: Number(openSupportTickets), severity: Number(openSupportTickets) >= 20 ? "high" : "medium", to: "/complaints" },
+      { key: "withdrawals", label: "Withdrawal requests waiting", count: Number(pendingWithdrawals), severity: Number(pendingWithdrawals) >= 10 ? "high" : "medium", to: "/withdrawals?status=pending" },
+      { key: "refunds", label: "Refund requests waiting", count: Number(pendingRefunds), severity: Number(pendingRefunds) >= 5 ? "high" : "medium", to: "/refunds?status=pending" },
+      { key: "negotiations", label: "Overdue negotiations", count: Number(overdueNegotiations), severity: "high", to: "/negotiations?status=overdue" },
+      { key: "accepted", label: "Accepted jobs idle for 2+ hours", count: Number(staleAcceptedBookings), severity: "high", to: "/bookings?status=stale_accepted" },
+      { key: "support", label: "Open support tickets", count: Number(openSupportTickets), severity: Number(openSupportTickets) >= 20 ? "high" : "medium", to: "/complaints?status=unresolved" },
     ].filter((alert) => alert.count > 0);
 
     return res.json({
@@ -709,7 +727,7 @@ router.get("/customers/:id/activity", requirePermission("users.read"), async (re
     const [bookings, negotiations, notifications, tickets, reviewsGiven, invoices, refunds, logins, broadcasts] = await Promise.all([
       canBookings ? db.select().from(bookingsTable).where(eq(bookingsTable.customerId, userId)).orderBy(desc(bookingsTable.createdAt)).limit(200) : Promise.resolve([]),
       canBookings ? db.select().from(negotiationsTable).where(eq(negotiationsTable.customerId, userId)).orderBy(desc(negotiationsTable.createdAt)).limit(100) : Promise.resolve([]),
-      db.select().from(notificationsTable).where(eq(notificationsTable.userId, userId)).orderBy(desc(notificationsTable.createdAt)).limit(100),
+      hasAdminPermission(req.user!, "notifications.read") ? db.select().from(notificationsTable).where(eq(notificationsTable.userId, userId)).orderBy(desc(notificationsTable.createdAt)).limit(100) : [],
       canSupport ? db.select().from(supportTicketsTable).where(eq(supportTicketsTable.userId, userId)).orderBy(desc(supportTicketsTable.createdAt)).limit(50) : Promise.resolve([]),
       db.select().from(reviewsTable).where(eq(reviewsTable.reviewerId, userId)).orderBy(desc(reviewsTable.createdAt)).limit(50),
       canFinance ? db.select().from(invoicesTable).where(eq(invoicesTable.customerId, userId)).orderBy(desc(invoicesTable.createdAt)).limit(100) : Promise.resolve([]),
@@ -810,7 +828,7 @@ router.get("/providers", requirePermission("users.read"), async (req, res) => {
     if (status === "blocked") conditions.push(eq(usersTable.isBlocked, true));
     if (status === "verified") conditions.push(eq(usersTable.isVerified, true));
     if (status === "unverified") conditions.push(eq(usersTable.isVerified, false));
-    if (status === "available") conditions.push(eq(usersTable.isAvailable, true));
+    if (status === "available") conditions.push(availableProvider);
     if (status === "offline") conditions.push(eq(usersTable.isAvailable, false));
     if (status === "deactivated") conditions.push(eq(usersTable.isDeactivated, true));
 
@@ -892,12 +910,14 @@ router.post("/providers/:id/commission-payment", requirePermission("finance.writ
       }
       if (amount > Number(current.pendingCommission || 0)) return { error: "Payment exceeds pending commission" };
       const nextPending = Number(current.pendingCommission || 0) - amount;
-      const shouldBlock = nextPending >= Number(current.commissionLimit || DEFAULT_PLATFORM_SETTINGS.defaultCommissionLimit);
+      const shouldBlock = nextPending > 0 && nextPending >= Number(current.commissionLimit || DEFAULT_PLATFORM_SETTINGS.defaultCommissionLimit);
+      const clearedOverdue = nextPending === 0 && current.blockedReason === COMMISSION_OVERDUE_REASON;
       const [updated] = await tx.update(usersTable)
       .set({
         pendingCommission: nextPending,
-        isBlocked: sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN TRUE ELSE ${shouldBlock} END`,
+        isBlocked: clearedOverdue ? false : sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN TRUE ELSE ${shouldBlock} END`,
         blockedReason: sql<string | null>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN ${usersTable.blockedReason} WHEN ${shouldBlock} THEN ${"Commission due limit reached. Please clear your Athoo dues."} ELSE NULL END`,
+        ...(clearedOverdue ? { blockedReason: null } : {}),
         lastCommissionPaymentAt: new Date(),
         updatedAt: new Date(),
       })
@@ -929,8 +949,10 @@ router.get("/bookings", requirePermission("bookings.read"), async (req, res) => 
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
     const offset = (page - 1) * limit;
     const conditions = [];
-    if (status === "active") conditions.push(inArray(bookingsTable.status, ["accepted", "in_progress"]));
-    else if (status) conditions.push(eq(bookingsTable.status, status));
+    const statusCondition = status === "active"
+      ? inArray(bookingsTable.status, ["accepted", "in_progress"])
+      : status === "stale_accepted" ? staleAcceptedBooking(new Date())
+      : status ? eq(bookingsTable.status, status) : undefined;
     if (dateFrom) conditions.push(gte(bookingsTable.scheduledDate, dateFrom));
     if (dateTo) conditions.push(lte(bookingsTable.scheduledDate, dateTo));
     if (q) {
@@ -946,11 +968,12 @@ router.get("/bookings", requirePermission("bookings.read"), async (req, res) => 
         eq(bookingsTable.publicId, q),
       ));
     }
-    const where = conditions.length ? and(...conditions) : undefined;
+    const filters = and(...conditions);
+    const where = and(filters, statusCondition);
     const [bookings, countRows, statusRows] = await Promise.all([
       db.select().from(bookingsTable).where(where).orderBy(desc(bookingsTable.createdAt)).limit(limit).offset(offset),
       db.select({ count: sql<number>`count(*)::int` }).from(bookingsTable).where(where),
-      db.select({ status: bookingsTable.status, count: sql<number>`count(*)::int` }).from(bookingsTable).groupBy(bookingsTable.status),
+      db.select({ status: bookingsTable.status, count: sql<number>`count(*)::int` }).from(bookingsTable).where(filters).groupBy(bookingsTable.status),
     ]);
     const counts: Record<string, number> = { all: 0, pending: 0, accepted: 0, in_progress: 0, completed: 0, cancelled: 0 };
     for (const row of statusRows) {
@@ -1996,7 +2019,7 @@ router.get("/support", requirePermission("complaints.read"), async (req, res) =>
     const offset = (page - 1) * limit;
     const from = typeof req.query.from === "string" && req.query.from ? new Date(`${req.query.from}T00:00:00.000Z`) : null;
     const to = typeof req.query.to === "string" && req.query.to ? new Date(`${req.query.to}T23:59:59.999Z`) : null;
-    const validStatuses = new Set(["all", "open", "in_progress", "resolved", "closed"]);
+    const validStatuses = new Set(["all", "unresolved", "open", "in_progress", "resolved", "closed"]);
     const validPriorities = new Set(["all", "urgent", "high", "normal", "low"]);
     if (!validStatuses.has(status)) return res.status(400).json({ error: "Invalid support status" });
     if (!validPriorities.has(priority)) return res.status(400).json({ error: "Invalid support priority" });
@@ -2009,7 +2032,8 @@ router.get("/support", requirePermission("complaints.read"), async (req, res) =>
     if (focus) {
       conditions.push(eq(supportTicketsTable.id, focus));
     } else {
-      if (status !== "all") conditions.push(eq(supportTicketsTable.status, status));
+      if (status === "unresolved") conditions.push(unresolvedSupportTicket);
+      else if (status !== "all") conditions.push(eq(supportTicketsTable.status, status));
       if (priority !== "all") conditions.push(eq(supportTicketsTable.priority, priority));
       if (from && !Number.isNaN(from.getTime())) conditions.push(gte(supportTicketsTable.createdAt, from));
       if (to && !Number.isNaN(to.getTime())) conditions.push(lte(supportTicketsTable.createdAt, to));
@@ -2344,7 +2368,8 @@ router.get("/negotiations", requirePermission("operations.read"), async (req: Au
     const status = String(req.query.status || "all");
     const q = String(req.query.q || "").trim();
     const conditions = [];
-    if (status !== "all") conditions.push(eq(negotiationsTable.status, status));
+    if (status === "overdue") conditions.push(overdueNegotiation(new Date()));
+    else if (status !== "all") conditions.push(eq(negotiationsTable.status, status));
     if (q) {
       const like = `%${q}%`;
       conditions.push(or(
@@ -2979,9 +3004,11 @@ router.get("/export/:type", requirePermission("export.read"), async (req: AuthRe
 
 // ─── Promotions ─────────────────────────────────────────────────────────────
 
-router.get("/promotions", requirePermission("promotions.read"), async (_req, res) => {
+router.get("/promotions", requirePermission("promotions.read"), async (req, res) => {
   try {
-    const promos = await db.select().from(promotionsTable).orderBy(desc(promotionsTable.createdAt));
+    const promos = await db.select().from(promotionsTable)
+      .where(req.query.status === "active" ? activePromotion(new Date()) : undefined)
+      .orderBy(desc(promotionsTable.createdAt));
     return res.json({ promotions: promos });
   } catch (e) {
     return res.status(500).json({ error: "Failed to load promotions" });
@@ -3361,7 +3388,7 @@ router.delete("/blacklist/:id", requireSuperAdmin, async (req: AuthRequest, res)
 // ============================================================
 router.get("/search", requirePermission("users.read"), async (req: AuthRequest, res) => {
   try {
-    const raw = String(req.query.q ?? "").trim();
+    const raw = String(req.query.q ?? "").trim().slice(0, 120);
     if (raw.length < 2) {
       return res.json({ query: raw, results: { users: [], bookings: [], negotiations: [], invoices: [], notifications: [], complaints: [], broadcasts: [] } });
     }
@@ -3389,7 +3416,7 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
         .limit(PER),
 
       // Bookings — match by id, publicId, service, address, customer/provider name
-      db.select({
+      hasAdminPermission(req.user!, "bookings.read") ? db.select({
         id: bookingsTable.id, publicId: bookingsTable.publicId,
         service: bookingsTable.service, status: bookingsTable.status,
         customerName: bookingsTable.customerName, providerName: bookingsTable.providerName,
@@ -3409,10 +3436,10 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
           ilike(bookingsTable.providerPhone ?? sql`''`, like),
         ))
         .orderBy(desc(bookingsTable.createdAt))
-        .limit(PER),
+        .limit(PER) : [],
 
       // Negotiations / offers
-      db.select({
+      hasAdminPermission(req.user!, "operations.read") ? db.select({
         id: negotiationsTable.id, customerId: negotiationsTable.customerId,
         providerId: negotiationsTable.providerId, status: negotiationsTable.status,
         customerOffer: negotiationsTable.customerOffer, providerCounter: negotiationsTable.providerCounter,
@@ -3426,10 +3453,10 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
           ilike(negotiationsTable.service ?? sql`''`, like),
         ))
         .orderBy(desc(negotiationsTable.createdAt))
-        .limit(PER),
+        .limit(PER) : [],
 
       // Invoices
-      db.select()
+      hasAdminPermission(req.user!, "finance.read") ? db.select()
         .from(invoicesTable)
         .where(or(
           eq(invoicesTable.id, q),
@@ -3439,10 +3466,10 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
           eq(invoicesTable.providerId, q),
         ))
         .orderBy(desc(invoicesTable.createdAt))
-        .limit(PER),
+        .limit(PER) : [],
 
       // Notifications
-      db.select({
+      hasAdminPermission(req.user!, "notifications.read") ? db.select({
         id: notificationsTable.id, userId: notificationsTable.userId,
         title: notificationsTable.title, body: notificationsTable.body,
         type: notificationsTable.type, isRead: notificationsTable.isRead,
@@ -3456,10 +3483,10 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
           ilike(notificationsTable.body ?? sql`''`, like),
         ))
         .orderBy(desc(notificationsTable.createdAt))
-        .limit(PER),
+        .limit(PER) : [],
 
       // Complaints / Support tickets
-      db.select()
+      hasAdminPermission(req.user!, "complaints.read") ? db.select()
         .from(supportTicketsTable)
         .where(or(
           eq(supportTicketsTable.id, q),
@@ -3468,10 +3495,10 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
           ilike(supportTicketsTable.message ?? sql`''`, like),
         ))
         .orderBy(desc(supportTicketsTable.createdAt))
-        .limit(PER),
+        .limit(PER) : [],
 
       // Broadcast requests
-      db.select()
+      hasAdminPermission(req.user!, "operations.read") ? db.select()
         .from(broadcastRequestsTable)
         .where(or(
           eq(broadcastRequestsTable.id, q),
@@ -3480,7 +3507,7 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
           ilike(broadcastRequestsTable.address ?? sql`''`, like),
         ))
         .orderBy(desc(broadcastRequestsTable.createdAt))
-        .limit(PER),
+        .limit(PER) : [],
     ]);
 
     return res.json({
@@ -3517,6 +3544,7 @@ router.get("/users/:id/activity", requirePermission("users.read"), async (req: A
     if (!user) return res.status(404).json({ error: "User not found" });
 
     const isProvider = user.role === "provider";
+    const focusedNotification = typeof req.query.notification === "string" ? req.query.notification.trim().slice(0, 120) : "";
 
     const [
       bookingsAsCustomer,
@@ -3544,7 +3572,10 @@ router.get("/users/:id/activity", requirePermission("users.read"), async (req: A
       db.select().from(bookingsTable).where(eq(bookingsTable.providerId, userId)).orderBy(desc(bookingsTable.createdAt)).limit(200),
       db.select().from(negotiationsTable).where(eq(negotiationsTable.customerId, userId)).orderBy(desc(negotiationsTable.createdAt)).limit(100),
       db.select().from(negotiationsTable).where(eq(negotiationsTable.providerId, userId)).orderBy(desc(negotiationsTable.createdAt)).limit(100),
-      db.select().from(notificationsTable).where(eq(notificationsTable.userId, userId)).orderBy(desc(notificationsTable.createdAt)).limit(100),
+      hasAdminPermission(req.user!, "notifications.read") ? db.select().from(notificationsTable).where(and(
+        eq(notificationsTable.userId, userId),
+        focusedNotification ? eq(notificationsTable.id, focusedNotification) : undefined,
+      )).orderBy(desc(notificationsTable.createdAt)).limit(100) : [],
       db.select().from(supportTicketsTable).where(eq(supportTicketsTable.userId, userId)).orderBy(desc(supportTicketsTable.createdAt)).limit(50),
       db.select().from(reviewsTable).where(eq(reviewsTable.reviewerId, userId)).orderBy(desc(reviewsTable.createdAt)).limit(50).catch(() => []),
       db.select().from(reviewsTable).where(eq(reviewsTable.reviewedId, userId)).orderBy(desc(reviewsTable.createdAt)).limit(50).catch(() => []),

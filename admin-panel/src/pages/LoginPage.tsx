@@ -124,11 +124,6 @@ export function LoginPage({ onLogin }: LoginPageProps) {
             </button>
           </form>
 
-          <div className="mt-5 pt-4 border-t border-white/8">
-            <p className="text-xs text-slate-500 text-center">
-              Admin access only · Five failed attempts temporarily lock the account · Requires <code className="bg-white/10 text-slate-300 px-1.5 py-0.5 rounded-md text-xs">role = admin</code>
-            </p>
-          </div>
         </div>
       </div>
     </div>

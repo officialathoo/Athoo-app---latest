@@ -572,6 +572,7 @@ async function deliverAcceptedBroadcast(
       title: "Request filled",
       body: `${booking.customerName}'s ${request.serviceLabel} request was filled by another provider.`,
       type: "broadcast",
+      pushExpiresAt: new Date(request.expiresAt),
       link: "/broadcast",
       data: { broadcastRequestId: request.id, role: "provider", type: "broadcast" },
     });
@@ -847,7 +848,6 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
         async (provider) => {
           const sent = emitToUser(provider.id, "broadcast:new" as EventName, { request });
           if (sent > 0) socketEmitCount += 1;
-          if (provider.expoPushToken) pushTokenCount += 1;
 
           try {
             const result = await notifyUser({
@@ -855,6 +855,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
               title: "New Job Request",
               body: `${customer.name} needs ${request.serviceLabel} — ${priceText}`,
               type: "broadcast",
+              pushExpiresAt: new Date(request.expiresAt),
               link: `/broadcasts/${request.id}`,
               data: { broadcastRequestId: request.id, role: "provider", type: "broadcast" },
             });
@@ -863,6 +864,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
             if (result.onlineConnections > 0) deliverySummary.onlineRecipients += 1;
             if (result.fallbackSignaled) fallbackSignaledCount += 1;
             if (result.hasToken) {
+              pushTokenCount += 1;
               if (result.pushSent) pushSuccessCount += 1;
               else pushFailureCount += 1;
             }

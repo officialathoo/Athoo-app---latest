@@ -24,6 +24,8 @@ type NotificationEmailOptions = {
 };
 
 type NotifyInput = {
+  id?: string;
+  pushExpiresAt?: Date;
   userId: string;
   title: string;
   body: string;
@@ -172,7 +174,7 @@ export async function notifyUser(input: NotifyInput): Promise<NotifyResult> {
     fallbackSignaled: false,
   };
 
-  const id = crypto.randomUUID();
+  const id = input.id ?? crypto.randomUUID();
 
   let user: { expoPushToken: string | null; email: string | null; name: string } | undefined;
   try {
@@ -209,11 +211,12 @@ export async function notifyUser(input: NotifyInput): Promise<NotifyResult> {
   };
 
   try {
-    await db.insert(notificationsTable).values({
+    const inserted = await db.insert(notificationsTable).values({
       ...row,
       data: row.data as any,
-    });
+    }).onConflictDoNothing({ target: notificationsTable.id }).returning({ id: notificationsTable.id });
     result.created = true;
+    if (!inserted.length) return result;
   } catch (error) {
     logger.error({ err: error, userId: input.userId }, "notification persistence failed");
     return result;
@@ -240,12 +243,16 @@ export async function notifyUser(input: NotifyInput): Promise<NotifyResult> {
     realtimePayload(row, input.data, result.pushAllowed && result.hasToken),
   );
 
-  if (!result.pushAllowed) return result;
+  const ttl = input.pushExpiresAt
+    ? Math.floor((input.pushExpiresAt.getTime() - Date.now()) / 1000)
+    : undefined;
+  if (!result.pushAllowed || (ttl !== undefined && ttl < 1)) return result;
 
   if (tokens.length > 0) {
     const pushRes = await sendExpoPushNotifications(tokens, {
       title: effectiveTitle,
       body: effectiveBody,
+      ttl,
       type: row.type,
       data: {
         notificationId: id,

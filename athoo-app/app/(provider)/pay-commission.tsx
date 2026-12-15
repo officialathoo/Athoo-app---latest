@@ -94,8 +94,11 @@ export default function PayCommissionScreen() {
   const detailsLastLoadedAtRef = useRef(0);
 
   const pendingDues = user?.pendingCommission ?? 0;
-  const commissionLimit = platformSettings.defaultCommissionLimit || user?.commissionLimit || 5000;
+  const commissionLimit = user?.commissionLimit || platformSettings.defaultCommissionLimit || 5000;
   const duesProgress = Math.min(1, pendingDues / commissionLimit);
+  const dueDate = user?.commissionOutstandingSince
+    ? new Date(new Date(user.commissionOutstandingSince).getTime() + 15 * 86400000)
+    : null;
 
   const load = useCallback(async (
     mode: "initial" | "refresh" | "background" | "mutation" = "initial"
@@ -166,7 +169,7 @@ export default function PayCommissionScreen() {
       try {
         const ext = (asset.uri.split(".").pop() || "jpg").toLowerCase();
         const contentType = ext === "png" ? "image/png" : "image/jpeg";
-        const objectPath = await uploadPickedImage(asset.uri, `screenshot.${ext}`, contentType, undefined, "private");
+        const objectPath = await uploadPickedImage(asset.uri, `commission-payment-receipt.${contentType === "image/png" ? "png" : "jpg"}`, contentType, undefined, "private");
         setScreenshot(objectPath);
       } catch (e) {
         showError(tr("Upload Failed"), apiErrorToMessage(e, tr("We couldn't upload the screenshot. Please try again.")));
@@ -241,10 +244,13 @@ export default function PayCommissionScreen() {
       <View style={[styles.container, { paddingTop: Platform.OS === "web" ? 67 : insets.top }]}>
         {/* Header */}
         <LinearGradient colors={[theme.colors.primary, theme.colors.primaryPressed]} style={styles.header}>
-          <Pressable style={styles.backBtn} onPress={() => router.back()} accessibilityRole="button" accessibilityLabel={tr("Back")}>
+          <Pressable style={styles.backBtn} onPress={() => user?.commissionRestricted ? router.replace("/commission-required") : router.back()} accessibilityRole="button" accessibilityLabel={tr("Back")}>
             <Icon name={isUrdu ? "arrow-right" : "arrow-left"} size={20} color={theme.colors.onBrand} />
           </Pressable>
           <Text style={styles.headerTitle}>{tr("Pay Commission Dues")}</Text>
+          {pendingDues > 0 && dueDate && Number.isFinite(dueDate.getTime()) && (
+            <Text style={styles.duesLbl}>{tr("Due by {{date}}", { date: dueDate.toLocaleDateString() })}</Text>
+          )}
 
           {/* Dues summary */}
           <View style={styles.duesSummary}>

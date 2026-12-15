@@ -17,6 +17,7 @@ const STATUS_OPTIONS = [
   { value: "pending", label: "Pending" },
   { value: "active", label: "Active (Accepted + In Progress)" },
   { value: "accepted", label: "Accepted" },
+  { value: "stale_accepted", label: "Accepted for 2+ hours" },
   { value: "in_progress", label: "In Progress" },
   { value: "completed", label: "Completed" },
   { value: "cancelled", label: "Cancelled" },
@@ -48,12 +49,15 @@ function PrivateVideo({ objectPath }: { objectPath: string }) {
 }
 
 export function BookingsPage() {
-  const focusId = new URLSearchParams(window.location.search).get("focus") || "";
+  const params = new URLSearchParams(window.location.search);
+  const focusId = params.get("focus") || "";
+  const initialStatus = STATUS_OPTIONS.find((option) => option.value === params.get("status"))?.value ?? "all";
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState(initialStatus);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [page, setPage] = useState(1);
@@ -71,13 +75,14 @@ export function BookingsPage() {
   const canWrite = hasPermission("bookings.write");
   const canExport = hasPermission("export.read");
 
-  async function load() {
+  async function load(signal?: AbortSignal) {
     setLoading(true);
     setLoadError(null);
     try {
       const res = await api<{ bookings: Booking[]; total: number; counts: Record<string, number> }>("/api/admin/bookings", {
+        signal,
         params: {
-          q: search.trim() || undefined,
+          q: debouncedSearch || undefined,
           status: statusFilter === "all" ? undefined : statusFilter,
           dateFrom: dateFrom || undefined,
           dateTo: dateTo || undefined,
@@ -85,17 +90,27 @@ export function BookingsPage() {
           limit: PAGE_SIZE,
         },
       });
+      if (signal?.aborted) return;
       setBookings(res.bookings || []);
       setTotal(Number(res.total || 0));
       setServerCounts(res.counts || {});
     } catch (e) {
-      setLoadError((e as Error).message || "Failed to load bookings");
+      if (!signal?.aborted) setLoadError("Failed to load bookings");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }
 
-  useEffect(() => { const timer = window.setTimeout(load, 250); return () => window.clearTimeout(timer); }, [search, statusFilter, dateFrom, dateTo, page]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [debouncedSearch, statusFilter, dateFrom, dateTo, page]);
 
   const filtered = bookings;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -247,7 +262,7 @@ export function BookingsPage() {
             >
               {STATUS_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
-            <button onClick={load} className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50" title="Refresh">
+            <button onClick={() => void load()} className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50" title="Refresh">
               <RefreshCw size={16} />
             </button>
             {canExport && <button onClick={exportCSV} className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-sm font-medium" title="Exports the current server page">
@@ -295,7 +310,7 @@ export function BookingsPage() {
         {loadError ? (
           <div className="py-10 px-5 text-center text-sm text-red-600 bg-red-50 border-t border-red-200">
             Failed to load bookings: {loadError}
-            <button onClick={load} className="ml-3 underline text-red-700 hover:text-red-900">Retry</button>
+            <button onClick={() => void load()} className="ml-3 underline text-red-700 hover:text-red-900">Retry</button>
           </div>
         ) : loading ? (
           <div className="py-20 text-center text-slate-400 text-sm">Loading bookings...</div>

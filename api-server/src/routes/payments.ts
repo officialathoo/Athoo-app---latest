@@ -1,3 +1,4 @@
+import { commissionBlockCleared } from "../domain/commissionDeadline";
 import { normalizeStoredObjectPath } from "../lib/storageSecurity";
 import { isCleanOwnedUploadObjectPath } from "../lib/verifiedUploads";
 import { Router } from "express";
@@ -17,6 +18,7 @@ import {
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import {
   requireAuth,
+  requireAuthAllowCommissionRecovery,
   requireAdmin,
   requirePermission,
   type AuthRequest,
@@ -26,10 +28,8 @@ import { canReviewCommissionPayment } from "../domain/financialPolicy";
 const router = Router();
 const id = () => crypto.randomUUID();
 
-router.use(requireAuth);
-
 // LIST active payment accounts (any logged-in user can see where to pay)
-router.get("/accounts", async (_req, res) => {
+router.get("/accounts", requireAuthAllowCommissionRecovery, async (_req, res) => {
   const rows = await db
     .select()
     .from(paymentAccountsTable)
@@ -39,7 +39,7 @@ router.get("/accounts", async (_req, res) => {
 });
 
 // LIST my commission payments
-router.get("/me", async (req: AuthRequest, res) => {
+router.get("/me", requireAuthAllowCommissionRecovery, async (req: AuthRequest, res) => {
   const providerId = req.user!.userId;
   const [rows, provider, reservedRows] = await Promise.all([
     db.select().from(commissionPaymentsTable)
@@ -61,7 +61,7 @@ router.get("/me", async (req: AuthRequest, res) => {
 });
 
 // SUBMIT a new commission payment
-router.post("/", async (req: AuthRequest, res) => {
+router.post("/", requireAuthAllowCommissionRecovery, async (req: AuthRequest, res) => {
   try {
     if (req.user!.role !== "provider") {
       return res.status(403).json({ error: "Only providers can submit commission payments" });
@@ -287,11 +287,10 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
       const lockedProvider = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, provider.id) });
       if (!lockedProvider) throw new Error("PROVIDER_NOT_FOUND");
       const lockedPending = lockedProvider.pendingCommission ?? 0;
-      const lockedNewPending = Math.max(0, lockedPending - pay.amount);
+      if (pay.amount > lockedPending) throw new Error("COMMISSION_PAYMENT_EXCEEDS_BALANCE");
+      const lockedNewPending = lockedPending - pay.amount;
       const commissionLimit = Number(lockedProvider.commissionLimit || settings.defaultCommissionLimit || 5000);
-      const lockedShouldUnblock = Boolean(lockedProvider.isBlocked &&
-        lockedProvider.blockedReason === "Commission due limit reached. Please clear your Athoo dues." &&
-        lockedNewPending < commissionLimit);
+      const lockedShouldUnblock = commissionBlockCleared(lockedProvider, lockedNewPending, commissionLimit);
       const changed = await tx
         .update(commissionPaymentsTable)
         .set({
@@ -345,6 +344,9 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
   } catch (e) {
     if (e instanceof Error && e.message === "COMMISSION_PAYMENT_CONFLICT") {
       return res.status(409).json({ error: "Payment was processed by another request" });
+    }
+    if (e instanceof Error && e.message === "COMMISSION_PAYMENT_EXCEEDS_BALANCE") {
+      return res.status(409).json({ error: "This payment exceeds the remaining commission balance. Reconcile it before approval." });
     }
     logger.error({ err: e }, "payments.approve error");
     return res.status(500).json({ error: "Failed to approve payment" });

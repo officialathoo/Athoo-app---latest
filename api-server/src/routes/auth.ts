@@ -3,7 +3,8 @@ import { logger } from "../lib/logger";
 import { db } from "@workspace/db";
 import { usersTable, otpsTable, loginHistoryTable, adminBlacklistTable, emailPreferencesTable, pushTokensTable } from "@workspace/db/schema";
 import { eq, and, or, desc, sql, ne } from "drizzle-orm";
-import { signAccessToken, signPurposeToken, verifyToken, requireAuth, type AuthRequest } from "../middlewares/auth";
+import { isCommissionRestricted } from "../domain/commissionDeadline";
+import { signAccessToken, signPurposeToken, verifyToken, requireAuth, requireAuthAllowCommissionRecovery, type AuthRequest } from "../middlewares/auth";
 import { createSession, rotateSession, revokeSession, revokeAllUserSessions, normalizeSessionDeviceId } from "../lib/session";
 import { getPlatformSettings, toPublicProvider } from "../lib/admin";
 import { LEGAL_VERSION } from "../lib/legal";
@@ -93,8 +94,8 @@ function postgresErrorCode(error: unknown): string {
 
 function toSafeUser<T extends Record<string, any>>(user: T | null | undefined) {
   if (!user) return null;
-  const { password, expoPushToken, adminFailedLoginCount, adminLockedUntil, ...safeUser } = user;
-  return safeUser;
+  const { password, expoPushToken, adminFailedLoginCount, adminLockedUntil, commissionReminderStage, ...safeUser } = user;
+  return { ...safeUser, commissionRestricted: isCommissionRestricted(user) };
 }
 
 const OTP_TTL_SECONDS = Math.max(120, Math.min(900, Number(process.env.OTP_TTL_SECONDS || 600)));
@@ -1089,7 +1090,7 @@ router.patch("/push-token", requireAuth, async (req: AuthRequest, res: Response)
   }
 });
 
-router.get("/me", requireAuth, async (req: AuthRequest, res: Response) => {
+router.get("/me", requireAuthAllowCommissionRecovery, async (req: AuthRequest, res: Response) => {
   try {
     const user = await db.query.usersTable.findFirst({
       where: eq(usersTable.id, req.user!.userId),
@@ -1821,7 +1822,7 @@ router.post("/refresh", async (req, res) => {
   return res.json({ success: true, token: result.token, refreshToken: result.refreshToken, expiresInSeconds: result.expiresInSeconds, user: toSafeUser(result.user) });
 });
 
-router.post("/logout", requireAuth, async (req: AuthRequest, res: Response) => {
+router.post("/logout", requireAuthAllowCommissionRecovery, async (req: AuthRequest, res: Response) => {
   // Remove this installation's notification ownership before invalidating the
   // session, so a signed-out phone cannot continue receiving private alerts.
   // Other devices the user is signed into keep their push registrations.
@@ -1915,14 +1916,22 @@ router.post("/switch-role", requireAuth, async (req: AuthRequest, res: Response)
       updateFields.verificationStatus = "pending";
     }
 
-    await db
+    const [updatedUser] = await db
       .update(usersTable)
       .set(updateFields as any)
-      .where(eq(usersTable.id, userId));
-
-    const updatedUser = await db.query.usersTable.findFirst({
-      where: eq(usersTable.id, userId),
-    });
+      .where(and(
+        eq(usersTable.id, userId),
+        eq(usersTable.role, user.role),
+        eq(usersTable.isBlocked, false),
+        newRole === "customer" ? sql`coalesce(${usersTable.pendingCommission}, 0) <= 0` : undefined,
+      ))
+      .returning();
+    if (!updatedUser) {
+      return res.status(409).json({
+        error: "Unable to switch roles. If you have outstanding commission, settle it first.",
+        code: "ROLE_SWITCH_UNAVAILABLE",
+      });
+    }
 
     const token = signAccessToken(updatedUser, req.user!.sessionId!);
 

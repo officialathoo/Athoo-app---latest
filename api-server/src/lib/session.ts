@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { isCommissionRestricted } from "../domain/commissionDeadline";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { authSessionsTable, usersTable } from "@workspace/db/schema";
@@ -129,7 +130,7 @@ export async function rotateSession(refreshToken: string, meta: SessionMeta = {}
   if (!session) return null;
 
   const user = await db.query.usersTable.findFirst({ where: eq(usersTable.id, session.userId) });
-  if (!user || user.isBlocked || user.isDeactivated || user.accountStatus === "deleted") {
+  if (!user || (user.isBlocked && !isCommissionRestricted(user)) || user.isDeactivated || user.accountStatus === "deleted") {
     await revokeSession(session.id, "account_unavailable");
     return null;
   }

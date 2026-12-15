@@ -33,6 +33,8 @@ export const usersTable = pgTable("users", {
   ratePerHour: integer("rate_per_hour"),
   isDeactivated: boolean("is_deactivated").default(false),
   pendingCommission: integer("pending_commission").default(0),
+  commissionOutstandingSince: timestamp("commission_outstanding_since"),
+  commissionReminderStage: integer("commission_reminder_stage").notNull().default(0),
   totalCommission: integer("total_commission").default(0),
   commissionLimit: integer("commission_limit").default(5000),
   isBlocked: boolean("is_blocked").default(false),

@@ -32,7 +32,9 @@ export function ProvidersPage() {
   const canReadVerification = hasPermission("verification.read");
   const canWriteVerification = hasPermission("verification.write");
   const canManageFinance = hasPermission("finance.write");
-  const focusId = new URLSearchParams(window.location.search).get("focus") || "";
+  const params = new URLSearchParams(window.location.search);
+  const focusId = params.get("focus") || "";
+  const initialStatus = params.get("status");
 
   const [providers, setProviders] = useState<User[]>([]);
   const [total, setTotal] = useState(0);
@@ -41,7 +43,8 @@ export function ProvidersPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState("all");
+  const [filter, setFilter] = useState(initialStatus === "available" || initialStatus === "blocked" ? initialStatus : "all");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [selectedProvider, setSelectedProvider] = useState<User | null>(null);
@@ -57,13 +60,14 @@ export function ProvidersPage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkLoading, setBulkLoading] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setLoadError(null);
     try {
       const res = await api<{ providers: User[]; total: number }>("/api/admin/providers", {
+        signal,
         params: {
-          search: search.trim() || undefined,
+          search: debouncedSearch || undefined,
           status: filter,
           from: from || undefined,
           to: to || undefined,
@@ -71,18 +75,25 @@ export function ProvidersPage() {
           limit,
         },
       });
+      if (signal?.aborted) return;
       setProviders(res.providers || []);
       setTotal(Number(res.total || 0));
     } catch (error) {
-      setLoadError((error as Error).message || "Failed to load providers");
+      if (!signal?.aborted) setLoadError("Failed to load providers");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
-  }, [filter, from, page, search, to]);
+  }, [filter, from, page, debouncedSearch, to]);
 
   useEffect(() => {
-    const timer = window.setTimeout(load, 250);
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 250);
     return () => window.clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
   }, [load]);
 
   useEffect(() => {
@@ -345,13 +356,13 @@ export function ProvidersPage() {
             <option value="blocked">Blocked</option>
             <option value="verified">Verified</option>
             <option value="unverified">Unverified</option>
-            <option value="available">Online</option>
+            <option value="available">Available</option>
             <option value="offline">Offline</option>
             <option value="deactivated">Deactivated</option>
           </select>
           <input aria-label="Providers joined from" type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white" />
           <input aria-label="Providers joined to" type="date" value={to} onChange={(event) => setTo(event.target.value)} className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white" />
-          <button onClick={load} className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50" aria-label="Refresh providers">
+          <button onClick={() => void load()} className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50" aria-label="Refresh providers">
             <RefreshCw size={16} />
           </button>
         </div>

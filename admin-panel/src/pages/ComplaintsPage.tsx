@@ -247,6 +247,7 @@ export function ComplaintsPage() {
             value={statusFilter} onChange={e => setStatusFilter(e.target.value)}
           >
             <option value="all">All statuses</option>
+            <option value="unresolved">Unresolved</option>
             <option value="open">Open</option>
             <option value="in_progress">In Progress</option>
             <option value="resolved">Resolved</option>

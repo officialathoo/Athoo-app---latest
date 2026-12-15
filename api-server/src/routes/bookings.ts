@@ -283,7 +283,7 @@ async function completeBookingWithInvoice(args: {
 
     const nextPending = Number(provider.pendingCommission || 0) + calculation.commissionAmount;
     const commissionLimit = Number(provider.commissionLimit || settings.defaultCommissionLimit || 5000);
-    const shouldBlock = nextPending >= commissionLimit;
+    const shouldBlock = nextPending > 0 && nextPending >= commissionLimit;
     const preserveExistingBlock = Boolean(provider.isBlocked && provider.blockedReason !== "Commission due limit reached. Please clear your Athoo dues.");
 
     const [completedBooking] = await tx.update(bookingsTable)
@@ -319,6 +319,7 @@ async function completeBookingWithInvoice(args: {
       totalCommission: Number(provider.totalCommission || 0) + calculation.commissionAmount,
       pendingCommission: nextPending,
       isBlocked: preserveExistingBlock || shouldBlock,
+      ...(shouldBlock ? { isAvailable: false } : {}),
       blockedReason: preserveExistingBlock ? provider.blockedReason : shouldBlock ? "Commission due limit reached. Please clear your Athoo dues." : null,
       updatedAt: completedAt,
     }).where(eq(usersTable.id, provider.id));

@@ -9,4 +9,4 @@
  *                   20260802_phase19_security_flow_performance.sql
  */
 export const LATEST_DATABASE_MIGRATION =
-  "20260829_add_leads_table.sql" as const;
+  "20261215_provider_commission_deadline.sql" as const;

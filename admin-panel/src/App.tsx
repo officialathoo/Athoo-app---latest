@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect } from "react";
 import { hasAdminUiPermission } from "@/lib/permissions";
 import { api } from "@/lib/api";
-import { Switch, Route, Router as WouterRouter, useLocation } from "wouter";
+import { Switch, Route, Router as WouterRouter, useLocation, useSearch } from "wouter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -84,7 +84,7 @@ function AccessDenied() {
 // Warm the react-query cache for the heaviest landing queries while the
 // browser is idle, so first navigation into each area renders instantly.
 const IDLE_PREFETCH: { key: unknown[]; perm: string; load: () => Promise<unknown> }[] = [
-  { key: ["admin-dashboard"], perm: "dashboard.read", load: () => api<{ dashboard: unknown }>("/api/admin/dashboard") },
+  { key: ["admin", "dashboard"], perm: "dashboard.read", load: () => api<{ dashboard: unknown }>("/api/admin/dashboard") },
   { key: ["sidebar-counts"], perm: "dashboard.read", load: () => api<{ counts: unknown }>("/api/admin/sidebar-counts") },
   { key: ["admin-customers"], perm: "users.read", load: () => api<{ customers: unknown }>("/api/admin/customers?page=1&limit=25") },
   { key: ["support-tickets", "all", "all", "", "", "", "", 1], perm: "support.read", load: () => api<{ tickets: unknown }>("/api/admin/support", { params: { status: "all", priority: "all", page: 1, limit: 25 } }) },
@@ -109,6 +109,7 @@ function IdlePrefetch({ admin, enabled }: { admin: any; enabled: boolean }) {
 function AppShell() {
   const { token, admin, loading, login, logout } = useAdmin();
   const [location] = useLocation();
+  const search = useSearch();
 
   if (loading) {
     return (
@@ -159,22 +160,22 @@ function AppShell() {
                 <Guard perm="users.read"><UsersPage /></Guard>
               </Route>
               <Route path="/users/:id/activity">
-                <Guard perm="users.read"><UserActivityPage /></Guard>
+                <Guard perm="users.read"><UserActivityPage key={search} /></Guard>
               </Route>
               <Route path="/inactive-accounts">
                 <Guard perm="users.read"><InactiveAccountsPage /></Guard>
               </Route>
               <Route path="/providers">
-                <Guard perm="users.read"><ProvidersPage /></Guard>
+                <Guard perm="users.read"><ProvidersPage key={search} /></Guard>
               </Route>
               <Route path="/bookings">
-                <Guard perm="operations.read"><BookingsPage /></Guard>
+                <Guard perm="operations.read"><BookingsPage key={search} /></Guard>
               </Route>
               <Route path="/negotiations">
-                <Guard perm="operations.read"><NegotiationsPage /></Guard>
+                <Guard perm="operations.read"><NegotiationsPage key={search} /></Guard>
               </Route>
               <Route path="/verification">
-                <Guard perm="verification.write"><VerificationPage /></Guard>
+                <Guard perm="verification.write"><VerificationPage key={search} /></Guard>
               </Route>
               <Route path="/document-renewals">
                 <Guard perm="verification.write"><DocumentRenewalsPage /></Guard>
@@ -186,10 +187,10 @@ function AppShell() {
                 <Guard perm="finance.read"><CommissionPaymentsPage /></Guard>
               </Route>
               <Route path="/withdrawals">
-                <Guard perm="finance.write"><WithdrawalsPage /></Guard>
+                <Guard perm="finance.write"><WithdrawalsPage key={search} /></Guard>
               </Route>
               <Route path="/refunds">
-                <Guard perm="finance.write"><RefundsPage /></Guard>
+                <Guard perm="finance.write"><RefundsPage key={search} /></Guard>
               </Route>
               <Route path="/requests">
                 <Guard perm="operations.read"><RequestsPage /></Guard>
@@ -198,7 +199,7 @@ function AppShell() {
                 <Guard perm="broadcast.write"><BroadcastsPage /></Guard>
               </Route>
               <Route path="/complaints">
-                <Guard perm="complaints.write"><ComplaintsPage /></Guard>
+                <Guard perm="complaints.write"><ComplaintsPage key={search} /></Guard>
               </Route>
               <Route path="/chat-moderation">
                 <Guard perm="complaints.read"><ChatModerationPage /></Guard>
@@ -213,7 +214,7 @@ function AppShell() {
                 <Guard perm="marketing.read"><FaqsPage /></Guard>
               </Route>
               <Route path="/promotions">
-                <Guard perm="promotions.write"><PromotionsPage /></Guard>
+                <Guard perm="promotions.write"><PromotionsPage key={search} /></Guard>
               </Route>
               <Route path="/reports">
                 <Guard perm="reports.read"><ReportsPage /></Guard>
@@ -253,7 +254,7 @@ function AppShell() {
                 <Guard perm="audit.read"><LoginHistoryPage /></Guard>
               </Route>
               <Route path="/invoices">
-                <Guard perm="finance.read"><InvoicesPage /></Guard>
+                <Guard perm="finance.read"><InvoicesPage key={search} /></Guard>
               </Route>
               <Route path="/leads">
                 <Guard perm="users.read"><LeadsPage /></Guard>

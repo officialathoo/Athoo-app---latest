@@ -34,7 +34,7 @@ export function DashboardPage() {
   const canViewReports = hasPermission("reports.read");
   const canViewAudit = hasPermission("audit.read");
 
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, isFetching, isRefetchError, refetch } = useQuery({
     queryKey: ["admin", "dashboard"],
     queryFn: () => api<{ dashboard: DashboardData }>("/api/admin/dashboard"),
     refetchInterval: 180000,
@@ -67,11 +67,11 @@ export function DashboardPage() {
     return <AdminDashboardSkeleton />;
   }
 
-  if (error || !d) {
+  if (!d) {
     return (
       <div className="rounded-2xl border border-red-200 bg-red-50 p-6" role="alert">
         <p className="text-sm font-semibold text-red-800">Dashboard data could not be loaded</p>
-        <p className="mt-1 text-sm text-red-700">{(error as Error)?.message || "Please check the API connection and try again."}</p>
+        <p className="mt-1 text-sm text-red-700">Please try again.</p>
         <button
           type="button"
           onClick={() => { refetch(); if (canViewReports) refetchTrend(); if (canViewAudit) refetchAudit(); }}
@@ -93,6 +93,7 @@ export function DashboardPage() {
           <button
             type="button"
             onClick={() => refetch()}
+            disabled={isFetching}
             className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 shadow-sm transition hover:border-blue-200 hover:text-blue-700"
             data-testid="admin-dashboard-refresh"
           >
@@ -104,21 +105,23 @@ export function DashboardPage() {
         Last updated: {new Date(d.generatedAt).toLocaleTimeString()} · automatically refreshes every 3 minutes
       </p>
 
+      {isRefetchError && <p role="status" className="text-xs text-amber-700">Refresh failed. Showing the last available figures.</p>}
+
       {/* Primary stats */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
-        <StatCard label="Total Users" value={d.users} icon={Users} iconColor="text-blue-600" iconBg="bg-blue-50" to="/users" testId="admin-stat-users" />
-        <StatCard label="Providers" value={d.providers} icon={UserCog} iconColor="text-orange-600" iconBg="bg-orange-50" to="/users" />
-        <StatCard label="Online Providers" value={d.onlineProviders} icon={Zap} iconColor="text-emerald-600" iconBg="bg-emerald-50" to="/providers" />
+        <StatCard label="Total Users" value={d.users} icon={Users} iconColor="text-blue-600" iconBg="bg-blue-50" testId="admin-stat-users" />
+        <StatCard label="Providers" value={d.providers} icon={UserCog} iconColor="text-orange-600" iconBg="bg-orange-50" to="/providers" />
+        <StatCard label="Available Providers" value={d.onlineProviders} icon={Zap} iconColor="text-emerald-600" iconBg="bg-emerald-50" to="/providers?status=available" />
         <StatCard label="Customers" value={d.customers} icon={Users} iconColor="text-sky-600" iconBg="bg-sky-50" to="/users" />
-        <StatCard label="Active Jobs" value={d.activeBookings} icon={Activity} iconColor="text-purple-600" iconBg="bg-purple-50" to="/bookings" testId="admin-stat-active-jobs" />
-        <StatCard label="Pending Bookings" value={d.pendingBookings} icon={Clock} iconColor="text-amber-600" iconBg="bg-amber-50" to="/bookings" />
-        <StatCard label="Completed Jobs" value={d.completedBookings} icon={CheckCircle} iconColor="text-emerald-600" iconBg="bg-emerald-50" to="/bookings" />
-        <StatCard label="Cancelled" value={d.cancelledBookings ?? 0} icon={XCircle} iconColor="text-red-500" iconBg="bg-red-50" to="/bookings" />
-        <StatCard label="Blocked Providers" value={d.blockedProviders} icon={AlertCircle} iconColor="text-red-600" iconBg="bg-red-50" to="/users" />
-        <StatCard label="Pending Verification" value={d.pendingVerification} icon={ShieldCheck} iconColor="text-indigo-600" iconBg="bg-indigo-50" to="/verification" />
-        <StatCard label="Open Complaints" value={d.openSupportTickets ?? 0} icon={MessageSquareWarning} iconColor="text-rose-600" iconBg="bg-rose-50" to="/complaints" />
-        <StatCard label="Active Promos" value={d.activePromotions ?? 0} icon={Tag} iconColor="text-violet-600" iconBg="bg-violet-50" to="/promotions" />
-        <StatCard label="Verified Providers" value={d.approvedVerification} icon={ShieldCheck} iconColor="text-green-600" iconBg="bg-green-50" to="/verification" />
+        <StatCard label="Active Jobs" value={d.activeBookings} icon={Activity} iconColor="text-purple-600" iconBg="bg-purple-50" to="/bookings?status=active" testId="admin-stat-active-jobs" />
+        <StatCard label="Pending Bookings" value={d.pendingBookings} icon={Clock} iconColor="text-amber-600" iconBg="bg-amber-50" to="/bookings?status=pending" />
+        <StatCard label="Completed Jobs" value={d.completedBookings} icon={CheckCircle} iconColor="text-emerald-600" iconBg="bg-emerald-50" to="/bookings?status=completed" />
+        <StatCard label="Cancelled" value={d.cancelledBookings ?? 0} icon={XCircle} iconColor="text-red-500" iconBg="bg-red-50" to="/bookings?status=cancelled" />
+        <StatCard label="Blocked Providers" value={d.blockedProviders} icon={AlertCircle} iconColor="text-red-600" iconBg="bg-red-50" to="/providers?status=blocked" />
+        <StatCard label="Pending Verification" value={d.pendingVerification} icon={ShieldCheck} iconColor="text-indigo-600" iconBg="bg-indigo-50" to="/verification?status=pending" />
+        <StatCard label="Unresolved Complaints" value={d.openSupportTickets ?? 0} icon={MessageSquareWarning} iconColor="text-rose-600" iconBg="bg-rose-50" to="/complaints?status=unresolved" />
+        <StatCard label="Active Promos" value={d.activePromotions ?? 0} icon={Tag} iconColor="text-violet-600" iconBg="bg-violet-50" to="/promotions?status=active" />
+        <StatCard label="Verified Providers" value={d.approvedVerification} icon={ShieldCheck} iconColor="text-green-600" iconBg="bg-green-50" to="/verification?status=approved" />
       </div>
 
       {/* Revenue row */}
