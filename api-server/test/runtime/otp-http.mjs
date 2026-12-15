@@ -88,13 +88,14 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
      VALUES ($1, 'CI provider', '03000000006', 'provider', 'P00003', $2, true, false, 500,
             'Your Athoo commission is overdue. Please clear your balance.', null),
             ('isolated-payment-admin', 'CI finance admin', '03000000007', 'admin', 'A00001', $2, false, false, 0, null, 'super_admin'),
-            ('isolated-lockout-admin', 'CI lockout admin', '03000000008', 'admin', 'A00002', $2, false, false, 0, null, 'super_admin')`,
+            ('isolated-lockout-admin', 'CI lockout admin', '03000000008', 'admin', 'A00002', $2, false, false, 0, null, 'super_admin'),
+            ('isolated-support-admin', 'CI support admin', '03000000009', 'admin', 'A00003', $2, false, false, 0, null, 'support')`,
     [providerId, passwordHash],
   );
 
-  async function apiRequest(path, { body, token, device = "isolated-provider-device" } = {}) {
+  async function apiRequest(path, { body, token, method, device = "isolated-provider-device" } = {}) {
     const response = await fetch(base + "/api" + path, {
-      method: body === undefined ? "GET" : "POST",
+      method: method ?? (body === undefined ? "GET" : "POST"),
       headers: {
         "content-type": "application/json", "x-forwarded-proto": "https", "x-athoo-device-id": device,
         ...(token ? { authorization: `Bearer ${token}` } : {}),
@@ -102,7 +103,7 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(10_000),
     });
-    return { status: response.status, payload: await response.json() };
+    return { status: response.status, headers: response.headers, payload: await response.json() };
   }
 
   await t.test("an overdue provider can submit a receipt and regain access only after approval", async () => {
@@ -147,6 +148,35 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
     assert.equal(profile.payload.user.commissionRestricted, false);
     assert.equal(profile.payload.user.isAvailable, false);
     assert.equal((await apiRequest("/bookings", { token })).status, 200);
+
+    const activityPath = `/admin/users/${providerId}/activity`;
+    const fullActivity = await apiRequest(activityPath, { token: admin.payload.token, device });
+    assert.equal(fullActivity.status, 200);
+    assert.equal(fullActivity.payload.capabilities.finance, true);
+    assert.equal(fullActivity.payload.commissions.length, 1);
+    assert.ok(fullActivity.payload.loginHistory.length > 0);
+    const supportDevice = "isolated-support-device";
+    const support = await apiRequest("/auth/admin-login", {
+      device: supportDevice, body: { identifier: "03000000009", password: fixturePassword },
+    });
+    assert.equal(support.status, 200);
+    const restrictedActivity = await apiRequest(activityPath, { token: support.payload.token, device: supportDevice });
+    assert.equal(restrictedActivity.status, 200);
+    assert.equal(restrictedActivity.headers.get("cache-control"), "no-store");
+    assert.equal(restrictedActivity.payload.capabilities.support, true);
+    for (const section of ["finance", "audit", "verification"]) {
+      assert.equal(restrictedActivity.payload.capabilities[section], false);
+    }
+    for (const collection of ["commissions", "invoices", "withdrawals", "loginHistory", "auditTrail", "documents", "rateRequests"]) {
+      assert.deepEqual(restrictedActivity.payload[collection], [], collection);
+    }
+    assert.equal(restrictedActivity.payload.user.id, providerId);
+    const supportBooking = await apiRequest("/bookings/permission-test-booking/status", {
+      method: "PATCH", token: support.payload.token, device: supportDevice, body: { status: "cancelled" },
+    });
+    assert.equal(supportBooking.status, 403);
+    assert.equal(supportBooking.payload.code, "PERMISSION_REQUIRED");
+    assert.equal((await apiRequest("/bookings", { token: support.payload.token, device: supportDevice })).status, 200);
   });
 
   await t.test("concurrent failed admin sign-ins trigger the account lock", async () => {

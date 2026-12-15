@@ -220,7 +220,7 @@ app.use(
 // explicitly opts in (for example /api/settings/public). This avoids stale user,
 // booking, invoice, and broadcast data in production.
 app.use((req: Request, res: Response, next: NextFunction) => {
-  if (req.path.startsWith("/api") && !req.path.startsWith("/api/settings/public")) {
+  if (req.path === "/api" || req.path.startsWith("/api/")) {
     res.setHeader("Cache-Control", "no-store");
   }
   next();

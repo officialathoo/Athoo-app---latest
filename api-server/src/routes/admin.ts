@@ -715,28 +715,37 @@ router.patch("/customers/:id/profile", requirePermission("users.write"), async (
   return res.json({ success: true });
 });
 
+function userActivityCapabilities(admin: NonNullable<AuthRequest["user"]>) {
+  return {
+    bookings: hasAdminPermission(admin, "bookings.read"),
+    finance: hasAdminPermission(admin, "finance.read"),
+    support: hasAdminPermission(admin, "complaints.read"),
+    audit: hasAdminPermission(admin, "audit.read"),
+    verification: hasAdminPermission(admin, "verification.read"),
+    broadcasts: hasAdminPermission(admin, "broadcasts.read"),
+    notifications: hasAdminPermission(admin, "notifications.read"),
+  };
+}
+
 router.get("/customers/:id/activity", requirePermission("users.read"), async (req: AuthRequest, res) => {
   try {
     const userId = String(req.params.id);
     const customer = await findCustomer(userId);
     if (!customer) return res.status(404).json({ error: "Customer not found" });
-    const canBookings = hasAdminPermission(req.user!, "bookings.read");
-    const canFinance = hasAdminPermission(req.user!, "finance.read");
-    const canSupport = hasAdminPermission(req.user!, "support.read") || hasAdminPermission(req.user!, "complaints.read");
-    const canAudit = hasAdminPermission(req.user!, "audit.read");
+    const capabilities = userActivityCapabilities(req.user!);
     const [bookings, negotiations, notifications, tickets, reviewsGiven, invoices, refunds, logins, broadcasts] = await Promise.all([
-      canBookings ? db.select().from(bookingsTable).where(eq(bookingsTable.customerId, userId)).orderBy(desc(bookingsTable.createdAt)).limit(200) : Promise.resolve([]),
-      canBookings ? db.select().from(negotiationsTable).where(eq(negotiationsTable.customerId, userId)).orderBy(desc(negotiationsTable.createdAt)).limit(100) : Promise.resolve([]),
-      hasAdminPermission(req.user!, "notifications.read") ? db.select().from(notificationsTable).where(eq(notificationsTable.userId, userId)).orderBy(desc(notificationsTable.createdAt)).limit(100) : [],
-      canSupport ? db.select().from(supportTicketsTable).where(eq(supportTicketsTable.userId, userId)).orderBy(desc(supportTicketsTable.createdAt)).limit(50) : Promise.resolve([]),
-      db.select().from(reviewsTable).where(eq(reviewsTable.reviewerId, userId)).orderBy(desc(reviewsTable.createdAt)).limit(50),
-      canFinance ? db.select().from(invoicesTable).where(eq(invoicesTable.customerId, userId)).orderBy(desc(invoicesTable.createdAt)).limit(100) : Promise.resolve([]),
-      canFinance ? db.select().from(refundRequestsTable).where(eq(refundRequestsTable.customerId, userId)).orderBy(desc(refundRequestsTable.createdAt)).limit(50) : Promise.resolve([]),
-      canAudit ? db.select().from(loginHistoryTable).where(eq(loginHistoryTable.userId, userId)).orderBy(desc(loginHistoryTable.createdAt)).limit(50) : Promise.resolve([]),
-      db.select().from(broadcastRequestsTable).where(eq(broadcastRequestsTable.customerId, userId)).orderBy(desc(broadcastRequestsTable.createdAt)).limit(100),
+      capabilities.bookings ? db.select().from(bookingsTable).where(eq(bookingsTable.customerId, userId)).orderBy(desc(bookingsTable.createdAt)).limit(200) : Promise.resolve([]),
+      capabilities.bookings ? db.select().from(negotiationsTable).where(eq(negotiationsTable.customerId, userId)).orderBy(desc(negotiationsTable.createdAt)).limit(100) : Promise.resolve([]),
+      capabilities.notifications ? db.select().from(notificationsTable).where(eq(notificationsTable.userId, userId)).orderBy(desc(notificationsTable.createdAt)).limit(100) : [],
+      capabilities.support ? db.select().from(supportTicketsTable).where(eq(supportTicketsTable.userId, userId)).orderBy(desc(supportTicketsTable.createdAt)).limit(50) : Promise.resolve([]),
+      capabilities.support ? db.select().from(reviewsTable).where(eq(reviewsTable.reviewerId, userId)).orderBy(desc(reviewsTable.createdAt)).limit(50) : [],
+      capabilities.finance ? db.select().from(invoicesTable).where(eq(invoicesTable.customerId, userId)).orderBy(desc(invoicesTable.createdAt)).limit(100) : Promise.resolve([]),
+      capabilities.finance ? db.select().from(refundRequestsTable).where(eq(refundRequestsTable.customerId, userId)).orderBy(desc(refundRequestsTable.createdAt)).limit(50) : Promise.resolve([]),
+      capabilities.audit ? db.select().from(loginHistoryTable).where(eq(loginHistoryTable.userId, userId)).orderBy(desc(loginHistoryTable.createdAt)).limit(50) : Promise.resolve([]),
+      capabilities.broadcasts ? db.select().from(broadcastRequestsTable).where(eq(broadcastRequestsTable.customerId, userId)).orderBy(desc(broadcastRequestsTable.createdAt)).limit(100) : [],
     ]);
     const completed = bookings.filter((b: any) => b.status === "completed");
-    return res.json({ user: safeUserAllowlist(customer), capabilities: { bookings: canBookings, finance: canFinance, support: canSupport, audit: canAudit }, stats: { totalBookings: bookings.length, active: bookings.filter((b: any) => ["pending", "accepted", "in_progress"].includes(b.status)).length, completed: completed.length, cancelled: bookings.filter((b: any) => b.status === "cancelled").length, totalAmount: completed.reduce((sum: number, b: any) => sum + Number(b.price || 0), 0), offersSubmitted: negotiations.length, offersAccepted: negotiations.filter((n: any) => n.status === "accepted").length, offersRejected: negotiations.filter((n: any) => n.status === "rejected").length, notifications: notifications.length, complaints: tickets.length }, bookings, negotiations, notifications, complaints: tickets, reviewsGiven, reviewsReceived: [], invoices, commissions: [], withdrawals: [], refunds, loginHistory: logins, broadcasts, documents: [] });
+    return res.json({ user: safeUserAllowlist(customer), capabilities, stats: { totalBookings: bookings.length, active: bookings.filter((b: any) => ["pending", "accepted", "in_progress"].includes(b.status)).length, completed: completed.length, cancelled: bookings.filter((b: any) => b.status === "cancelled").length, totalAmount: completed.reduce((sum: number, b: any) => sum + Number(b.price || 0), 0), offersSubmitted: negotiations.length, offersAccepted: negotiations.filter((n: any) => n.status === "accepted").length, offersRejected: negotiations.filter((n: any) => n.status === "rejected").length, notifications: notifications.length, complaints: tickets.length }, bookings, negotiations, notifications, complaints: tickets, reviewsGiven, reviewsReceived: [], invoices, commissions: [], withdrawals: [], refunds, loginHistory: logins, broadcasts, documents: [] });
   } catch (error) { logger.error({ err: error }, "admin customer activity error"); return res.status(500).json({ error: "Failed to load customer activity" }); }
 });
 
@@ -3544,6 +3553,7 @@ router.get("/users/:id/activity", requirePermission("users.read"), async (req: A
     if (!user) return res.status(404).json({ error: "User not found" });
 
     const isProvider = user.role === "provider";
+    const capabilities = userActivityCapabilities(req.user!);
     const focusedNotification = typeof req.query.notification === "string" ? req.query.notification.trim().slice(0, 120) : "";
 
     const [
@@ -3568,29 +3578,29 @@ router.get("/users/:id/activity", requirePermission("users.read"), async (req: A
       rateRequests,
       chats,
     ] = await Promise.all([
-      db.select().from(bookingsTable).where(eq(bookingsTable.customerId, userId)).orderBy(desc(bookingsTable.createdAt)).limit(200),
-      db.select().from(bookingsTable).where(eq(bookingsTable.providerId, userId)).orderBy(desc(bookingsTable.createdAt)).limit(200),
-      db.select().from(negotiationsTable).where(eq(negotiationsTable.customerId, userId)).orderBy(desc(negotiationsTable.createdAt)).limit(100),
-      db.select().from(negotiationsTable).where(eq(negotiationsTable.providerId, userId)).orderBy(desc(negotiationsTable.createdAt)).limit(100),
-      hasAdminPermission(req.user!, "notifications.read") ? db.select().from(notificationsTable).where(and(
+      capabilities.bookings ? db.select().from(bookingsTable).where(eq(bookingsTable.customerId, userId)).orderBy(desc(bookingsTable.createdAt)).limit(200) : [],
+      capabilities.bookings ? db.select().from(bookingsTable).where(eq(bookingsTable.providerId, userId)).orderBy(desc(bookingsTable.createdAt)).limit(200) : [],
+      capabilities.bookings ? db.select().from(negotiationsTable).where(eq(negotiationsTable.customerId, userId)).orderBy(desc(negotiationsTable.createdAt)).limit(100) : [],
+      capabilities.bookings ? db.select().from(negotiationsTable).where(eq(negotiationsTable.providerId, userId)).orderBy(desc(negotiationsTable.createdAt)).limit(100) : [],
+      capabilities.notifications ? db.select().from(notificationsTable).where(and(
         eq(notificationsTable.userId, userId),
         focusedNotification ? eq(notificationsTable.id, focusedNotification) : undefined,
       )).orderBy(desc(notificationsTable.createdAt)).limit(100) : [],
-      db.select().from(supportTicketsTable).where(eq(supportTicketsTable.userId, userId)).orderBy(desc(supportTicketsTable.createdAt)).limit(50),
-      db.select().from(reviewsTable).where(eq(reviewsTable.reviewerId, userId)).orderBy(desc(reviewsTable.createdAt)).limit(50).catch(() => []),
-      db.select().from(reviewsTable).where(eq(reviewsTable.reviewedId, userId)).orderBy(desc(reviewsTable.createdAt)).limit(50).catch(() => []),
-      db.select().from(invoicesTable).where(or(eq(invoicesTable.customerId, userId), eq(invoicesTable.providerId, userId))).orderBy(desc(invoicesTable.createdAt)).limit(100).catch(() => []),
-      isProvider ? db.select().from(commissionPaymentsTable).where(eq(commissionPaymentsTable.providerId, userId)).orderBy(desc(commissionPaymentsTable.createdAt)).limit(100) : Promise.resolve([]),
-      isProvider ? db.select().from(withdrawalRequestsTable).where(eq(withdrawalRequestsTable.providerId, userId)).orderBy(desc(withdrawalRequestsTable.createdAt)).limit(50) : Promise.resolve([]),
-      !isProvider ? db.select().from(refundRequestsTable).where(eq(refundRequestsTable.customerId, userId)).orderBy(desc(refundRequestsTable.createdAt)).limit(50) : Promise.resolve([]),
-      db.select().from(loginHistoryTable).where(eq(loginHistoryTable.userId, userId)).orderBy(desc(loginHistoryTable.createdAt)).limit(50).catch(() => []),
-      !isProvider ? db.select().from(broadcastRequestsTable).where(eq(broadcastRequestsTable.customerId, userId)).orderBy(desc(broadcastRequestsTable.createdAt)).limit(100) : Promise.resolve([]),
-      isProvider ? db.select().from(providerDocumentsTable).where(eq(providerDocumentsTable.providerId, userId)) : Promise.resolve([]),
-      db.select().from(reportIssuesTable).where(eq(reportIssuesTable.reporterId, userId)).orderBy(desc(reportIssuesTable.createdAt)).limit(50).catch(() => []),
-      db.select().from(reportIssuesTable).where(eq(reportIssuesTable.reportedId, userId)).orderBy(desc(reportIssuesTable.createdAt)).limit(50).catch(() => []),
-      db.select().from(auditLogTable).where(or(eq(auditLogTable.adminId, userId), eq(auditLogTable.targetId, userId))).orderBy(desc(auditLogTable.createdAt)).limit(100).catch(() => []),
-      isProvider ? db.select().from(hourlyRateRequestsTable).where(eq(hourlyRateRequestsTable.providerId, userId)).orderBy(desc(hourlyRateRequestsTable.createdAt)).limit(50).catch(() => []) : Promise.resolve([]),
-      db.select({
+      capabilities.support ? db.select().from(supportTicketsTable).where(eq(supportTicketsTable.userId, userId)).orderBy(desc(supportTicketsTable.createdAt)).limit(50) : [],
+      capabilities.support ? db.select().from(reviewsTable).where(eq(reviewsTable.reviewerId, userId)).orderBy(desc(reviewsTable.createdAt)).limit(50).catch(() => []) : [],
+      capabilities.support ? db.select().from(reviewsTable).where(eq(reviewsTable.reviewedId, userId)).orderBy(desc(reviewsTable.createdAt)).limit(50).catch(() => []) : [],
+      capabilities.finance ? db.select().from(invoicesTable).where(or(eq(invoicesTable.customerId, userId), eq(invoicesTable.providerId, userId))).orderBy(desc(invoicesTable.createdAt)).limit(100).catch(() => []) : [],
+      isProvider && capabilities.finance ? db.select().from(commissionPaymentsTable).where(eq(commissionPaymentsTable.providerId, userId)).orderBy(desc(commissionPaymentsTable.createdAt)).limit(100) : [],
+      isProvider && capabilities.finance ? db.select().from(withdrawalRequestsTable).where(eq(withdrawalRequestsTable.providerId, userId)).orderBy(desc(withdrawalRequestsTable.createdAt)).limit(50) : [],
+      !isProvider && capabilities.finance ? db.select().from(refundRequestsTable).where(eq(refundRequestsTable.customerId, userId)).orderBy(desc(refundRequestsTable.createdAt)).limit(50) : [],
+      capabilities.audit ? db.select().from(loginHistoryTable).where(eq(loginHistoryTable.userId, userId)).orderBy(desc(loginHistoryTable.createdAt)).limit(50).catch(() => []) : [],
+      !isProvider && capabilities.broadcasts ? db.select().from(broadcastRequestsTable).where(eq(broadcastRequestsTable.customerId, userId)).orderBy(desc(broadcastRequestsTable.createdAt)).limit(100) : [],
+      isProvider && capabilities.verification ? db.select().from(providerDocumentsTable).where(eq(providerDocumentsTable.providerId, userId)) : [],
+      capabilities.support ? db.select().from(reportIssuesTable).where(eq(reportIssuesTable.reporterId, userId)).orderBy(desc(reportIssuesTable.createdAt)).limit(50).catch(() => []) : [],
+      capabilities.support ? db.select().from(reportIssuesTable).where(eq(reportIssuesTable.reportedId, userId)).orderBy(desc(reportIssuesTable.createdAt)).limit(50).catch(() => []) : [],
+      capabilities.audit ? db.select().from(auditLogTable).where(or(eq(auditLogTable.adminId, userId), eq(auditLogTable.targetId, userId))).orderBy(desc(auditLogTable.createdAt)).limit(100).catch(() => []) : [],
+      isProvider && capabilities.verification ? db.select().from(hourlyRateRequestsTable).where(eq(hourlyRateRequestsTable.providerId, userId)).orderBy(desc(hourlyRateRequestsTable.createdAt)).limit(50).catch(() => []) : [],
+      capabilities.support ? db.select({
         id: chatsTable.id,
         participant1Id: chatsTable.participant1Id,
         participant1Name: chatsTable.participant1Name,
@@ -3600,7 +3610,7 @@ router.get("/users/:id/activity", requirePermission("users.read"), async (req: A
         service: chatsTable.service,
         isLocked: chatsTable.isLocked,
         createdAt: chatsTable.createdAt,
-      }).from(chatsTable).where(or(eq(chatsTable.participant1Id, userId), eq(chatsTable.participant2Id, userId))).orderBy(desc(chatsTable.createdAt)).limit(50).catch(() => []),
+      }).from(chatsTable).where(or(eq(chatsTable.participant1Id, userId), eq(chatsTable.participant2Id, userId))).orderBy(desc(chatsTable.createdAt)).limit(50).catch(() => []) : [],
     ]);
 
     const bookings = isProvider ? bookingsAsProvider : bookingsAsCustomer;
@@ -3617,6 +3627,7 @@ router.get("/users/:id/activity", requirePermission("users.read"), async (req: A
 
     return res.json({
       user: safeUserAllowlist(user),
+      capabilities,
       stats: {
         totalBookings: total,
         active,

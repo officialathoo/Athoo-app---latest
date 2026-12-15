@@ -7,6 +7,7 @@ import { bookingsTable, negotiationsTable, serviceCategoriesTable, usersTable, i
 import { and, eq, inArray, desc, not, gte, gt, lt, lte, or, sql, isNull } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 import { getPlatformSettings } from "../lib/admin";
+import { hasAdminPermission } from "../lib/adminPermissions";
 import { emitToUser, emitToRole, type EventName } from "../lib/eventBus";
 import { notifyUser } from "../lib/notifications";
 import { activeWorkHttpPayload, getCustomerActiveWorkBlock, getProviderActiveWorkBlock } from "../lib/businessRules";
@@ -410,6 +411,10 @@ router.get("/summary", requireAuth, async (req: AuthRequest, res: Response) => {
 
 router.get("/", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
+    if (req.user!.role === "admin" && !hasAdminPermission(req.user!, "bookings.read")) {
+      return res.status(403).json({ error: "Access denied", code: "PERMISSION_REQUIRED" });
+    }
+
     const userId = req.user!.userId;
     const role = req.user!.role;
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
@@ -471,6 +476,10 @@ router.get("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
 router.get("/:id", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
+    if (req.user!.role === "admin" && !hasAdminPermission(req.user!, "bookings.read")) {
+      return res.status(403).json({ error: "Access denied", code: "PERMISSION_REQUIRED" });
+    }
+
     const booking = await getBookingOr404(req.params.id as string, res);
     if (!booking) return;
 
@@ -944,6 +953,10 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
 router.patch("/:id/status", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
+    if (req.user!.role === "admin" && !hasAdminPermission(req.user!, "bookings.write")) {
+      return res.status(403).json({ error: "Access denied", code: "PERMISSION_REQUIRED" });
+    }
+
     const { status } = req.body as { status: AllowedStatus };
     const userId = req.user!.userId;
     const role = req.user!.role;

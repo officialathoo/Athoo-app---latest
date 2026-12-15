@@ -37,7 +37,7 @@ interface ActivityResp {
   auditTrail?: any[];
   rateRequests?: any[];
   chats?: any[];
-  capabilities?: { bookings: boolean; finance: boolean; support: boolean; audit: boolean };
+  capabilities?: { bookings: boolean; finance: boolean; support: boolean; audit: boolean; verification?: boolean; broadcasts?: boolean; notifications?: boolean };
 }
 
 type ReasonAction = "block" | "unblock" | "deactivate" | "reactivate" | null;
@@ -140,19 +140,19 @@ export function UserActivityPage() {
     { key: "profile", label: "Full profile", icon: User },
     { key: "bookings", label: isProvider ? "Jobs" : "Bookings", icon: Calendar, count: s.totalBookings, show: caps.bookings },
     { key: "negotiations", label: "Offers", icon: MessageSquare, count: s.offersSubmitted, show: caps.bookings },
-    { key: "broadcasts", label: "Broadcasts", icon: Radio, count: data.broadcasts.length, show: !isProvider && caps.bookings },
-    { key: "documents", label: "Documents", icon: FileText, count: s.documentsCount ?? data.documents.length },
+    { key: "broadcasts", label: "Broadcasts", icon: Radio, count: data.broadcasts.length, show: !isProvider && (caps.broadcasts ?? caps.bookings) },
+    { key: "documents", label: "Documents", icon: FileText, count: s.documentsCount ?? data.documents.length, show: caps.verification },
     { key: "complaints", label: "Tickets", icon: AlertCircle, count: s.complaints, show: caps.support },
     { key: "reportsAgainst", label: "Complaints against", icon: Gavel, count: s.reportsAgainst ?? 0, show: caps.support },
     { key: "reportsFiled", label: "Reports filed", icon: Scale, count: s.reportsFiled ?? 0, show: caps.support },
-    { key: "reviews", label: "Reviews", icon: Star, count: data.reviewsGiven.length + data.reviewsReceived.length },
+    { key: "reviews", label: "Reviews", icon: Star, count: data.reviewsGiven.length + data.reviewsReceived.length, show: caps.support },
     { key: "invoices", label: "Invoices", icon: Receipt, count: data.invoices.length, show: caps.finance },
     { key: "commissions", label: "Earnings paid", icon: Wallet, count: data.commissions.length, show: isProvider && caps.finance },
     { key: "withdrawals", label: "Withdrawals", icon: CreditCard, count: data.withdrawals.length, show: isProvider && caps.finance },
     { key: "refunds", label: "Refunds", icon: Ban, count: data.refunds.length, show: !isProvider && caps.finance },
-    { key: "rateRequests", label: "Rate requests", icon: TrendingUp, count: data.rateRequests?.length ?? 0, show: isProvider },
+    { key: "rateRequests", label: "Rate requests", icon: TrendingUp, count: data.rateRequests?.length ?? 0, show: isProvider && (caps.verification ?? true) },
     { key: "chats", label: "Chats", icon: MessageSquare, count: data.chats?.length ?? 0, show: caps.support },
-    { key: "notifications", label: "Notifications", icon: Bell, count: s.notifications },
+    { key: "notifications", label: "Notifications", icon: Bell, count: s.notifications, show: caps.notifications },
     { key: "logins", label: "Logins", icon: History, count: data.loginHistory.length, show: caps.audit },
     { key: "audit", label: "Audit trail", icon: Siren, count: data.auditTrail?.length ?? 0, show: caps.audit },
   ] as { key: TabKey; label: string; icon: any; count?: number; show?: boolean }[]).filter((t) => t.show === undefined || t.show);
