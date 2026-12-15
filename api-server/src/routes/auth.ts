@@ -100,6 +100,8 @@ function toSafeUser<T extends Record<string, any>>(user: T | null | undefined) {
 const OTP_TTL_SECONDS = Math.max(120, Math.min(900, Number(process.env.OTP_TTL_SECONDS || 600)));
 const OTP_RESEND_COOLDOWN_SECONDS = Math.max(30, Math.min(300, Number(process.env.OTP_RESEND_COOLDOWN_SECONDS || 45)));
 const OTP_MAX_ATTEMPTS = Math.max(3, Math.min(10, Number(process.env.OTP_MAX_ATTEMPTS || 5)));
+// Drizzle stores the OTP deadline as a UTC timestamp without time zone.
+const otpIsUnexpired = sql`${otpsTable.expiresAt} > (now() AT TIME ZONE 'UTC')`;
 
 async function isAuthIdentityBlacklisted(phone: string, email?: string | null): Promise<boolean> {
   const identityCondition = email
@@ -340,7 +342,7 @@ router.post("/verify-otp", async (req, res) => {
         attempts: nextAttempts,
         used: sql<boolean>`${nextAttempts} >= ${limit}`,
         invalidatedReason: sql<string | null>`case when ${nextAttempts} >= ${limit} then 'attempt_limit' else ${otpsTable.invalidatedReason} end`,
-      }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false), sql`${otpsTable.expiresAt} > now()`, sql`coalesce(${otpsTable.attempts}, 0) < ${limit}`)).returning({ attempts: otpsTable.attempts, used: otpsTable.used });
+      }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false), otpIsUnexpired, sql`coalesce(${otpsTable.attempts}, 0) < ${limit}`)).returning({ attempts: otpsTable.attempts, used: otpsTable.used });
       if (!updated) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
       const attempts = updated.attempts || 0;
       const exhausted = updated.used;
@@ -353,7 +355,7 @@ router.post("/verify-otp", async (req, res) => {
 
     const [consumed] = await db.update(otpsTable).set({ used: true, invalidatedReason: "verified" }).where(and(
       eq(otpsTable.id, otp.id), eq(otpsTable.used, false),
-      sql`${otpsTable.expiresAt} > now()`,
+      otpIsUnexpired,
       sql`coalesce(${otpsTable.attempts}, 0) < coalesce(nullif(${otpsTable.maxAttempts}, 0), ${OTP_MAX_ATTEMPTS})`,
     )).returning({ id: otpsTable.id });
     if (!consumed) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
@@ -1713,7 +1715,7 @@ router.post("/forgot-password/verify-otp", async (req, res) => {
         attempts: nextAttempts,
         used: sql<boolean>`${nextAttempts} >= ${limit}`,
         invalidatedReason: sql<string | null>`case when ${nextAttempts} >= ${limit} then 'attempt_limit' else ${otpsTable.invalidatedReason} end`,
-      }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false), sql`${otpsTable.expiresAt} > now()`, sql`coalesce(${otpsTable.attempts}, 0) < ${limit}`)).returning({ attempts: otpsTable.attempts, used: otpsTable.used });
+      }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false), otpIsUnexpired, sql`coalesce(${otpsTable.attempts}, 0) < ${limit}`)).returning({ attempts: otpsTable.attempts, used: otpsTable.used });
       if (!updated) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
       const attempts = updated.attempts || 0;
       const exhausted = updated.used;
@@ -1725,7 +1727,7 @@ router.post("/forgot-password/verify-otp", async (req, res) => {
 
     const [consumed] = await db.update(otpsTable).set({ used: true, invalidatedReason: "verified" }).where(and(
       eq(otpsTable.id, otp.id), eq(otpsTable.used, false),
-      sql`${otpsTable.expiresAt} > now()`,
+      otpIsUnexpired,
       sql`coalesce(${otpsTable.attempts}, 0) < coalesce(nullif(${otpsTable.maxAttempts}, 0), ${OTP_MAX_ATTEMPTS})`,
     )).returning({ id: otpsTable.id });
     if (!consumed) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });

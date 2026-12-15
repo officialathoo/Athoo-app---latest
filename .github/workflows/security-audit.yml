@@ -61,12 +61,14 @@ jobs:
           DATABASE_URL: postgresql://athoo:athoo-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/athoo_otp_ci
           NODE_ENV: production
           JWT_SECRET: isolated-ci-only-auth-signing-secret
+          REFRESH_TOKEN_SECRET: isolated-ci-only-refresh-signing-secret
+          PGOPTIONS: -c timezone=Asia/Karachi
         run: |
-          psql "$DATABASE_URL" --set ON_ERROR_STOP=1 --file sql/database.sql
-          psql "$DATABASE_URL" --set ON_ERROR_STOP=1 --file deploy/migrations/20260710_auth_sessions.sql
-          psql "$DATABASE_URL" --set ON_ERROR_STOP=1 --file deploy/migrations/20260715_auth_otp_purpose_delivery_integrity.sql
+          pnpm db:migrate
+          pnpm db:verify
           cd api-server
           output=$(mktemp --suffix=.cjs "$PWD/.otp-runtime-XXXXXX")
           trap 'rm -f "$output"' EXIT
           pnpm exec esbuild test/runtime/otp-runtime.ts --bundle --platform=node --format=cjs --outfile="$output"
           node --test "$output"
+          node --test test/runtime/otp-http.mjs

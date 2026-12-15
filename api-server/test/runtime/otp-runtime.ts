@@ -31,7 +31,7 @@ test("PostgreSQL serializes competing OTP requests and rolls back failed replace
   });
   assert.ok(otherPurpose.ok);
 
-  await pool.query("UPDATE otps SET created_at = now() - interval '1 minute' WHERE id = $1", [winner.id]);
+  await pool.query("UPDATE otps SET created_at = (now() AT TIME ZONE 'UTC') - interval '1 minute' WHERE id = $1", [winner.id]);
   await assert.rejects(reserveAuthenticationOtp({ ...reservation, id: winner.id, role: "customer" }));
 
   const beforeReplacement = await pool.query("SELECT used FROM otps WHERE id = $1", [winner.id]);
@@ -39,12 +39,16 @@ test("PostgreSQL serializes competing OTP requests and rolls back failed replace
   const replacement = await reserveAuthenticationOtp({ ...reservation, id: "replacement", role: "customer" });
   assert.ok(replacement.ok);
 
-  const rows = await pool.query("SELECT id, used, invalidated_reason FROM otps ORDER BY id");
-  assert.deepEqual(rows.rows, [
-    { id: winner.id, used: true, invalidated_reason: "replaced_by_new_code" },
-    { id: "replacement", used: false, invalidated_reason: null },
-    { id: "reset", used: false, invalidated_reason: null },
-  ]);
+  const { rows } = await pool.query(
+    "SELECT id, used, invalidated_reason FROM otps WHERE phone = $1",
+    [reservation.phone],
+  );
+  const byId = Object.fromEntries(rows.map(({ id, ...row }) => [id, row]));
+  assert.deepEqual(byId, {
+    [winner.id]: { used: true, invalidated_reason: "replaced_by_new_code" },
+    replacement: { used: false, invalidated_reason: null },
+    reset: { used: false, invalidated_reason: null },
+  });
 });
 
 test("phone OTP delivery sends the expected provider request and disables redirects", async (t) => {
@@ -88,7 +92,7 @@ test("a verified reset grant changes the password once and revokes sessions atom
   const phone = "03000000001";
   const otpId = "verified-reset";
   await pool.query(
-    "INSERT INTO users (id, name, phone, role, password, biometric_enabled) VALUES ($1, $2, $3, 'customer', 'old-hash', true)",
+    "INSERT INTO users (id, name, phone, role, password, biometric_enabled, public_id) VALUES ($1, $2, $3, 'customer', 'old-hash', true, 'C00001')",
     [userId, "CI user", phone],
   );
   await pool.query(
@@ -114,15 +118,20 @@ test("a verified reset grant changes the password once and revokes sessions atom
 
 test("concurrent sweeps claim expired negotiations in bounded batches", async () => {
   await pool.query(
+    `INSERT INTO users (id, name, phone, role, public_id) VALUES
+       ('customer', 'CI negotiation customer', '03000000002', 'customer', 'C00002'),
+       ('provider', 'CI negotiation provider', '03000000003', 'provider', 'P00001')`,
+  );
+  await pool.query(
     `INSERT INTO negotiations (id, customer_id, customer_name, provider_id, provider_name, service, customer_offer, status, expires_at)
      SELECT 'expired-' || item, 'customer', 'CI customer', 'provider', 'CI provider', 'test service', 100,
-       'customer_offer', now() - interval '1 hour'
+       'customer_offer', (now() AT TIME ZONE 'UTC') - interval '1 hour'
      FROM generate_series(1, 102) AS item`,
   );
   await pool.query(
     `INSERT INTO negotiations (id, customer_id, customer_name, provider_id, provider_name, service, customer_offer, status, expires_at)
-     VALUES ('accepted', 'customer', 'CI customer', 'provider', 'CI provider', 'test service', 100, 'accepted', now() - interval '1 hour'),
-            ('unexpired', 'customer', 'CI customer', 'provider', 'CI provider', 'test service', 100, 'provider_counter', now() + interval '1 hour')`,
+     VALUES ('accepted', 'customer', 'CI customer', 'provider', 'CI provider', 'test service', 100, 'accepted', (now() AT TIME ZONE 'UTC') - interval '1 hour'),
+            ('unexpired', 'customer', 'CI customer', 'provider', 'CI provider', 'test service', 100, 'provider_counter', (now() AT TIME ZONE 'UTC') + interval '1 hour')`,
   );
 
   const claims = await Promise.all([claimExpiredNegotiations(), claimExpiredNegotiations()]);
