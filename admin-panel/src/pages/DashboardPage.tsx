@@ -109,7 +109,7 @@ export function DashboardPage() {
 
       {/* Primary stats */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
-        <StatCard label="Total Users" value={d.users} icon={Users} iconColor="text-blue-600" iconBg="bg-blue-50" testId="admin-stat-users" />
+        <StatCard label="Total Users" value={d.users} icon={Users} iconColor="text-blue-600" iconBg="bg-blue-50" to="/users?view=all" testId="admin-stat-users" />
         <StatCard label="Providers" value={d.providers} icon={UserCog} iconColor="text-orange-600" iconBg="bg-orange-50" to="/providers" />
         <StatCard label="Available Providers" value={d.onlineProviders} icon={Zap} iconColor="text-emerald-600" iconBg="bg-emerald-50" to="/providers?status=available" />
         <StatCard label="Customers" value={d.customers} icon={Users} iconColor="text-sky-600" iconBg="bg-sky-50" to="/users" />
