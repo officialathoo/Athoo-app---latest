@@ -412,7 +412,7 @@ router.get("/summary", requireAuth, async (req: AuthRequest, res: Response) => {
 router.get("/", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     if (req.user!.role === "admin" && !hasAdminPermission(req.user!, "bookings.read")) {
-      return res.status(403).json({ error: "Access denied", code: "PERMISSION_REQUIRED" });
+      return void res.status(403).json({ error: "Access denied", code: "PERMISSION_REQUIRED" });
     }
 
     const userId = req.user!.userId;
@@ -477,7 +477,7 @@ router.get("/", requireAuth, async (req: AuthRequest, res: Response) => {
 router.get("/:id", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     if (req.user!.role === "admin" && !hasAdminPermission(req.user!, "bookings.read")) {
-      return res.status(403).json({ error: "Access denied", code: "PERMISSION_REQUIRED" });
+      return void res.status(403).json({ error: "Access denied", code: "PERMISSION_REQUIRED" });
     }
 
     const booking = await getBookingOr404(req.params.id as string, res);
@@ -954,7 +954,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
 router.patch("/:id/status", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     if (req.user!.role === "admin" && !hasAdminPermission(req.user!, "bookings.write")) {
-      return res.status(403).json({ error: "Access denied", code: "PERMISSION_REQUIRED" });
+      return void res.status(403).json({ error: "Access denied", code: "PERMISSION_REQUIRED" });
     }
 
     const { status } = req.body as { status: AllowedStatus };
