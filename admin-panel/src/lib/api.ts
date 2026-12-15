@@ -15,10 +15,14 @@ function invalidateClientCache(): void {
 export function getAdminDeviceId(): string {
   const existing = typeof localStorage !== "undefined" ? localStorage.getItem(DEVICE_ID_KEY) : null;
   if (existing && /^[a-z0-9][a-z0-9._:-]{15,127}$/i.test(existing)) return existing.toLowerCase();
-  const generated = (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`
-  ).toLowerCase();
+  if (typeof globalThis.crypto?.getRandomValues !== "function") {
+    throw new Error("Secure device setup is unavailable in this browser.");
+  }
+  const generated = typeof globalThis.crypto.randomUUID === "function"
+    ? globalThis.crypto.randomUUID()
+    : Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
   if (typeof localStorage !== "undefined") localStorage.setItem(DEVICE_ID_KEY, generated);
   return generated;
 }
