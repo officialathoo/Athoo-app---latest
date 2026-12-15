@@ -60,6 +60,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://athoo:athoo-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/athoo_otp_ci
           NODE_ENV: production
+          JWT_SECRET: isolated-ci-only-auth-signing-secret
         run: |
           psql "$DATABASE_URL" --set ON_ERROR_STOP=1 --file sql/database.sql
           psql "$DATABASE_URL" --set ON_ERROR_STOP=1 --file deploy/migrations/20260715_auth_otp_purpose_delivery_integrity.sql
