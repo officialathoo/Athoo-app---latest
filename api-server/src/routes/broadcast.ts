@@ -1,3 +1,4 @@
+import { boundedWholeAmount, MAX_HOURLY_OFFER_PKR, MAX_TRAVEL_CHARGE_PKR } from "../domain/bookingAmounts";
 import crypto from "crypto";
 import { logger } from "../lib/logger";
 import { Router, type Response } from "express";
@@ -64,21 +65,6 @@ function generatePublicId(): string {
   return `ATH-${y}${m}${d}-${rand}`;
 }
 
-function toNumber(v: unknown): number | null {
-  if (typeof v === "number" && Number.isFinite(v)) return Math.round(v);
-  if (typeof v === "string" && v.trim() !== "") {
-    const n = Number(v);
-    return Number.isFinite(n) ? Math.round(n) : null;
-  }
-  return null;
-}
-
-function boundedWholeAmount(value: unknown, options: { min: number; max: number }): number | null {
-  const raw = typeof value === "number" ? value : typeof value === "string" && /^\d{1,9}$/.test(value.trim()) ? Number(value.trim()) : NaN;
-  if (!Number.isSafeInteger(raw) || raw < options.min || raw > options.max) return null;
-  return raw;
-}
-
 function cleanResponseRequestId(value: unknown, requestId: string, providerId: string): string {
   const supplied = String(value || "").trim();
   if (/^[A-Za-z0-9._:-]{8,120}$/.test(supplied)) return supplied;
@@ -104,7 +90,7 @@ function responsePayloadMatches(
     && response.clientRequestId === input.clientRequestId;
 }
 
-// Coordinate parser that PRESERVES decimal precision. Never use toNumber() for
+// Coordinate parser that PRESERVES decimal precision. Do not round
 // lat/lng — rounding a coordinate to the nearest integer degree shifts it by up
 // to ~55 km, which silently breaks broadcast radius matching for nearby users.
 function toCoord(v: unknown): number | null {
@@ -680,6 +666,18 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       return;
     }
 
+    const parsedOffer = boundedWholeAmount(customerOffer, { min: 0, max: MAX_HOURLY_OFFER_PKR });
+    const travelCharge = boundedWholeAmount(travellingCharge, { min: 0, max: MAX_TRAVEL_CHARGE_PKR });
+    if (customerOffer != null && customerOffer !== "" && parsedOffer === null) {
+      res.status(400).json({ error: "Enter a valid whole-rupee hourly offer", code: "INVALID_HOURLY_OFFER" });
+      return;
+    }
+    if (travellingCharge != null && travellingCharge !== "" && travelCharge === null) {
+      res.status(400).json({ error: "Enter a valid whole-rupee travel charge", code: "INVALID_TRAVEL_CHARGE" });
+      return;
+    }
+    const parsedTravellingCharge = travelCharge ?? 0;
+
     const normalizedVideoUrl = normalizeStoredObjectPath(videoUrl) || null;
     if (videoUrl && (!normalizedVideoUrl || !(await isCleanOwnedUploadObjectPath(normalizedVideoUrl, userId, ["shared"])))) {
       res.status(400).json({ error: "Broadcast video must pass Athoo security scanning before use" });
@@ -718,8 +716,6 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     await assertLocationInActiveServiceArea(canonicalLocation);
     const parsedLat = canonicalLocation.latitude;
     const parsedLng = canonicalLocation.longitude;
-    const parsedOffer = toNumber(customerOffer);
-    const parsedTravellingCharge = Math.max(0, toNumber(travellingCharge) ?? 0);
 
     const request = {
       id: generateId(),
@@ -1308,11 +1304,11 @@ router.post("/:id/respond", requireAuth, async (req: AuthRequest, res: Response)
       res.status(400).json({ error: "action must be accept or counter", code: "INVALID_RESPONSE_ACTION" });
       return;
     }
-    const parsedOffer = boundedWholeAmount(req.body?.providerOffer, { min: 50, max: 10_000_000 });
+    const parsedOffer = boundedWholeAmount(req.body?.providerOffer, { min: 50, max: MAX_HOURLY_OFFER_PKR });
     const requestedTravel = req.body?.providerTravellingCharge;
     const parsedTravel = requestedTravel === undefined
       ? Math.max(0, Number(request.travellingCharge || 0))
-      : boundedWholeAmount(requestedTravel, { min: 0, max: 1_000_000 });
+      : boundedWholeAmount(requestedTravel, { min: 0, max: MAX_TRAVEL_CHARGE_PKR });
     if (parsedTravel === null) {
       res.status(400).json({ error: "Enter a valid whole-rupee travel charge", code: "INVALID_TRAVEL_CHARGE" });
       return;

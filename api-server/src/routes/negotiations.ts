@@ -1,3 +1,4 @@
+import { MAX_HOURLY_OFFER_PKR, MAX_TRAVEL_CHARGE_PKR } from "../domain/bookingAmounts";
 import crypto from "crypto";
 import { logger } from "../lib/logger";
 import { Router } from "express";
@@ -154,11 +155,11 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       res.status(400).json({ error: "A valid clientRequestId is required" });
       return;
     }
-    if (!providerId || !service || !amount || amount < 100 || amount > 10_000_000) {
+    if (!providerId || !service || !amount || amount < 100 || amount > MAX_HOURLY_OFFER_PKR) {
       res.status(400).json({ error: "Valid provider, service, and hourly offer are required" });
       return;
     }
-    if ((travellingCharge != null && travellingCharge !== "" && toAmount(travellingCharge) === null) || customerTravellingCharge < 0 || customerTravellingCharge > 1_000_000) {
+    if ((travellingCharge != null && travellingCharge !== "" && toAmount(travellingCharge) === null) || customerTravellingCharge < 0 || customerTravellingCharge > MAX_TRAVEL_CHARGE_PKR) {
       res.status(400).json({ error: "Enter a valid travelling charge" });
       return;
     }
@@ -360,11 +361,11 @@ router.patch("/:id/counter", requireAuth, async (req: AuthRequest, res: Response
     const travellingCharge = toAmount(req.body?.travellingCharge) ?? 0;
     const message = String(req.body?.message || "Counter offer sent").trim().slice(0, 300);
 
-    if (!amount || amount < 100 || amount > 10_000_000) {
+    if (!amount || amount < 100 || amount > MAX_HOURLY_OFFER_PKR) {
       res.status(400).json({ error: "Enter a valid hourly counter amount" });
       return;
     }
-    if ((req.body?.travellingCharge != null && req.body.travellingCharge !== "" && toAmount(req.body.travellingCharge) === null) || travellingCharge < 0 || travellingCharge > 1_000_000) {
+    if ((req.body?.travellingCharge != null && req.body.travellingCharge !== "" && toAmount(req.body.travellingCharge) === null) || travellingCharge < 0 || travellingCharge > MAX_TRAVEL_CHARGE_PKR) {
       res.status(400).json({ error: "Enter a valid travelling charge" });
       return;
     }

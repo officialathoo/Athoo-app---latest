@@ -11,6 +11,7 @@ import { hasAdminPermission } from "../lib/adminPermissions";
 import { emitToUser, emitToRole, type EventName } from "../lib/eventBus";
 import { notifyUser } from "../lib/notifications";
 import { activeWorkHttpPayload, getCustomerActiveWorkBlock, getProviderActiveWorkBlock } from "../lib/businessRules";
+import { boundedWholeAmount, MAX_HOURLY_OFFER_PKR, MAX_TRAVEL_CHARGE_PKR } from "../domain/bookingAmounts";
 import { canTransitionBookingStatus, isBookingStatus, type BookingStatus } from "../domain/booking-status";
 import { ReviewSubmissionError, submitBookingReview } from "../domain/reviews";
 import { distanceKm, providerScheduleAllows, providerWithinRadius } from "../lib/providerAvailability";
@@ -566,15 +567,15 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    // Monetary inputs are integer PKR amounts; reject malformed or negative offers
-    // rather than silently falling back to a different amount.
-    for (const [field, raw] of [["price", price], ["visitCharge", req.body.visitCharge]] as const) {
-      if (raw == null || raw === "") continue;
-      const amount = toNumber(raw);
-      if (amount === null || !Number.isSafeInteger(amount) || amount < 0 || amount > 2147483647) {
-        res.status(400).json({ error: `Invalid ${field}: expected a non-negative integer PKR amount` });
-        return;
-      }
+    const bodyPrice = boundedWholeAmount(price, { min: 0, max: MAX_HOURLY_OFFER_PKR });
+    const bodyVisitCharge = boundedWholeAmount(req.body.visitCharge, { min: 0, max: MAX_TRAVEL_CHARGE_PKR });
+    if (price != null && price !== "" && bodyPrice === null) {
+      res.status(400).json({ error: "Enter a valid whole-rupee hourly offer", code: "INVALID_HOURLY_OFFER" });
+      return;
+    }
+    if (req.body.visitCharge != null && req.body.visitCharge !== "" && bodyVisitCharge === null) {
+      res.status(400).json({ error: "Enter a valid whole-rupee travel charge", code: "INVALID_TRAVEL_CHARGE" });
+      return;
     }
 
     const normalizedAttachment = normalizeStoredObjectPath(attachment) || null;
@@ -684,7 +685,6 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
     // visitCharge: customer-specified travelling charge takes priority; else category; else Rs. 500 default
     const categorySlug = typeof req.body.categorySlug === "string" ? req.body.categorySlug.trim() : null;
-    const bodyVisitCharge = toNumber(req.body.visitCharge);
     let visitCharge = 500;
     if (bodyVisitCharge != null && bodyVisitCharge >= 0) {
       // Customer explicitly set travelling charge at booking time
@@ -709,7 +709,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       else if (minRate > 0) categorySuggestedRate = minRate;
       else if (maxRate > 0) categorySuggestedRate = maxRate;
     }
-    const parsedPrice = toNumber(price) ?? provider.ratePerHour ?? categorySuggestedRate ?? null;
+    const parsedPrice = bodyPrice ?? provider.ratePerHour ?? categorySuggestedRate ?? null;
     const parsedCustomerLat = toNumber(customerLat) ?? parsedPickedLat;
     const parsedCustomerLng = toNumber(customerLng) ?? parsedPickedLng;
 
@@ -1783,8 +1783,8 @@ router.post("/:id/counter", requireAuth, async (req: AuthRequest, res: Response)
       res.status(400).json({ error: "Counter offers can only be sent on pending bookings" });
       return;
     }
-    const amount = toNumber(req.body.amount);
-    if (amount === null || !Number.isSafeInteger(amount) || amount < 50 || amount > 2147483647) {
+    const amount = boundedWholeAmount(req.body.amount, { min: 50, max: MAX_HOURLY_OFFER_PKR });
+    if (amount === null) {
       res.status(400).json({ error: "A valid counter amount (minimum Rs. 50) is required" });
       return;
     }
