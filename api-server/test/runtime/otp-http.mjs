@@ -53,6 +53,9 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
 
   const publicHealth = await (await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(1000) })).json();
   assert.equal(publicHealth.queue.provider, "postgres");
+  if (process.env.RATE_LIMIT_STORE === "redis") {
+    assert.deepEqual(publicHealth.rateLimit, { provider: "redis", ready: true, sharedAcrossInstances: true });
+  }
   assert.equal(Object.hasOwn(publicHealth.queue, "handlers"), false);
   const deepHealth = await (await fetch(`${base}/api/healthz/deep`, { signal: AbortSignal.timeout(1000) })).json();
   assert.equal(deepHealth.checks.database.ok, true);

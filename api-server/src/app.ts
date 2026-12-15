@@ -5,7 +5,7 @@ import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
 import pinoHttp from "pino-http";
-import rateLimit from "express-rate-limit";
+import { rateLimit, RateLimitStoreUnavailable, getRateLimitStoreStatus } from "./lib/rateLimits";
 import router from "./routes";
 import { logger } from "./lib/logger";
 import { getPlatformSettings } from "./lib/admin";
@@ -122,7 +122,7 @@ const GLOBAL_RATE_LIMIT_WINDOW_MS = Number(process.env.GLOBAL_RATE_LIMIT_WINDOW_
 const GLOBAL_RATE_LIMIT_MAX = Number(process.env.GLOBAL_RATE_LIMIT_MAX || 600);
 app.use(
   "/api",
-  rateLimit({
+  rateLimit("api-ip", {
     windowMs: GLOBAL_RATE_LIMIT_WINDOW_MS,
     max: GLOBAL_RATE_LIMIT_MAX,
     standardHeaders: true,
@@ -137,7 +137,7 @@ app.use(
 // Readiness calls may query the database and provider configuration.
 app.use(
   ["/api/health", "/api/healthz/deep"],
-  rateLimit({
+  rateLimit("readiness", {
     windowMs: 60_000,
     max: 60,
     standardHeaders: true,
@@ -196,7 +196,7 @@ for (const [path, configuredMax] of [
 ] as const) {
   app.use(
     path,
-    rateLimit({
+    rateLimit(path, {
       windowMs: GEO_RATE_LIMIT_WINDOW_MS,
       max: boundedRuntimeInt(configuredMax, 60, 1, 10_000),
       standardHeaders: true,
@@ -208,7 +208,7 @@ for (const [path, configuredMax] of [
 
 app.use(
   "/api/invoices/verify",
-  rateLimit({
+  rateLimit("invoice-verification", {
     windowMs: 60_000,
     max: boundedRuntimeInt(process.env.INVOICE_VERIFY_RATE_LIMIT_MAX, 30, 1, 1_000),
     standardHeaders: true,
@@ -219,7 +219,7 @@ app.use(
 
 app.use(
   ["/api/storage/uploads/request-url", "/api/storage/uploads/complete"],
-  rateLimit({
+  rateLimit("upload-ip", {
     windowMs: 60 * 60 * 1000,
     max: Number(process.env.UPLOAD_URL_RATE_LIMIT_MAX || 120),
     standardHeaders: true,
@@ -290,7 +290,7 @@ const AUTH_TOKEN_RATE_LIMIT_MAX = boundedRuntimeInt(
 );
 app.use(
   "/api",
-  rateLimit({
+  rateLimit("api-token", {
     windowMs: AUTH_TOKEN_RATE_LIMIT_WINDOW_MS,
     max: AUTH_TOKEN_RATE_LIMIT_MAX,
     standardHeaders: true,
@@ -328,7 +328,7 @@ const rateLimitConfig = (keyFn: (req: Request) => string) => ({
 
 app.use(
   "/api/auth/send-otp",
-  rateLimit({
+  rateLimit("send-otp", {
     ...rateLimitConfig((req) =>
       authKey("send-otp", normalizePhone(req.body?.phone), req),
     ),
@@ -338,7 +338,7 @@ app.use(
 
 app.use(
   "/api/auth/verify-otp",
-  rateLimit({
+  rateLimit("verify-otp", {
     ...rateLimitConfig((req) =>
       authKey("verify-otp", normalizePhone(req.body?.phone), req),
     ),
@@ -348,7 +348,7 @@ app.use(
 
 app.use(
   "/api/auth/email/send-otp",
-  rateLimit({
+  rateLimit("email-send-otp", {
     ...rateLimitConfig((req) => authKey("email-send-otp", normalizeEmail(req.body?.email), req)),
     message: { error: "Too many email OTP requests. Please try again in 15 minutes." },
   }),
@@ -356,7 +356,7 @@ app.use(
 
 app.use(
   "/api/auth/email/verify-otp",
-  rateLimit({
+  rateLimit("email-verify-otp", {
     ...rateLimitConfig((req) => authKey("email-verify-otp", normalizeEmail(req.body?.email), req)),
     message: { error: "Too many email OTP verification attempts. Please try again in 15 minutes." },
   }),
@@ -364,7 +364,7 @@ app.use(
 
 app.use(
   "/api/auth/email/verification/send",
-  rateLimit({
+  rateLimit("public-email-send", {
     ...rateLimitConfig((req) =>
       authKey("public-email-verification-send", normalizeEmail(req.body?.email), req),
     ),
@@ -378,7 +378,7 @@ app.use(
 
 app.use(
   "/api/auth/email/verification/verify",
-  rateLimit({
+  rateLimit("public-email-verify", {
     ...rateLimitConfig((req) =>
       authKey("public-email-verification-verify", normalizeEmail(req.body?.email), req),
     ),
@@ -392,7 +392,7 @@ app.use(
 
 app.use(
   "/api/me/email/verification/send",
-  rateLimit({
+  rateLimit("account-email-send", {
     windowMs: 15 * 60 * 1000,
     max: Number(process.env.EMAIL_VERIFICATION_RATE_LIMIT_MAX || 10),
     standardHeaders: true,
@@ -403,7 +403,7 @@ app.use(
 
 app.use(
   "/api/me/email/verification/verify",
-  rateLimit({
+  rateLimit("account-email-verify", {
     windowMs: 15 * 60 * 1000,
     max: Number(process.env.EMAIL_VERIFICATION_ATTEMPT_RATE_LIMIT_MAX || 20),
     standardHeaders: true,
@@ -414,7 +414,7 @@ app.use(
 
 app.use(
   "/api/me/account/email/request",
-  rateLimit({
+  rateLimit("email-change-send", {
     ...rateLimitConfig((req) => authKey("email-change-request", normalizeEmail(req.body?.newEmail), req)),
     max: Number(process.env.EMAIL_CHANGE_RATE_LIMIT_MAX || 10),
     message: { error: "Too many email change requests. Please try again in 15 minutes." },
@@ -423,7 +423,7 @@ app.use(
 
 app.use(
   "/api/me/account/email/verify",
-  rateLimit({
+  rateLimit("email-change-verify", {
     ...rateLimitConfig((req) => authKey("email-change-verify", normalizeEmail(req.body?.newEmail), req)),
     max: Number(process.env.EMAIL_CHANGE_VERIFY_RATE_LIMIT_MAX || 20),
     message: { error: "Too many email change verification attempts. Please try again in 15 minutes." },
@@ -432,7 +432,7 @@ app.use(
 
 app.use(
   "/api/me/account/step-up/request",
-  rateLimit({
+  rateLimit("step-up-send", {
     ...rateLimitConfig((req) => sensitiveAccountKey("account-step-up-request", req)),
     max: Number(process.env.ACCOUNT_STEP_UP_REQUEST_RATE_LIMIT_MAX || 5),
     message: { error: "Too many verification-code requests. Please try again in 15 minutes.", code: "RATE_LIMITED" },
@@ -441,7 +441,7 @@ app.use(
 
 app.use(
   "/api/me/account/step-up/verify",
-  rateLimit({
+  rateLimit("step-up-verify", {
     ...rateLimitConfig((req) => sensitiveAccountKey("account-step-up-verify", req)),
     max: Number(process.env.ACCOUNT_STEP_UP_VERIFY_RATE_LIMIT_MAX || 10),
     message: { error: "Too many verification attempts. Please try again in 15 minutes.", code: "RATE_LIMITED" },
@@ -451,7 +451,7 @@ app.use(
 for (const accountActionPath of ["/api/me/account/deactivate", "/api/me/account/delete-request"]) {
   app.use(
     accountActionPath,
-    rateLimit({
+    rateLimit(accountActionPath, {
       ...rateLimitConfig((req) => sensitiveAccountKey("account-action", req)),
       max: Number(process.env.ACCOUNT_ACTION_RATE_LIMIT_MAX || 10),
       message: { error: "Too many account-action attempts. Please try again in 15 minutes.", code: "RATE_LIMITED" },
@@ -461,7 +461,7 @@ for (const accountActionPath of ["/api/me/account/deactivate", "/api/me/account/
 
 app.use(
   "/api/refunds",
-  rateLimit({
+  rateLimit("refunds", {
     windowMs: 60 * 60 * 1000,
     max: Number(process.env.REFUND_REQUEST_RATE_LIMIT_MAX || 10),
     standardHeaders: true,
@@ -474,7 +474,7 @@ app.use(
 
 app.use(
   "/api/broadcast",
-  rateLimit({
+  rateLimit("broadcast", {
     windowMs: 15 * 60 * 1000,
     max: boundedRuntimeInt(process.env.BROADCAST_ACTION_RATE_LIMIT_MAX, 40, 1, 500),
     standardHeaders: true,
@@ -487,7 +487,7 @@ app.use(
 
 app.use(
   "/api/admin/email/test",
-  rateLimit({
+  rateLimit("admin-email-test", {
     windowMs: 60 * 60 * 1000,
     max: Number(process.env.EMAIL_ADMIN_TEST_RATE_LIMIT_MAX || 10),
     standardHeaders: true,
@@ -498,7 +498,7 @@ app.use(
 
 app.use(
   "/api/auth/forgot-password/send-otp",
-  rateLimit({
+  rateLimit("password-reset-send", {
     ...rateLimitConfig((req) =>
       authKey("forgot-send-otp", normalizePhone(req.body?.phone), req),
     ),
@@ -508,7 +508,7 @@ app.use(
 
 app.use(
   "/api/auth/forgot-password/verify-otp",
-  rateLimit({
+  rateLimit("password-reset-verify", {
     ...rateLimitConfig((req) =>
       authKey("forgot-verify-otp", normalizePhone(req.body?.phone), req),
     ),
@@ -518,7 +518,7 @@ app.use(
 
 app.use(
   "/api/auth/forgot-password/reset",
-  rateLimit({
+  rateLimit("password-reset", {
     ...rateLimitConfig((req) =>
       authKey("forgot-reset", normalizePhone(req.body?.phone), req),
     ),
@@ -528,7 +528,7 @@ app.use(
 
 app.use(
   "/api/auth/admin-login",
-  rateLimit({
+  rateLimit("admin-login", {
     ...rateLimitConfig((req) => authKey("admin-login", normalizeIdentifier(req.body?.identifier), req)),
     max: 5,
     message: { error: "Too many admin login attempts. Please try again in 15 minutes." },
@@ -537,7 +537,7 @@ app.use(
 
 app.use(
   "/api/auth/login",
-  rateLimit({
+  rateLimit("login", {
     ...rateLimitConfig((req) =>
       authKey("login", normalizeIdentifier(req.body?.identifier), req),
     ),
@@ -547,7 +547,7 @@ app.use(
 
 app.use(
   "/api/auth/register",
-  rateLimit({
+  rateLimit("registration", {
     ...rateLimitConfig((req) =>
       authKey(
         "register",
@@ -637,6 +637,7 @@ app.get("/api/health", async (_req, res) => {
     timestamp: new Date().toISOString(),
     release: getReleaseIdentity(),
     queue: { ...publicQueue, lastError: queueError ? "Queue check failed" : null },
+    rateLimit: getRateLimitStoreStatus(),
     nativeReadiness: {
       turnConfigured: getCallConfigurationStatus().productionReady,
       redisConfigured: Boolean(process.env.REDIS_URL),
@@ -730,6 +731,14 @@ app.use("/api", router);
 // Global error handler — catches any unhandled errors thrown from route handlers.
 // Must be registered after all routes (Express identifies it by the 4-arg signature).
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+  if (err instanceof RateLimitStoreUnavailable) {
+    if (!res.headersSent) {
+      res.set("Cache-Control", "no-store");
+      res.set("Retry-After", "1");
+      res.status(503).json({ error: "Service is temporarily unavailable. Please try again.", code: "RATE_LIMIT_UNAVAILABLE" });
+    }
+    return;
+  }
   if (err.message === "CORS origin denied") {
     logger.warn({ err }, "blocked CORS origin");
     if (!res.headersSent) res.status(403).json({ error: "Origin not allowed" });

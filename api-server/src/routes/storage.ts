@@ -2,7 +2,7 @@ import { COMMISSION_PROOF_NAME } from "../domain/commissionDeadline";
 import { Router, type IRouter, type Request, type Response, type NextFunction } from "express";
 import { getConfiguredStorageProvider, objectPathFromKey, StorageObjectNotFoundError, StorageNotConfiguredError, type StorageProvider } from "../lib/storageProvider";
 import { verifyActiveAccessToken, verifyActivePurposeToken } from "../middlewares/auth";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "../lib/rateLimits";
 import { createHash, randomUUID } from "node:crypto";
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { db, uploadSecurityRecordsTable } from "@workspace/db";
@@ -36,7 +36,7 @@ function parseUploadUrlBody(body: unknown): { success: true; data: UploadUrlBody
 const router: IRouter = Router();
 const uploadAccountWindowMs = 60 * 60 * 1000;
 const configuredUploadLimit = Number(process.env.UPLOAD_URL_RATE_LIMIT_MAX || 120);
-const uploadAccountLimiter = rateLimit({
+const uploadAccountLimiter = rateLimit("upload-account", {
   windowMs: uploadAccountWindowMs,
   max: Number.isSafeInteger(configuredUploadLimit) && configuredUploadLimit > 0 ? configuredUploadLimit : 120,
   standardHeaders: true,

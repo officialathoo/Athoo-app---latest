@@ -10,6 +10,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 6
       postgres:
         image: postgres:17-alpine
         env:
@@ -63,6 +72,9 @@ jobs:
           JWT_SECRET: isolated-ci-only-auth-signing-secret
           REFRESH_TOKEN_SECRET: isolated-ci-only-refresh-signing-secret
           PGOPTIONS: -c timezone=Asia/Karachi
+          RATE_LIMIT_STORE: redis
+          RATE_LIMIT_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}
+          RATE_LIMIT_REDIS_NAMESPACE: athoo-otp-ci
         run: |
           pnpm db:migrate
           pnpm db:verify
@@ -72,6 +84,19 @@ jobs:
           pnpm exec esbuild test/runtime/otp-runtime.ts --bundle --platform=node --format=cjs --outfile="$output"
           node --test "$output"
           node --test test/runtime/otp-http.mjs
+      - name: Verify Redis quotas across API processes
+        if: always()
+        env:
+          NODE_ENV: production
+          JWT_SECRET: isolated-ci-only-rate-limit-secret
+          RATE_LIMIT_STORE: redis
+          RATE_LIMIT_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}
+        run: |
+          cd api-server
+          output=$(mktemp --suffix=.cjs "$PWD/.rate-limit-XXXXXX")
+          trap 'rm -f "$output"' EXIT
+          pnpm exec esbuild test/runtime/rate-limit-server.ts --bundle --platform=node --format=cjs --outfile="$output"
+          RATE_LIMIT_TEST_FIXTURE="$output" node --test test/runtime/rate-limit-http.mjs
       - name: Export the Android, iOS and web bundles
         env:
           EXPO_OFFLINE: "1"

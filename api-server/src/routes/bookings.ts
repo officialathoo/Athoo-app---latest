@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "../lib/rateLimits";
 import { logger } from "../lib/logger";
 import { Router, type Response } from "express";
 import { db } from "@workspace/db";
@@ -69,7 +69,7 @@ function broadcastBookingUpdate(
 const router = Router();
 
 // Authenticated account limits cannot be reset by changing IP or regenerating a PIN.
-const bookingPinVerifyLimiter = rateLimit({
+const bookingPinVerifyLimiter = rateLimit("verify-booking-pin", {
   windowMs: 3 * 60 * 1000,
   max: 10,
   standardHeaders: true,
@@ -77,7 +77,7 @@ const bookingPinVerifyLimiter = rateLimit({
   keyGenerator: (req) => (req as AuthRequest).user!.userId,
   message: { error: "Too many PIN attempts. Please wait before trying again.", code: "RATE_LIMITED" },
 });
-const bookingPinGenerateLimiter = rateLimit({
+const bookingPinGenerateLimiter = rateLimit("generate-booking-pin", {
   windowMs: 3 * 60 * 1000,
   max: 15,
   standardHeaders: true,

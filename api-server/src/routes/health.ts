@@ -13,6 +13,7 @@ import { getRuntimeMapOverrides } from "../lib/mapRuntime";
 import { getRuntimePushConfigurationStatus } from "../lib/push";
 import { getOtpDeliveryConfigurationStatus } from "../lib/otpDelivery";
 import { getStorageConfigurationStatus } from "../lib/storageProvider";
+import { getRateLimitStoreStatus } from "../lib/rateLimits";
 import { getReleaseIdentity } from "../lib/releaseIdentity";
 import { getInfrastructureProviderStatus } from "../lib/infrastructureConfiguration";
 import { getUploadScannerStatus } from "../lib/uploadScanner";
@@ -54,7 +55,8 @@ router.get("/healthz/deep", async (_req, res) => {
     const { lastError: queueError, handlers: _handlers, ...publicQueue } = queueStats();
     const { lastError: sweeperError, ...publicSweeper } = bookingSweeperStats();
     const { lastError: maintenanceError, ...publicMaintenance } = uploadSecurityMaintenanceStats();
-    const healthy = migrations.ok
+    const rateLimit = getRateLimitStoreStatus();
+    const healthy = migrations.ok && rateLimit.ready
       && (!deployedEnvironment || uploadScanner.productionSafe)
       && (!deployedEnvironment || activeServiceAreas > 0);
 
@@ -68,6 +70,7 @@ router.get("/healthz/deep", async (_req, res) => {
         serviceAreas: { ok: activeServiceAreas > 0, active: activeServiceAreas },
         queue: { ...publicQueue, lastError: queueError ? "Queue check failed" : null },
         cache: infrastructure.cache,
+        rateLimit,
         bookingSweeper: { ...publicSweeper, lastError: sweeperError ? "Booking maintenance failed" : null },
         email: emailStatus,
         maps: getMapConfigurationStatus(runtimeMapOverrides),

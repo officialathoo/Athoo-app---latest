@@ -195,6 +195,7 @@ requireCondition(deepChecks.queue?.accepting === true && deepChecks.queue?.runni
 requireCondition(Number(deepChecks.queue?.failed || 0) <= maxFailedQueueJobs, `Failed queue jobs exceed the allowed threshold (${deepChecks.queue?.failed || 0} > ${maxFailedQueueJobs})`);
 requireCondition(deepChecks.cache?.configured === true, `Cache provider is not configured: ${deepChecks.cache?.error || "unknown"}`);
 if (expectedInstances > 1) {
+  requireCondition(deepChecks.rateLimit?.sharedAcrossInstances === true && deepChecks.rateLimit?.ready === true, "A healthy shared rate limiter is required for multiple API instances");
   requireCondition(deepChecks.cache?.horizontalScaleSafe === true, `Configured cache is not safe for ${expectedInstances} API instances`);
 } else if (deepChecks.cache?.provider === "memory") {
   warnings.push("Memory cache is correctly limited to the declared single API instance; do not scale horizontally without a shared adapter or disabling configurable caches");
