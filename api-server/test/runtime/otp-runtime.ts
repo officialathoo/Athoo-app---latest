@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { pool } from "@workspace/db";
+import { withBookingSweepLock } from "../../src/lib/bookingSweepLock";
 import { claimExpiredNegotiations } from "../../src/lib/negotiationExpiry";
 import { commitPasswordReset } from "../../src/lib/passwordReset";
 import { reserveAuthenticationOtp } from "../../src/lib/otpReservation";
@@ -145,4 +146,15 @@ test("concurrent sweeps claim expired negotiations in bounded batches", async ()
     { id: "accepted", status: "accepted" },
     { id: "unexpired", status: "provider_counter" },
   ]);
+});
+
+
+test("the booking sweep lock excludes other sessions and releases on failure", async () => {
+  const lockKey = 842_026_071;
+  await assert.rejects(withBookingSweepLock(async () => {
+    const { rows } = await pool.query("SELECT pg_try_advisory_xact_lock($1::bigint) AS acquired", [lockKey]);
+    assert.equal(rows[0].acquired, false);
+    throw new Error("simulated sweep failure");
+  }), /simulated sweep failure/);
+  assert.equal(await withBookingSweepLock(async () => {}), true);
 });

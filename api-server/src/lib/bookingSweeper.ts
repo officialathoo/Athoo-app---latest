@@ -2,6 +2,7 @@ import { db } from "@workspace/db";
 import { bookingsTable, usersTable, userSubscriptionsTable } from "@workspace/db/schema";
 import { and, asc, eq, isNull, isNotNull, lt, sql } from "drizzle-orm";
 import { emitToUser } from "./eventBus";
+import { withBookingSweepLock } from "./bookingSweepLock";
 import { claimExpiredNegotiations } from "./negotiationExpiry";
 import { notifyUser } from "./notifications";
 import { logger } from "./logger";
@@ -42,7 +43,6 @@ const RATING_REMINDER_MS = 30 * 60 * 1000;
 const NOSHOW_COOLDOWN_THRESHOLD = 2;
 const NOSHOW_COOLDOWN_MS = 60 * 60 * 1000;
 const SWEEP_INTERVAL_MS = Number(process.env.BOOKING_SWEEP_INTERVAL_MS || 60 * 1000);
-const SWEEPER_LOCK_ID = 842_026_071;
 let sweeperHandle: NodeJS.Timeout | null = null;
 let sweepRunning = false;
 let lastStartedAt: Date | null = null;
@@ -571,38 +571,30 @@ async function runAllSweeps(): Promise<void> {
   sweepRunning = true;
   lastStartedAt = new Date();
   const started = Date.now();
-  let lockAcquired = false;
   try {
-    const lockResult = await db.execute(sql`SELECT pg_try_advisory_lock(${SWEEPER_LOCK_ID}) AS acquired`);
-    lockAcquired = Boolean((lockResult.rows?.[0] as { acquired?: boolean } | undefined)?.acquired);
-    if (!lockAcquired) {
-      logger.info("bookingSweeper: another instance owns the sweep lock");
-      return;
-    }
-    const results = await Promise.allSettled([
-    sweepStuckAcceptedBookings(),
-    sweepStalePendingBookings(),
-    sweepRatingReminders(),
-    sweepScheduledDayReminders(),
-    sweepPreJobReminders(),
-    clearExpiredCooldowns(),
-    sweepExpiredPremiumPlans(),
-    sweepPremiumExpiryReminders(),
-    sweepExpiredNegotiations(),
-    sweepInactiveAccounts(),
-    sweepProviderDocumentCompliance(),
-    ]);
-    const rejected = results.filter((result) => result.status === "rejected");
-    lastError = rejected.length ? `${rejected.length} sweep task(s) failed` : null;
-    if (rejected.length) logger.error({ rejected }, "bookingSweeper: one or more sweep tasks failed");
+    const lockAcquired = await withBookingSweepLock(async () => {
+      const results = await Promise.allSettled([
+        sweepStuckAcceptedBookings(),
+        sweepStalePendingBookings(),
+        sweepRatingReminders(),
+        sweepScheduledDayReminders(),
+        sweepPreJobReminders(),
+        clearExpiredCooldowns(),
+        sweepExpiredPremiumPlans(),
+        sweepPremiumExpiryReminders(),
+        sweepExpiredNegotiations(),
+        sweepInactiveAccounts(),
+        sweepProviderDocumentCompliance(),
+      ]);
+      const rejected = results.filter((result) => result.status === "rejected");
+      lastError = rejected.length ? `${rejected.length} sweep task(s) failed` : null;
+      if (rejected.length) logger.error({ rejected }, "bookingSweeper: one or more sweep tasks failed");
+    });
+    if (!lockAcquired) logger.info("bookingSweeper: another instance owns the sweep lock");
   } catch (error) {
     lastError = error instanceof Error ? error.message : String(error);
     throw error;
   } finally {
-    if (lockAcquired) {
-      try { await db.execute(sql`SELECT pg_advisory_unlock(${SWEEPER_LOCK_ID})`); }
-      catch (error) { logger.error({ err: error }, "bookingSweeper: failed to release advisory lock"); }
-    }
     lastCompletedAt = new Date();
     lastDurationMs = Date.now() - started;
     sweepRunning = false;
