@@ -26,7 +26,11 @@ const app: Express = express();
 app.disable("etag");
 
 const trustProxyRaw = String(process.env.TRUST_PROXY || "false").trim();
-app.set("trust proxy", trustProxyRaw === "true" ? 1 : trustProxyRaw === "false" ? false : trustProxyRaw);
+let trustProxy: boolean | number | string = trustProxyRaw;
+if (trustProxyRaw === "false") trustProxy = false;
+else if (trustProxyRaw === "true") trustProxy = 1;
+else if (/^\d+$/.test(trustProxyRaw)) trustProxy = Number(trustProxyRaw);
+app.set("trust proxy", trustProxy);
 
 // Production API traffic must arrive over HTTPS. Reverse proxies such as Render
 // communicate the original scheme through X-Forwarded-Proto. Health probes and
@@ -35,11 +39,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   if (process.env.NODE_ENV !== "production") return next();
   const path = req.path || "";
   if (path === "/" || path.startsWith("/api/health") || path.startsWith("/api/healthz")) return next();
-  const forwardedProto = String(req.headers["x-forwarded-proto"] || "")
-    .split(",")[0]
-    .trim()
-    .toLowerCase();
-  if (req.secure || forwardedProto === "https") return next();
+  if (req.secure) return next();
   return res.status(426).json({ error: "HTTPS is required", code: "HTTPS_REQUIRED" });
 });
 

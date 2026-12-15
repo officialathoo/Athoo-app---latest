@@ -1,7 +1,8 @@
 import { db } from "@workspace/db";
-import { bookingsTable, usersTable, negotiationsTable, userSubscriptionsTable } from "@workspace/db/schema";
-import { and, asc, eq, isNull, isNotNull, lt, ne, sql } from "drizzle-orm";
+import { bookingsTable, usersTable, userSubscriptionsTable } from "@workspace/db/schema";
+import { and, asc, eq, isNull, isNotNull, lt, sql } from "drizzle-orm";
 import { emitToUser } from "./eventBus";
+import { claimExpiredNegotiations } from "./negotiationExpiry";
 import { notifyUser } from "./notifications";
 import { logger } from "./logger";
 import { sweepInactiveAccounts } from "./inactivityLifecycle";
@@ -527,20 +528,7 @@ async function sweepPremiumExpiryReminders(): Promise<number> {
 
 // ─── Negotiation expiry notifications ────────────────────────────────────────
 async function sweepExpiredNegotiations(): Promise<number> {
-  const now = new Date();
-  // Find open negotiations that have passed their expiresAt without being concluded.
-  const expired = await db
-    .select()
-    .from(negotiationsTable)
-    .where(
-      and(
-        ne(negotiationsTable.status, "accepted"),
-        ne(negotiationsTable.status, "rejected"),
-        isNotNull(negotiationsTable.expiresAt),
-        lt(negotiationsTable.expiresAt, now)
-      )
-    );
-
+  const expired = await claimExpiredNegotiations();
   if (expired.length === 0) return 0;
 
   let notified = 0;
@@ -565,11 +553,6 @@ async function sweepExpiredNegotiations(): Promise<number> {
           data: { negotiationId: neg.id },
         }).catch(() => undefined);
       }
-      // Mark as rejected so we don't re-notify on the next sweep.
-      await db
-        .update(negotiationsTable)
-        .set({ status: "rejected" })
-        .where(eq(negotiationsTable.id, neg.id));
       notified++;
     } catch (e) {
       logger.error({ err: e, negotiationId: neg.id }, "sweepExpiredNegotiations: failed");

@@ -55,7 +55,7 @@ jobs:
       - name: Code verification
         if: always()
         run: pnpm release:verify:code
-      - name: Verify OTP reservation and delivery in isolation
+      - name: Verify OTP, password reset and negotiation concurrency in isolation
         if: always()
         env:
           DATABASE_URL: postgresql://athoo:athoo-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/athoo_otp_ci

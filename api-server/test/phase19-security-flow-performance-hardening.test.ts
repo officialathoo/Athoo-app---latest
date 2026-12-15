@@ -50,7 +50,8 @@ test("legacy account endpoints cannot bypass password or OTP step-up", () => {
 test("production request firewall enforces HTTPS and IP plus bearer-token quotas", () => {
   const app = read("api-server/src/app.ts");
   assert.match(app, /HTTPS_REQUIRED/);
-  assert.match(app, /x-forwarded-proto/);
+  assert.match(app, /if \(req\.secure\) return next\(\)/);
+  assert.match(app, /Number\(trustProxyRaw\)/);
   assert.match(app, /GLOBAL_RATE_LIMIT_MAX/);
   assert.match(app, /AUTH_TOKEN_RATE_LIMIT_WINDOW_MS/);
   assert.match(app, /AUTH_TOKEN_RATE_LIMIT_MAX/);

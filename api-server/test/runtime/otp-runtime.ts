@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { pool } from "@workspace/db";
+import { claimExpiredNegotiations } from "../../src/lib/negotiationExpiry";
 import { commitPasswordReset } from "../../src/lib/passwordReset";
 import { reserveAuthenticationOtp } from "../../src/lib/otpReservation";
 import { deliverAuthenticationOtp } from "../../src/lib/otpDelivery";
@@ -108,4 +109,31 @@ test("a verified reset grant changes the password once and revokes sessions atom
   const { rows: [session] } = await pool.query("SELECT revoked_at, revoke_reason FROM auth_sessions WHERE user_id = $1", [userId]);
   assert.ok(session.revoked_at);
   assert.equal(session.revoke_reason, "password_reset");
+});
+
+
+test("concurrent sweeps claim expired negotiations in bounded batches", async () => {
+  await pool.query(
+    `INSERT INTO negotiations (id, customer_id, customer_name, provider_id, provider_name, service, customer_offer, status, expires_at)
+     SELECT 'expired-' || item, 'customer', 'CI customer', 'provider', 'CI provider', 'test service', 100,
+       'customer_offer', now() - interval '1 hour'
+     FROM generate_series(1, 102) AS item`,
+  );
+  await pool.query(
+    `INSERT INTO negotiations (id, customer_id, customer_name, provider_id, provider_name, service, customer_offer, status, expires_at)
+     VALUES ('accepted', 'customer', 'CI customer', 'provider', 'CI provider', 'test service', 100, 'accepted', now() - interval '1 hour'),
+            ('unexpired', 'customer', 'CI customer', 'provider', 'CI provider', 'test service', 100, 'provider_counter', now() + interval '1 hour')`,
+  );
+
+  const claims = await Promise.all([claimExpiredNegotiations(), claimExpiredNegotiations()]);
+  assert.ok(claims.every((batch) => batch.length <= 100));
+  const ids = claims.flat().map(({ id }) => id);
+  assert.equal(ids.length, 102);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.deepEqual(await claimExpiredNegotiations(), []);
+  const { rows } = await pool.query("SELECT id, status FROM negotiations WHERE id IN ('accepted', 'unexpired') ORDER BY id");
+  assert.deepEqual(rows, [
+    { id: "accepted", status: "accepted" },
+    { id: "unexpired", status: "provider_counter" },
+  ]);
 });
