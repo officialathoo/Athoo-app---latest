@@ -43,7 +43,7 @@ services:
         fromService:
           type: web
           name: athoo-audit-api
-          envVar: RENDER_EXTERNAL_URL
+          envVarKey: RENDER_EXTERNAL_URL
       - key: ADMIN_BASE_URL
         sync: false
       - key: CORS_ORIGINS
@@ -119,12 +119,12 @@ services:
         fromService:
           type: web
           name: athoo-audit-evolution
-          envVar: RENDER_EXTERNAL_URL
+          envVarKey: RENDER_EXTERNAL_URL
       - key: EVOLUTION_API_KEY
         fromService:
           type: web
           name: athoo-audit-evolution
-          envVar: AUTHENTICATION_API_KEY
+          envVarKey: AUTHENTICATION_API_KEY
 
   - type: web
     name: athoo-audit-evolution
@@ -145,7 +145,7 @@ services:
         fromService:
           type: web
           name: athoo-audit-evolution
-          envVar: RENDER_EXTERNAL_URL
+          envVarKey: RENDER_EXTERNAL_URL
       - key: AUTHENTICATION_API_KEY
         generateValue: true
       - key: AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES
