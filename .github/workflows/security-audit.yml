@@ -63,6 +63,7 @@ jobs:
           JWT_SECRET: isolated-ci-only-auth-signing-secret
         run: |
           psql "$DATABASE_URL" --set ON_ERROR_STOP=1 --file sql/database.sql
+          psql "$DATABASE_URL" --set ON_ERROR_STOP=1 --file deploy/migrations/20260710_auth_sessions.sql
           psql "$DATABASE_URL" --set ON_ERROR_STOP=1 --file deploy/migrations/20260715_auth_otp_purpose_delivery_integrity.sql
           cd api-server
           output=$(mktemp --suffix=.cjs "$PWD/.otp-runtime-XXXXXX")

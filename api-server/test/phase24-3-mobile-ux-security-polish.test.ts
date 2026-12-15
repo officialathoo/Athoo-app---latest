@@ -35,7 +35,9 @@ test("password changes invalidate biometric login on the server", () => {
   const auth = readRepo("api-server/src/routes/auth.ts");
   const account = readRepo("api-server/src/routes/account.ts");
 
-  assert.ok((auth.match(/password: hashed, biometricEnabled: false/g) || []).length >= 2);
+  const reset = readRepo("api-server/src/lib/passwordReset.ts");
+  assert.match(auth, /password: hashed, biometricEnabled: false/);
+  assert.match(reset, /password: grant\.passwordHash, biometricEnabled: false/);
   assert.ok((auth.match(/expoPushToken: null, biometricEnabled: false/g) || []).length >= 2);
   assert.match(account, /password: hashed, biometricEnabled: false/);
 });

@@ -15,6 +15,8 @@ import * as bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { accountUnavailableResponse, cleanOtpPurpose, otpHashMatches, type OtpPurpose } from "../lib/authOtpPolicy";
 import { hasSeenDevice, normalizeEmailAddress, queueNewDeviceEmail, queuePasswordChangedEmail, queueWelcomeEmail, sendEmailChallenge, verifyEmailChallenge } from "../lib/emailAuth";
+import { commitPasswordReset } from "../lib/passwordReset";
+import { disconnectUserSessions } from "../lib/sessionConnections";
 import { reserveAuthenticationOtp } from "../lib/otpReservation";
 import { deliverAuthenticationOtp } from "../lib/otpDelivery";
 import { recordUserActivity } from "../lib/inactivityLifecycle";
@@ -1730,7 +1732,7 @@ router.post("/forgot-password/verify-otp", async (req, res) => {
 
     // Issue a short-lived reset token — step 3 MUST present this to prove OTP was verified.
     // Without it, any caller who knows a phone number could skip to step 3.
-    const resetToken = signPurposeToken({ userId: `reset:${normalizedPhone}`, role: "reset", purpose: "password_reset" }, "10m");
+    const resetToken = signPurposeToken({ userId: `reset:${normalizedPhone}`, role: "reset", purpose: "password_reset", otpId: otp.id }, "10m");
 
     res.json({ success: true, resetToken });
     return;
@@ -1752,7 +1754,7 @@ router.post("/forgot-password/reset", async (req, res) => {
 
     // Verify the reset token and extract phone — reject any caller without it
     const tokenPayload = verifyToken(resetToken);
-    if (!tokenPayload || tokenPayload.tokenType !== "purpose" || tokenPayload.role !== "reset" || tokenPayload.purpose !== "password_reset") {
+    if (!tokenPayload || tokenPayload.tokenType !== "purpose" || tokenPayload.role !== "reset" || tokenPayload.purpose !== "password_reset" || !tokenPayload.otpId || !tokenPayload.userId.startsWith("reset:")) {
       return res.status(400).json({ error: "Reset token is invalid or expired. Please start over." });
     }
     const normalizedPhone = String(tokenPayload.userId || "").replace("reset:", "");
@@ -1770,11 +1772,17 @@ router.post("/forgot-password/reset", async (req, res) => {
 
     const hashed = await bcrypt.hash(newPassword, 10);
 
-    await db
-      .update(usersTable)
-      .set({ password: hashed, biometricEnabled: false, updatedAt: new Date() })
-      .where(eq(usersTable.id, user.id));
-    await revokeAllUserSessions(user.id, "password_reset");
+    const reset = await commitPasswordReset({
+      otpId: tokenPayload.otpId,
+      userId: user.id,
+      phone: normalizedPhone,
+      role: user.role,
+      passwordHash: hashed,
+    });
+    if (!reset) {
+      return res.status(400).json({ error: "Reset token is invalid or expired. Please start over." });
+    }
+    disconnectUserSessions(user.id, undefined, "password_reset");
     void queuePasswordChangedEmail(user, "reset").catch((error) =>
       logger.warn({ err: error, userId: user.id }, "password reset confirmation email queue failed"),
     );

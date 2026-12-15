@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { pool } from "@workspace/db";
+import { commitPasswordReset } from "../../src/lib/passwordReset";
 import { reserveAuthenticationOtp } from "../../src/lib/otpReservation";
 import { deliverAuthenticationOtp } from "../../src/lib/otpDelivery";
 
@@ -78,4 +79,33 @@ test("phone OTP delivery sends the expected provider request and disables redire
   const body = JSON.parse(String(evolutionRequest.body));
   assert.equal(body.number, "923000000000");
   assert.match(body.text, /1234/);
+});
+
+
+test("a verified reset grant changes the password once and revokes sessions atomically", async () => {
+  const userId = "reset-user";
+  const phone = "03000000001";
+  const otpId = "verified-reset";
+  await pool.query(
+    "INSERT INTO users (id, name, phone, role, password, biometric_enabled) VALUES ($1, $2, $3, 'customer', 'old-hash', true)",
+    [userId, "CI user", phone],
+  );
+  await pool.query(
+    "INSERT INTO otps (id, phone, code, purpose, role, expires_at, used, invalidated_reason) VALUES ($1, $2, $3, 'password_reset', 'customer', now(), true, 'verified')",
+    [otpId, phone, "a".repeat(64)],
+  );
+  await pool.query(
+    "INSERT INTO auth_sessions (id, user_id, refresh_token_hash, expires_at) VALUES ('reset-session', $1, 'ci-refresh-hash', now() + interval '1 day')",
+    [userId],
+  );
+
+  const grant = { otpId, phone, userId, role: "customer", passwordHash: "new-hash" };
+  await assert.rejects(commitPasswordReset({ ...grant, userId: "missing-user" }));
+  const attempts = await Promise.all([commitPasswordReset(grant), commitPasswordReset(grant)]);
+  assert.deepEqual(attempts.sort(), [false, true]);
+  const { rows: [user] } = await pool.query("SELECT password, biometric_enabled FROM users WHERE id = $1", [userId]);
+  assert.deepEqual(user, { password: "new-hash", biometric_enabled: false });
+  const { rows: [session] } = await pool.query("SELECT revoked_at, revoke_reason FROM auth_sessions WHERE user_id = $1", [userId]);
+  assert.ok(session.revoked_at);
+  assert.equal(session.revoke_reason, "password_reset");
 });

@@ -18,6 +18,7 @@ export interface JwtPayload {
   sessionId?: string;
   tokenType?: "access" | "purpose";
   purpose?: string;
+  otpId?: string;
   adminRole?: string;
   adminPermissions?: string[];
   deviceId?: string;
