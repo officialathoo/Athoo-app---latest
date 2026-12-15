@@ -474,7 +474,12 @@ export async function deliverAuthenticationOtp(
     if (!hasExplicitChannels && args.purpose === "login") return channel !== "email";
     return true;
   };
-  const channels = requested.filter(channelAllowedForPurpose);
+  const auditStaging = env("DEPLOYMENT_ENVIRONMENT") === "audit-staging";
+  const testRecipient = env("OTP_TEST_RECIPIENT");
+  const recipientAllowed = /^\+923\d{9}$/.test(testRecipient)
+    && normalizePakistanPhone(args.phone) === testRecipient.slice(1);
+  const channels = requested.filter(channelAllowedForPurpose)
+    .filter((channel) => !auditStaging || (channel === "evolution_whatsapp" && recipientAllowed));
   const results: OtpChannelResult[] = [];
 
   for (const channel of channels) {

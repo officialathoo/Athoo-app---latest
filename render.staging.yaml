@@ -1,0 +1,185 @@
+# Create a separate Blueprint using this file on the app audit branch.
+services:
+  - type: web
+    name: athoo-audit-api
+    runtime: node
+    branch: audit/security-verification-v2.2
+    plan: free
+    region: oregon
+    autoDeployTrigger: "off"
+    healthCheckPath: /api/health
+    buildCommand: corepack enable && corepack prepare pnpm@10.33.2 --activate && pnpm install --frozen-lockfile --prod=false && pnpm --filter @workspace/api-server build
+    startCommand: node scripts/tools/validate-environment.mjs --process && pnpm db:migrate && pnpm --filter @workspace/api-server start
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: DEPLOYMENT_ENVIRONMENT
+        value: audit-staging
+      - key: RELEASE_VERSION
+        value: "2.2.0"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: athoo-audit-app-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: REFRESH_TOKEN_SECRET
+        generateValue: true
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: OTP_HASH_SECRET
+        generateValue: true
+      - key: INVOICE_VERIFICATION_SECRET
+        generateValue: true
+      - key: JWT_ISSUER
+        value: athoo-audit-api
+      - key: JWT_AUDIENCE
+        value: athoo-audit-mobile
+      - key: TRUST_PROXY
+        value: "1"
+      - key: API_BASE_URL
+        fromService:
+          type: web
+          name: athoo-audit-api
+          envVar: RENDER_EXTERNAL_URL
+      - key: ADMIN_BASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: STORAGE_PROVIDER
+        value: s3
+      - key: STORAGE_S3_ENDPOINT
+        sync: false
+      - key: STORAGE_S3_REGION
+        sync: false
+      - key: STORAGE_S3_BUCKET
+        sync: false
+      - key: STORAGE_S3_ACCESS_KEY_ID
+        sync: false
+      - key: STORAGE_S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: STORAGE_S3_FORCE_PATH_STYLE
+        sync: false
+      - key: UPLOAD_SCAN_MODE
+        value: required
+      - key: UPLOAD_SCANNER_TEMPORARY_BYPASS
+        value: "false"
+      - key: UPLOAD_SCANNER_URL
+        sync: false
+      - key: UPLOAD_SCANNER_TOKEN
+        sync: false
+      - key: UPLOAD_LEGACY_READ_POLICY
+        value: deny
+      - key: QUEUE_PROVIDER
+        value: postgres
+      - key: CACHE_PROVIDER
+        value: memory
+      - key: EMAIL_PROVIDER
+        value: disabled
+      - key: PUSH_PROVIDER
+        value: disabled
+      - key: SMS_PROVIDER
+        value: disabled
+      - key: MAP_TILE_PROVIDER
+        value: disabled
+      - key: MAP_SEARCH_PROVIDER
+        value: disabled
+      - key: MAP_REVERSE_PROVIDER
+        value: disabled
+      - key: MAP_DIRECTIONS_PROVIDER
+        value: disabled
+      - key: CALL_PROVIDER
+        value: webrtc-turn
+      - key: TURN_URLS
+        sync: false
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_CREDENTIAL
+        sync: false
+      - key: ALLOW_DEV_OTP_RESPONSE
+        value: "false"
+      - key: OTP_DELIVERY_CHANNELS
+        value: evolution_whatsapp
+      - key: OTP_TEST_RECIPIENT
+        sync: false
+      - key: EVOLUTION_INSTANCE
+        value: AthooAudit
+      - key: EVOLUTION_API_BASE_URL
+        fromService:
+          type: web
+          name: athoo-audit-evolution
+          envVar: RENDER_EXTERNAL_URL
+      - key: EVOLUTION_API_KEY
+        fromService:
+          type: web
+          name: athoo-audit-evolution
+          envVar: AUTHENTICATION_API_KEY
+
+  - type: web
+    name: athoo-audit-evolution
+    repo: https://github.com/officialathoo/athoo-evolution-whatsapp
+    branch: audit/security-verification
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: oregon
+    autoDeployTrigger: "off"
+    healthCheckPath: /
+    envVars:
+      - key: SERVER_TYPE
+        value: http
+      - key: SERVER_PORT
+        value: "8080"
+      - key: SERVER_URL
+        fromService:
+          type: web
+          name: athoo-audit-evolution
+          envVar: RENDER_EXTERNAL_URL
+      - key: AUTHENTICATION_API_KEY
+        generateValue: true
+      - key: AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES
+        value: "false"
+      - key: DATABASE_ENABLED
+        value: "true"
+      - key: DATABASE_PROVIDER
+        value: postgresql
+      - key: DATABASE_CONNECTION_URI
+        sync: false
+      - key: DATABASE_CONNECTION_CLIENT_NAME
+        value: athoo_evolution_audit
+      - key: DATABASE_SAVE_DATA_INSTANCE
+        value: "true"
+      - key: DATABASE_SAVE_DATA_NEW_MESSAGE
+        value: "false"
+      - key: DATABASE_SAVE_MESSAGE_UPDATE
+        value: "false"
+      - key: DATABASE_SAVE_DATA_CONTACTS
+        value: "false"
+      - key: DATABASE_SAVE_DATA_CHATS
+        value: "false"
+      - key: DATABASE_SAVE_DATA_LABELS
+        value: "false"
+      - key: DATABASE_SAVE_DATA_HISTORIC
+        value: "false"
+      - key: CACHE_REDIS_ENABLED
+        value: "false"
+      - key: CACHE_LOCAL_ENABLED
+        value: "true"
+      - key: CACHE_REDIS_SAVE_INSTANCES
+        value: "false"
+      - key: TELEMETRY
+        value: "false"
+      - key: LOG_LEVEL
+        value: ERROR,WARN
+      - key: LOG_BAILEYS
+        value: error
+
+databases:
+  - name: athoo-audit-app-db
+    databaseName: athoo_audit_app
+    plan: free
+    region: oregon
+    postgresMajorVersion: "17"
+    ipAllowList: []

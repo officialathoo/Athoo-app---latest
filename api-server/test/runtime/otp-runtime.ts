@@ -158,3 +158,40 @@ test("the booking sweep lock excludes other sessions and releases on failure", a
   }), /simulated sweep failure/);
   assert.equal(await withBookingSweepLock(async () => {}), true);
 });
+
+
+test("audit staging delivers OTP only through Evolution to its configured test number", async (t) => {
+  const keys = ["DEPLOYMENT_ENVIRONMENT", "OTP_TEST_RECIPIENT", "EVOLUTION_API_BASE_URL", "EVOLUTION_API_KEY", "EVOLUTION_INSTANCE"] as const;
+  const previous = keys.map((key) => process.env[key]);
+  t.after(() => keys.forEach((key, index) => {
+    const value = previous[index];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }));
+
+  Object.assign(process.env, {
+    DEPLOYMENT_ENVIRONMENT: "audit-staging",
+    EVOLUTION_API_BASE_URL: "https://evolution.test",
+    EVOLUTION_API_KEY: "ci-evolution-key",
+    EVOLUTION_INSTANCE: "AthooAudit",
+  });
+  const fetchMock = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 200 }));
+  const details = {
+    otpId: "staging-delivery-test",
+    phone: "03000000010",
+    code: "123456",
+    purpose: "registration",
+    role: "customer",
+    expiresMinutes: 10,
+    deliveryChannels: ["evolution_whatsapp"],
+  } as const;
+  const request = { ...details, deliveryChannels: [...details.deliveryChannels] };
+  delete process.env.OTP_TEST_RECIPIENT;
+  assert.equal((await deliverAuthenticationOtp(request)).delivered, false);
+  process.env.OTP_TEST_RECIPIENT = "+923000000011";
+  assert.equal((await deliverAuthenticationOtp(request)).delivered, false);
+  assert.equal(fetchMock.mock.callCount(), 0);
+  process.env.OTP_TEST_RECIPIENT = "+923000000010";
+  assert.deepEqual((await deliverAuthenticationOtp(request)).deliveredChannels, ["evolution_whatsapp"]);
+  assert.equal(fetchMock.mock.callCount(), 1);
+});
