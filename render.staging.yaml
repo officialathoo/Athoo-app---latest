@@ -75,7 +75,16 @@ services:
       - key: QUEUE_PROVIDER
         value: postgres
       - key: CACHE_PROVIDER
-        value: memory
+        value: disabled
+      - key: RATE_LIMIT_STORE
+        value: redis
+      - key: RATE_LIMIT_REDIS_NAMESPACE
+        value: athoo-audit-staging
+      - key: RATE_LIMIT_REDIS_URL
+        fromService:
+          type: keyvalue
+          name: athoo-audit-rate-limits
+          property: connectionString
       - key: EMAIL_PROVIDER
         value: disabled
       - key: PUSH_PROVIDER
@@ -175,6 +184,13 @@ services:
         value: ERROR,WARN
       - key: LOG_BAILEYS
         value: error
+
+  - type: keyvalue
+    name: athoo-audit-rate-limits
+    plan: free
+    region: oregon
+    ipAllowList: []
+    maxmemoryPolicy: noeviction
 
 databases:
   - name: athoo-audit-app-db
