@@ -38,7 +38,6 @@ test("mobile and admin clients attach stable device identity to authentication r
   assert.match(deviceIdentity, /setSecureItem/);
   assert.match(deviceIdentity, /getRandomValues\(new Uint8Array\(16\)\)/);
   assert.doesNotMatch(deviceIdentity, /Math\.random/);
-  const adminApi = read("admin-panel/src/lib/api.ts");
   const deviceIdSource = adminApi.slice(adminApi.indexOf("export function getAdminDeviceId"), adminApi.indexOf("function sanitizeBaseUrl"));
   assert.match(deviceIdSource, /crypto\.getRandomValues/);
   assert.doesNotMatch(deviceIdSource, /Math\.random/);
