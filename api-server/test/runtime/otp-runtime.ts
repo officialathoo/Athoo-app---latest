@@ -205,7 +205,7 @@ test("commission age survives partial payment and concurrent sweeps queue each d
   const cycle = "2026-12-01T00:00:00.000Z";
   await pool.query(
     `INSERT INTO users (id, name, phone, role, public_id, pending_commission, commission_outstanding_since)
-     VALUES ($1, 'CI commission provider', '03000000004', 'provider', 'P00002', 500, $2::timestamp)`,
+     VALUES ($1, 'CI commission provider', '03000000005', 'provider', 'P00002', 500, $2::timestamp)`,
     [userId, cycle],
   );
   await pool.query(

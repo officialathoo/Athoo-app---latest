@@ -131,7 +131,7 @@ function SessionRouteGuard() {
 function RootLayoutNav() {
   const { theme } = useTheme();
   const { user, requiresBiometric } = useAuth();
-  const recoveryOnly = Boolean(user?.commissionRestricted && !requiresBiometric);
+  const recoveryOnly = Boolean(user?.commissionRestricted);
   return (
     <>
       <SessionRouteGuard />
@@ -154,7 +154,7 @@ function RootLayoutNav() {
           <Stack.Screen name="notification-preferences" />
           <Stack.Screen name="email-preferences" />
         </Stack.Protected>
-        <Stack.Protected guard={recoveryOnly}>
+        <Stack.Protected guard={recoveryOnly && !requiresBiometric}>
           <Stack.Screen name="commission-required" />
           <Stack.Screen name="commission-recovery-payment" />
         </Stack.Protected>
