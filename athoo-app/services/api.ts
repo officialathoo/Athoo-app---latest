@@ -1430,6 +1430,11 @@ export const api = {
       auth: true,
     });
   },
+  getPromoReimbursements() {
+    return request<{ promoReimbursements: Partial<Record<"awaiting_receipt" | "payable" | "settled", number>> }>(
+      "/api/payments/promo-reimbursements", { method: "GET", auth: true },
+    );
+  },
   submitCommissionPayment(payload: {
     amount: number;
     accountId?: string | null;
@@ -1631,6 +1636,7 @@ export const api = {
     customerOffer?: number;
     travellingCharge?: number;
     clientRequestId: string;
+    promoCode?: string;
   }) {
     return request<{
       request: any;
@@ -1675,6 +1681,10 @@ export const api = {
       method: "GET",
       auth: true,
     });
+  },
+
+  removeBroadcastPromotion(id: string) {
+    return request<{ hasPromotion: false }>(`/api/broadcast/${id}/promotion`, { method: "DELETE", auth: true });
   },
 
   respondToBroadcast(requestId: string, payload: {
@@ -1778,7 +1788,7 @@ export const api = {
 
   // Promotions
   validatePromo(code: string, bookingValue?: number) {
-    return request<{ promo?: { id: string; code: string; description: string | null; discountType: "fixed" | "percentage"; discountValue: number }; discount?: number; finalAmount?: number; valid?: boolean; promotion?: any; error?: string }>("/api/promotions/validate", {
+    return request<{ promo?: { id: string; code: string; description: string | null; discountType: "fixed" | "percentage"; discountValue: number; minBookingValue?: number | null; maxDiscountAmount?: number | null }; discount?: number; finalAmount?: number; valid?: boolean; promotion?: any; error?: string }>("/api/promotions/validate", {
       method: "POST",
       auth: true,
       body: { code, bookingValue: bookingValue ?? 0 },
@@ -1939,6 +1949,8 @@ export const api = {
         discountAmount: number;
         totalAmount: number;
         commissionAmount: number;
+        commissionDiscountAmount?: number;
+        athooPromoSubsidy?: number;
         providerAmount: number;
         status: string;
         createdAt: string;
@@ -1967,6 +1979,8 @@ export const api = {
         discountAmount: number;
         totalAmount: number;
         commissionAmount: number;
+        commissionDiscountAmount?: number;
+        athooPromoSubsidy?: number;
         providerAmount: number;
         status: string;
         createdAt: string;

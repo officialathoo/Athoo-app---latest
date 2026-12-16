@@ -1,3 +1,4 @@
+import { getCommissionIncentive } from "./providerCommissionIncentives";
 import { randomUUID } from "node:crypto";
 import { db } from "@workspace/db";
 import { bookingsTable, usersTable } from "@workspace/db/schema";
@@ -88,7 +89,7 @@ export async function sweepCommissionLimits(now = new Date()): Promise<void> {
       });
       const pending = Number(provider.pendingCommission || 0);
       const limit = providerCommissionLimit(provider, policy, now.getTime());
-      const projected = active?.jobStartedAt ? calculateTimedInvoice({
+      const projection = active?.jobStartedAt ? calculateTimedInvoice({
         ratePerHour: active.ratePerHour,
         visitCharge: active.visitCharge,
         fallbackServiceAmount: active.price,
@@ -96,7 +97,9 @@ export async function sweepCommissionLimits(now = new Date()): Promise<void> {
         jobCompletedAt: now,
         commissionRate: policy.commissionRate,
         commissionIncludesVisitCharge: String(process.env.COMMISSION_INCLUDES_VISIT_CHARGE || "true").toLowerCase() !== "false",
-      }).commissionAmount : 0;
+      }) : null;
+      const incentive = projection ? await getCommissionIncentive(tx, id, now, projection.totalAmount, projection.commissionAmount) : null;
+      const projected = Math.max(0, (projection?.commissionAmount ?? 0) - (incentive?.discount ?? 0));
       const balance = pending + projected;
       const mask = commissionThresholdMask(balance, limit);
       const manualBlock = provider.isBlocked && provider.blockedReason !== COMMISSION_LIMIT_REASON;

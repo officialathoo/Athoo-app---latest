@@ -1,3 +1,4 @@
+import { bookingPromoReimbursementsTable } from "@workspace/db/schema";
 import crypto from "crypto";
 import { logger } from "../lib/logger";
 import { Router, type Response } from "express";
@@ -74,8 +75,8 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     // concurrent requests that each see the same balance and slip past the
     // "one pending request" guard before the other has been written.
     //
-    // Available balance = Σ providerAmount on completed+received bookings
-    //                   − Σ amount on prior pending/approved/paid withdrawals.
+    // Promo reimbursements have their own settlement queue, so only the
+    // remaining earnings contribute to the general withdrawal balance.
     // (Pending is subtracted as defense-in-depth — even if the duplicate-pending
     //  check is ever relaxed, balance arithmetic still holds.)
     const row = {
@@ -106,8 +107,9 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       if (pending) return { ok: false as const, code: 409, error: "You already have a pending withdrawal request" };
 
       const [earnedRow] = await tx
-        .select({ total: sql<number>`COALESCE(SUM(${bookingsTable.providerAmount}), 0)` })
+        .select({ total: sql<number>`COALESCE(SUM(greatest(0, coalesce(${bookingsTable.providerAmount}, 0) - coalesce(${bookingPromoReimbursementsTable.amount}, 0))), 0)` })
         .from(bookingsTable)
+        .leftJoin(bookingPromoReimbursementsTable, eq(bookingPromoReimbursementsTable.bookingId, bookingsTable.id))
         .where(
           and(
             eq(bookingsTable.providerId, userId),

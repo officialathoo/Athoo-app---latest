@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { db, pool } from "@workspace/db";
-import { bookingsTable, promotionsTable, usersTable } from "@workspace/db/schema";
+import { bookingsTable, broadcastRequestsTable, promotionsTable, usersTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
 import { getProviderActiveWorkBlock, lockActiveWorkSubjects } from "../../src/lib/businessRules";
 import { withBookingSweepLock } from "../../src/lib/bookingSweepLock";
@@ -12,7 +12,7 @@ import { commitPasswordReset } from "../../src/lib/passwordReset";
 import { reserveAuthenticationOtp } from "../../src/lib/otpReservation";
 import { deliverAuthenticationOtp } from "../../src/lib/otpDelivery";
 import { sweepCommissionLimits } from "../../src/lib/commissionLimits";
-import { hasPromoBookingRedemption, releaseBookingPromotion } from "../../src/lib/promotionEligibility";
+import { claimBroadcastPromo, hasPromoBookingRedemption, prepareBroadcastPromo, releaseBookingPromotion } from "../../src/lib/promotionEligibility";
 
 after(() => pool.end());
 
@@ -337,4 +337,26 @@ test("booking promotion redemption releases inventory exactly once on cancellati
   await Promise.all([release(), release()]);
   assert.equal(await hasPromoBookingRedemption(db, "window-promotion", "window-customer"), false);
   assert.equal((await db.query.promotionsTable.findFirst({ where: eq(promotionsTable.id, "window-promotion") }))?.usedCount, 0);
+});
+
+test("broadcast promo conversion reserves the last slot exactly once and preserves capped terms", async () => {
+  const ids = ["promo-broadcast-one", "promo-broadcast-two"];
+  const customerIds = ["window-customer", "window-customer-2"];
+  await db.insert(promotionsTable).values({
+    id: "broadcast-cap", code: "BROADCAST-CAP", createdBy: "window-provider", discountType: "percentage",
+    discountValue: 10, minBookingValue: 500, maxDiscountAmount: 80, maxUses: 1, usedCount: 0, oneUsePerUser: true,
+  });
+  await db.insert(broadcastRequestsTable).values(ids.map((id, index) => ({
+    id, customerId: customerIds[index], customerName: "CI customer", service: "cleaning", serviceLabel: "Cleaning",
+    address: "CI address", scheduledDate: "2027-01-04", scheduledTime: "5:00 PM", expiresAt: new Date(Date.now() + 60_000),
+  })));
+  for (const [index, id] of ids.entries()) {
+    await db.transaction(tx => prepareBroadcastPromo(tx, id, customerIds[index], "BROADCAST-CAP"));
+  }
+  const attempts = await Promise.allSettled(ids.map((id, index) => db.transaction(tx => claimBroadcastPromo(tx, id, customerIds[index]))));
+  const successful = attempts.filter(attempt => attempt.status === "fulfilled");
+  assert.equal(successful.length, 1);
+  assert.equal(successful[0].value?.promoMinBookingValue, 500);
+  assert.equal(successful[0].value?.promoMaxDiscountAmount, 80);
+  assert.equal((await db.query.promotionsTable.findFirst({ where: eq(promotionsTable.id, "broadcast-cap") }))?.usedCount, 1);
 });

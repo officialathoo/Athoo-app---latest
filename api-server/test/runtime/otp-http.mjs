@@ -189,6 +189,92 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
     assert.equal((await apiRequest("/bookings", { token: support.payload.token, device: supportDevice })).status, 200);
   });
 
+  await t.test("job completion applies customer and provider incentives exactly once to their respective bills", async () => {
+    const billedProvider = "isolated-incentive-provider";
+    const billedCustomer = "isolated-incentive-customer";
+    await database.query(
+      `INSERT INTO users (id, name, phone, role, public_id, password, is_available)
+       VALUES ($1, 'CI incentive provider', '03000000231', 'provider', 'P30231', $3, true),
+              ($2, 'CI incentive customer', '03000000232', 'customer', 'C30232', $3, false)`,
+      [billedProvider, billedCustomer, passwordHash],
+    );
+    const device = "isolated-admin-device";
+    const admin = await apiRequest("/auth/admin-login", { device, body: { identifier: "03000000007", password: fixturePassword } });
+    assert.equal(admin.status, 200);
+    const rule = await apiRequest("/admin/commission-incentives", {
+      device, token: admin.payload.token, body: {
+        name: "CI monthly incentive", isActive: true, audience: "selected", providerIds: [billedProvider],
+        discountPercent: 10, completedJobsRequired: 10, minimumJobValue: 500, monthlyJobValueRequired: 5000,
+      },
+    });
+    assert.equal(rule.status, 201, JSON.stringify(rule.payload));
+    await database.query(
+      `INSERT INTO bookings (id, customer_id, customer_name, customer_phone, provider_id, provider_name, provider_phone,
+        service, address, scheduled_date, scheduled_time, status, price, visit_charge, job_completed_at)
+       SELECT 'incentive-history-' || i, $1, 'CI customer', '03000000232', $2, 'CI provider', '03000000231',
+        'Cleaning', 'CI address', '2026-12-16', '17:00', 'completed', 500, 0, now() AT TIME ZONE 'UTC'
+        FROM generate_series(1, 10) i`,
+      [billedCustomer, billedProvider],
+    );
+    await database.query(
+      `INSERT INTO bookings (id, customer_id, customer_name, customer_phone, provider_id, provider_name, provider_phone,
+        service, address, scheduled_date, scheduled_time, status, price, visit_charge, job_started_at,
+        complete_pin, complete_pin_expires_at, promo_discount_type, promo_discount_value, promo_min_booking_value, promo_max_discount_amount)
+       VALUES ('incentive-billing-job', $1, 'CI customer', '03000000232', $2, 'CI provider', '03000000231',
+        'Cleaning', 'CI address', '2026-12-16', '17:00', 'in_progress', 500, 0, now() AT TIME ZONE 'UTC',
+        '2468', (now() AT TIME ZONE 'UTC') + interval '10 minutes', 'fixed', 100, 500, 100)`,
+      [billedCustomer, billedProvider],
+    );
+    const authDevice = "isolated-incentive-provider-device";
+    const signed = await apiRequest("/auth/login", {
+      device: authDevice, body: { identifier: "03000000231", role: "provider", password: fixturePassword },
+    });
+    assert.equal(signed.status, 200, JSON.stringify(signed.payload));
+    const http = () => apiRequest("/bookings/incentive-billing-job/verify-complete-pin", {
+      device: authDevice, token: signed.payload.token, body: { pin: "2468" },
+    });
+    const attempts = await Promise.all([http(), http()]);
+    const confirmed = attempts.filter(response => response.status === 200);
+    assert.equal(confirmed.length, 1, JSON.stringify(attempts));
+    assert.equal(confirmed[0].payload.booking.customerDiscountAmount, 100);
+    assert.equal(confirmed[0].payload.booking.providerAmount, 455);
+    const { rows: invoices } = await database.query(
+      "SELECT total_amount, discount_amount, commission_amount, commission_discount_amount FROM invoices WHERE booking_id = 'incentive-billing-job'",
+    );
+    assert.deepEqual(invoices, [{ total_amount: 400, discount_amount: 100, commission_amount: 45, commission_discount_amount: 5 }]);
+    const { rows: [account] } = await database.query("SELECT pending_commission FROM users WHERE id = $1", [billedProvider]);
+    assert.equal(account.pending_commission, 45);
+    const { rows: notices } = await database.query(
+      "SELECT payload->>'kind' AS kind, payload->>'userId' AS recipient FROM background_jobs WHERE name = 'billing.discount-applied' AND payload->>'bookingId' = 'incentive-billing-job' ORDER BY kind",
+    );
+    assert.deepEqual(notices, [
+      { kind: "commission", recipient: billedProvider }, { kind: "customer", recipient: billedCustomer },
+    ]);
+    const { rows: [beforeReceipt] } = await database.query(
+      "SELECT amount, status FROM booking_promo_reimbursements WHERE booking_id = 'incentive-billing-job'",
+    );
+    assert.deepEqual(beforeReceipt, { amount: 100, status: "awaiting_receipt" });
+    const reimbursement = "/admin/promo-reimbursements/incentive-billing-job/record";
+    const record = () => apiRequest(reimbursement, {
+      token: admin.payload.token, device, body: { paymentReference: "isolated-transfer-reference" },
+    });
+    assert.equal((await record()).status, 409);
+    const received = await apiRequest("/bookings/incentive-billing-job/mark-received", {
+      device: authDevice, token: signed.payload.token, body: {},
+    });
+    assert.equal(received.status, 200);
+    const recorded = await Promise.all([record(), record()]);
+    assert.equal(recorded.filter(item => item.status === 200 && item.payload.duplicate === false).length, 1);
+    assert.equal(recorded.filter(item => item.status === 200 && item.payload.duplicate === true).length, 1);
+    const { rows: ledger } = await database.query(
+      "SELECT amount FROM finance_ledger WHERE entry_type = 'customer_promo_reimbursement' AND reference_id = 'incentive-billing-job'",
+    );
+    assert.deepEqual(ledger, [{ amount: 100 }]);
+    const credits = await apiRequest("/payments/promo-reimbursements", { device: authDevice, token: signed.payload.token });
+    assert.deepEqual(credits.payload.promoReimbursements, { settled: 100 });
+
+  });
+
   await t.test("concurrent failed admin sign-ins trigger the account lock", async () => {
     const results = await Promise.all(Array.from({ length: 5 }, () => apiRequest("/auth/admin-login", {
       device: "isolated-lockout-device",

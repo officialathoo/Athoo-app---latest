@@ -1443,20 +1443,34 @@ export default function JobDetailScreen() {
                   <Text style={styles.invoiceModalLabel}>Visit Charge</Text>
                   <Text style={styles.invoiceModalValue}>Rs. {VISIT_CHARGE}</Text>
                 </View>
+                {Number(booking?.customerDiscountAmount || 0) > 0 && (
+                  <View style={styles.invoiceModalRow}>
+                    <Text style={styles.invoiceModalLabel}>Customer promo</Text>
+                    <Text style={styles.invoiceModalValue}>− Rs. {booking?.customerDiscountAmount?.toLocaleString()}</Text>
+                  </View>
+                )}
                 <View style={[styles.invoiceModalRow, { borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 8, marginTop: 4 }]}>
-                  <Text style={[styles.invoiceModalLabel, { fontWeight: "800", fontSize: 15 }]}>Total Amount</Text>
+                  <Text style={[styles.invoiceModalLabel, { fontWeight: "800", fontSize: 15 }]}>Customer Bill</Text>
                   <Text style={[styles.invoiceModalValue, { fontWeight: "900", fontSize: 17, color: theme.colors.primary }]}>
-                    Rs. {((booking?.price || 0) + VISIT_CHARGE).toLocaleString()}
+                    Rs. {Math.max(0, (booking?.price || 0) + VISIT_CHARGE - (booking?.customerDiscountAmount || 0)).toLocaleString()}
                   </Text>
                 </View>
                 <View style={styles.invoiceModalRow}>
-                  <Text style={styles.invoiceModalLabel}>Platform Commission</Text>
+                  <Text style={styles.invoiceModalLabel}>{booking?.commissionDiscountAmount ? "Athoo Commission After Discount" : "Athoo Commission"}</Text>
                   <Text style={[styles.invoiceModalValue, { color: theme.colors.danger }]}>- Rs. {booking?.commissionAmount || 0}</Text>
                 </View>
+                {Number(booking?.commissionDiscountAmount || 0) > 0 && (
+                  <View style={styles.invoiceModalRow}>
+                    <Text style={styles.invoiceModalLabel}>Commission savings · کمیشن میں بچت</Text>
+                    <Text style={[styles.invoiceModalValue, { color: theme.colors.success }]}>
+                      Rs. {booking?.commissionDiscountAmount?.toLocaleString()}
+                    </Text>
+                  </View>
+                )}
                 <View style={styles.invoiceModalRow}>
                   <Text style={[styles.invoiceModalLabel, { fontWeight: "700" }]}>Your Earnings</Text>
                   <Text style={[styles.invoiceModalValue, { fontWeight: "800", color: theme.colors.success }]}>
-                    Rs. {((booking?.price || 0) + VISIT_CHARGE - (booking?.commissionAmount || 0)).toLocaleString()}
+                    Rs. {(booking?.providerAmount ?? ((booking?.price || 0) + VISIT_CHARGE - (booking?.commissionAmount || 0))).toLocaleString()}
                   </Text>
                 </View>
               </View>

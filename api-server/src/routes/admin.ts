@@ -1,6 +1,8 @@
+import { providerCommissionIncentivesTable } from "@workspace/db/schema";
+import { calculateBillingDiscount } from "../domain/billingPromotions";
 import { commissionBlockCleared, commissionThresholdMask, currentCommissionLimit, providerCommissionLimit, COMMISSION_LIMIT_REASON } from "../domain/commissionDeadline";
 import { hasPromoBookingRedemption, promoAudienceAllows, releaseBookingPromotion } from "../lib/promotionEligibility";
-import { Router } from "express";
+import { Router, type Response } from "express";
 import { logger } from "../lib/logger";
 import { db } from "@workspace/db";
 import {
@@ -9,6 +11,7 @@ import {
   adminNotificationsTable,
   auditLogTable,
   bookingsTable,
+  bookingPromoReimbursementsTable,
   notificationsTable,
   promotionsTable,
   providerDocumentsTable,
@@ -2886,6 +2889,7 @@ router.get("/finance/summary", requirePermission("finance.read"), async (_req, r
         commissionReceived: Number(ledger.commission_received || 0),
         withdrawalsPaid: Number(ledger.provider_withdrawal || 0),
         refundsPaid: Number(ledger.customer_refund || 0),
+        promoReimbursementsPaid: Number(ledger.customer_promo_reimbursement || 0),
         subscriptionRevenue: Number(ledger.subscription_received || 0),
         pendingCommissionDues: providerDues.reduce((sum, row) => sum + Number(row.pendingCommission || 0), 0),
         blockedProviders: providerDues.filter((row) => row.isBlocked).length,
@@ -2987,6 +2991,7 @@ router.get("/reports", requirePermission("reports.read"), async (req, res) => {
         day: sql<string>`to_char(${financeLedgerTable.occurredAt}, 'YYYY-MM-DD')`,
         commissions: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'commission_received'),0)::int`,
         withdrawals: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'provider_withdrawal'),0)::int`,
+        promoReimbursements: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'customer_promo_reimbursement'),0)::int`,
         refunds: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'customer_refund'),0)::int`,
         subscriptions: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'subscription_received'),0)::int`,
       }).from(financeLedgerTable)
@@ -3064,6 +3069,151 @@ router.get("/export/:type", requirePermission("export.read"), async (req: AuthRe
 
 // ─── Promotions ─────────────────────────────────────────────────────────────
 
+router.get("/promo-reimbursements", requirePermission("finance.read"), async (req, res) => {
+  const status = typeof req.query.status === "string" ? req.query.status : "payable";
+  if (!["awaiting_receipt", "payable", "settled"].includes(status)) {
+    return res.status(400).json({ error: "Invalid reimbursement status" });
+  }
+  const page = Math.min(1000, Math.max(1, Math.floor(Number(req.query.page) || 1)));
+  try {
+    const rows = await db.select({
+      bookingId: bookingPromoReimbursementsTable.bookingId,
+      bookingPublicId: bookingsTable.publicId,
+      providerName: usersTable.name,
+      amount: bookingPromoReimbursementsTable.amount,
+      status: bookingPromoReimbursementsTable.status,
+      paymentReference: bookingPromoReimbursementsTable.paymentReference,
+      settledAt: bookingPromoReimbursementsTable.settledAt,
+    }).from(bookingPromoReimbursementsTable)
+      .innerJoin(bookingsTable, eq(bookingsTable.id, bookingPromoReimbursementsTable.bookingId))
+      .innerJoin(usersTable, eq(usersTable.id, bookingPromoReimbursementsTable.providerId))
+      .where(eq(bookingPromoReimbursementsTable.status, status))
+      .orderBy(desc(bookingPromoReimbursementsTable.createdAt), desc(bookingPromoReimbursementsTable.bookingId))
+      .limit(51).offset((page - 1) * 50);
+    return res.json({ reimbursements: rows.slice(0, 50), hasNext: rows.length > 50 });
+  } catch (error) {
+    logger.error({ err: error }, "promo reimbursement list failed");
+    return res.status(500).json({ error: "Failed to load promo reimbursements" });
+  }
+});
+
+router.post("/promo-reimbursements/:id/record", requirePermission("finance.write"), async (req: AuthRequest, res) => {
+  const reference = typeof req.body?.paymentReference === "string" ? req.body.paymentReference.trim() : "";
+  if (!/^[a-z0-9][a-z0-9./_-]{2,119}$/i.test(reference)) {
+    return res.status(400).json({ error: "Enter a valid reference for the completed transfer" });
+  }
+  const bookingId = req.params.id;
+  try {
+    const result = await db.transaction(async tx => {
+      const [reimbursement] = await tx.select().from(bookingPromoReimbursementsTable)
+        .where(eq(bookingPromoReimbursementsTable.bookingId, bookingId)).for("update");
+      if (!reimbursement) return { status: 404 as const, error: "Reimbursement not found" };
+      if (reimbursement.status === "settled" && reimbursement.paymentReference === reference) {
+        return { status: 200 as const, duplicate: true };
+      }
+      if (reimbursement.status !== "payable") {
+        return { status: 409 as const, error: "Reimbursement must be payable and unsettled" };
+      }
+      const now = new Date();
+      await tx.update(bookingPromoReimbursementsTable).set({
+        status: "settled", paymentReference: reference, settledBy: req.user!.userId, settledAt: now,
+      }).where(eq(bookingPromoReimbursementsTable.bookingId, bookingId));
+      await tx.insert(financeLedgerTable).values({
+        id: generateId(), entryType: "customer_promo_reimbursement", referenceType: "booking_promo_reimbursement",
+        referenceId: bookingId, bookingId, providerId: reimbursement.providerId, amount: reimbursement.amount,
+        paymentReference: reference, createdBy: req.user!.userId, occurredAt: now,
+      });
+      return { status: 200 as const, duplicate: false };
+    });
+    if ("error" in result) return res.status(result.status).json({ error: result.error });
+    return res.json({ success: true, duplicate: result.duplicate });
+  } catch (error: any) {
+    if ((error?.cause?.code || error?.code) === "23505") {
+      return res.status(409).json({ error: "This transfer reference has already been recorded" });
+    }
+    logger.error({ err: error, bookingId }, "promo reimbursement recording failed");
+    return res.status(500).json({ error: "Failed to record promo reimbursement" });
+  }
+});
+
+router.get("/commission-incentives", requirePermission("finance.read"), async (_req, res) => {
+  try {
+    const rules = await db.select().from(providerCommissionIncentivesTable)
+      .orderBy(desc(providerCommissionIncentivesTable.createdAt));
+    return res.json({ rules });
+  } catch (error) {
+    logger.error({ err: error }, "commission incentives list failed");
+    return res.status(500).json({ error: "Failed to load commission incentives" });
+  }
+});
+
+router.get("/commission-incentives/providers", requirePermission("finance.write"), async (req, res) => {
+  const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 80) : "";
+  try {
+    const providers = await db.select({ id: usersTable.id, publicId: usersTable.publicId, name: usersTable.name })
+      .from(usersTable).where(and(
+        eq(usersTable.role, "provider"), eq(usersTable.isDeactivated, false),
+        search ? sql`(${usersTable.name} ilike ${`%${search}%`} OR ${usersTable.publicId} ilike ${`%${search}%`})` : undefined,
+      )).orderBy(usersTable.name).limit(25);
+    return res.json({ providers });
+  } catch (error) {
+    logger.error({ err: error }, "commission incentive provider search failed");
+    return res.status(500).json({ error: "Failed to search providers" });
+  }
+});
+
+async function saveCommissionIncentive(req: AuthRequest, res: Response) {
+  const input = req.body || {};
+  const ruleId = req.params.id || generateId();
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  const { isActive, audience, discountPercent, completedJobsRequired, minimumJobValue, monthlyJobValueRequired } = input;
+  const validNumber = (value: unknown, min: number, max: number) =>
+    typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
+  if (!name || name.length > 100 || typeof isActive !== "boolean" || !["all", "selected"].includes(audience) ||
+      !validNumber(discountPercent, 1, 100) || !validNumber(completedJobsRequired, 0, 10_000) ||
+      !validNumber(minimumJobValue, 0, 10_000_000) || !validNumber(monthlyJobValueRequired, 0, 100_000_000)) {
+    return res.status(400).json({ error: "Enter a rule name, a 1–100% discount and valid qualifying amounts" });
+  }
+  const providerIds: string[] = [];
+  if (audience === "selected") {
+    if (!Array.isArray(input.providerIds) || !input.providerIds.length || input.providerIds.length > 250 ||
+        !input.providerIds.every((id: unknown) => typeof id === "string" && id.length > 0 && id.length <= 120)) {
+      return res.status(400).json({ error: "Select between 1 and 250 provider accounts" });
+    }
+    providerIds.push(...new Set<string>(input.providerIds));
+  }
+
+  try {
+    if (providerIds.length) {
+      const selected = await db.select({ id: usersTable.id }).from(usersTable)
+        .where(and(eq(usersTable.role, "provider"), inArray(usersTable.id, providerIds)));
+      if (selected.length !== providerIds.length) return res.status(400).json({ error: "One or more selected accounts are not providers" });
+    }
+    const values = { name, isActive, audience, providerIds, discountPercent,
+      completedJobsRequired, minimumJobValue, monthlyJobValueRequired, updatedAt: new Date() };
+    const [rule] = req.params.id
+      ? await db.update(providerCommissionIncentivesTable).set(values)
+        .where(eq(providerCommissionIncentivesTable.id, ruleId)).returning()
+      : await db.insert(providerCommissionIncentivesTable).values({ id: ruleId, ...values }).returning();
+    if (!rule) return res.status(404).json({ error: "Commission incentive not found" });
+    await logAdminAction(req, req.params.id ? "commission_incentive_updated" : "commission_incentive_created", "commission_incentive", ruleId, values);
+    return res.status(req.params.id ? 200 : 201).json({ rule });
+  } catch (error) {
+    logger.error({ err: error, ruleId }, "commission incentive save failed");
+    return res.status(500).json({ error: "Failed to save commission incentive" });
+  }
+}
+
+router.post("/commission-incentives", requirePermission("finance.write"), saveCommissionIncentive);
+router.patch("/commission-incentives/:id", requirePermission("finance.write"), saveCommissionIncentive);
+
+function validPromoWholeAmount(value: unknown, minimum: number): boolean {
+  if (value == null) return true;
+  if (typeof value !== "number" && (typeof value !== "string" || !/^\d+$/.test(value))) return false;
+  const amount = Number(value);
+  return Number.isInteger(amount) && amount >= minimum && amount <= 2_147_483_647;
+}
+
 router.get("/promotions", requirePermission("promotions.read"), async (req, res) => {
   try {
     const promos = await db.select().from(promotionsTable)
@@ -3077,13 +3227,19 @@ router.get("/promotions", requirePermission("promotions.read"), async (req, res)
 
 router.post("/promotions", requirePermission("promotions.write"), async (req: AuthRequest, res) => {
   try {
-    const { code, description, discountType, discountValue, maxUses, minBookingValue, isActive, validFrom, validUntil, audience = "both", oneUsePerUser = true } = req.body as Record<string, any>;
-    if (typeof code !== "string" || !/^[A-Z0-9_-]{2,40}$/i.test(code.trim()) || !Number.isInteger(Number(discountValue)) || Number(discountValue) <= 0) {
+    const { code, description, discountType, discountValue, maxUses, minBookingValue, maxDiscountAmount, isActive, validFrom, validUntil, audience = "both", oneUsePerUser = true } = req.body as Record<string, any>;
+    if (typeof code !== "string" || !/^[A-Z0-9_-]{2,40}$/i.test(code.trim()) || discountValue == null || !validPromoWholeAmount(discountValue, 1)) {
       return res.status(400).json({ error: "Enter a valid promo code and a positive whole discount value" });
     }
     if (!["customer", "provider", "both"].includes(audience) || typeof oneUsePerUser !== "boolean" ||
         (maxUses != null && (!Number.isInteger(Number(maxUses)) || Number(maxUses) < 1 || Number(maxUses) > 10_000_000))) {
       return res.status(400).json({ error: "Enter a valid promo audience, per-account limit and maximum uses" });
+    }
+
+    if ((discountType && !["percentage", "fixed"].includes(discountType)) ||
+        (discountType !== "fixed" && Number(discountValue) > 100) ||
+        !validPromoWholeAmount(minBookingValue, 0) || !validPromoWholeAmount(maxDiscountAmount, 1)) {
+      return res.status(400).json({ error: "Enter a valid discount, minimum bill and maximum discount" });
     }
 
     const existing = await db.query.promotionsTable.findFirst({ where: eq(promotionsTable.code, code.trim().toUpperCase()) });
@@ -3098,7 +3254,8 @@ router.post("/promotions", requirePermission("promotions.write"), async (req: Au
       maxUses: maxUses != null ? Number(maxUses) : null,
       audience,
       oneUsePerUser,
-      minBookingValue: minBookingValue ? Number(minBookingValue) : null,
+      minBookingValue: minBookingValue == null ? null : Number(minBookingValue),
+      maxDiscountAmount: maxDiscountAmount == null ? null : Number(maxDiscountAmount),
       isActive: isActive !== false,
       validFrom: validFrom ? new Date(validFrom) : null,
       validUntil: validUntil ? new Date(validUntil) : null,
@@ -3114,7 +3271,14 @@ router.post("/promotions", requirePermission("promotions.write"), async (req: Au
 
 router.patch("/promotions/:id", requirePermission("promotions.write"), async (req: AuthRequest, res) => {
   try {
-    const { description, discountValue, maxUses, minBookingValue, isActive, validFrom, validUntil, audience, oneUsePerUser } = req.body as Record<string, any>;
+    const { description, discountValue, maxUses, minBookingValue, maxDiscountAmount, isActive, validFrom, validUntil, audience, oneUsePerUser } = req.body as Record<string, any>;
+    const existing = await db.query.promotionsTable.findFirst({ where: eq(promotionsTable.id, req.params.id) });
+    if (!existing) return res.status(404).json({ error: "Promotion not found" });
+    if ((discountValue !== undefined && (!validPromoWholeAmount(discountValue, 1) || discountValue == null ||
+        (existing.discountType === "percentage" && Number(discountValue) > 100))) ||
+        !validPromoWholeAmount(minBookingValue, 0) || !validPromoWholeAmount(maxDiscountAmount, 1)) {
+      return res.status(400).json({ error: "Enter a valid discount, minimum bill and maximum discount" });
+    }
     const update: Record<string, any> = { updatedAt: new Date() };
     if (description !== undefined) update.description = description?.trim() || null;
     if (discountValue !== undefined) update.discountValue = Number(discountValue);
@@ -3126,7 +3290,8 @@ router.patch("/promotions/:id", requirePermission("promotions.write"), async (re
     if (audience !== undefined) update.audience = audience;
     if (oneUsePerUser !== undefined) update.oneUsePerUser = oneUsePerUser;
     if (maxUses !== undefined) update.maxUses = maxUses == null ? null : Number(maxUses);
-    if (minBookingValue !== undefined) update.minBookingValue = minBookingValue ? Number(minBookingValue) : null;
+    if (minBookingValue !== undefined) update.minBookingValue = minBookingValue == null ? null : Number(minBookingValue);
+    if (maxDiscountAmount !== undefined) update.maxDiscountAmount = maxDiscountAmount == null ? null : Number(maxDiscountAmount);
     if (isActive !== undefined) update.isActive = Boolean(isActive);
     if (validFrom !== undefined) update.validFrom = validFrom ? new Date(validFrom) : null;
     if (validUntil !== undefined) update.validUntil = validUntil ? new Date(validUntil) : null;
@@ -3168,11 +3333,8 @@ router.post("/promotions/validate", requireAuth, async (req, res) => {
     if (promo.validFrom && promo.validFrom > now) return res.status(400).json({ error: "Promo code is not yet valid" });
     if (promo.validUntil && promo.validUntil < now) return res.status(400).json({ error: "Promo code has expired" });
     if (promo.maxUses && (promo.usedCount || 0) >= promo.maxUses) return res.status(400).json({ error: "Promo code has reached its usage limit" });
-    if (bookingValue && promo.minBookingValue && bookingValue < promo.minBookingValue) return res.status(400).json({ error: `Minimum booking value is Rs. ${promo.minBookingValue}` });
 
-    const discountAmount = promo.discountType === "percentage"
-      ? Math.round((bookingValue || 0) * promo.discountValue / 100)
-      : promo.discountValue;
+    const discountAmount = calculateBillingDiscount(promo, Number(bookingValue || 0));
 
     return res.json({ valid: true, promotion: promo, discountAmount });
   } catch (e) {

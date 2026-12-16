@@ -182,3 +182,15 @@ export function bookingBlocksTime(
   return requestedAt >= start - policy.bookingBeforeBufferMinutes * 60_000 &&
     requestedAt <= start + policy.bookingAfterBufferMinutes * 60_000;
 }
+
+export function bookingMonthBounds(now: Date): { start: Date; end: Date } {
+  const zone = getBookingTimeZone();
+  const parts = zonedParts(now, zone);
+  if (!parts) throw new Error("Unable to resolve the booking month");
+  const yearMonth = (year: number, month: number) =>
+    `${year}-${String(month).padStart(2, "0")}-01`;
+  const start = parseScheduledDateTime(yearMonth(parts.year, parts.month), "00:00", zone);
+  const end = parseScheduledDateTime(yearMonth(parts.year + Number(parts.month === 12), parts.month % 12 + 1), "00:00", zone);
+  if (!start || !end) throw new Error("Unable to resolve billing month boundaries");
+  return { start, end };
+}

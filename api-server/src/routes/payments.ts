@@ -10,6 +10,7 @@ import { notifyUser } from "../lib/notifications";
 import { createAdminNotification } from "../lib/adminNotifications";
 import { db } from "@workspace/db";
 import {
+  bookingPromoReimbursementsTable,
   commissionPaymentsTable,
   paymentAccountsTable,
   usersTable,
@@ -59,6 +60,21 @@ router.get("/me", requireAuthAllowCommissionRecovery, async (req: AuthRequest, r
     reservedCommission,
     availableToSubmit: Math.max(0, pendingCommission - reservedCommission),
   });
+});
+
+router.get("/promo-reimbursements", requireAuthAllowCommissionRecovery, async (req: AuthRequest, res) => {
+  if (req.user!.role !== "provider") return res.status(403).json({ error: "Provider account required" });
+  try {
+    const rows = await db.select({
+      status: bookingPromoReimbursementsTable.status,
+      amount: sql<number>`coalesce(sum(${bookingPromoReimbursementsTable.amount}), 0)`,
+    }).from(bookingPromoReimbursementsTable).where(eq(bookingPromoReimbursementsTable.providerId, req.user!.userId))
+      .groupBy(bookingPromoReimbursementsTable.status);
+    return res.json({ promoReimbursements: Object.fromEntries(rows.map(row => [row.status, Number(row.amount)])) });
+  } catch (error) {
+    logger.error({ err: error }, "provider promo reimbursements failed");
+    return res.status(500).json({ error: "Failed to load promo reimbursements" });
+  }
 });
 
 // SUBMIT a new commission payment

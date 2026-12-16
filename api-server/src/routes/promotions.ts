@@ -1,3 +1,4 @@
+import { calculateBillingDiscount } from "../domain/billingPromotions";
 import { hasPromoBookingRedemption, promoAudienceAllows } from "../lib/promotionEligibility";
 import { Router, type Response } from "express";
 import { logger } from "../lib/logger";
@@ -42,15 +43,7 @@ router.post("/validate", requireAuth, async (req: AuthRequest, res: Response) =>
       res.status(400).json({ error: "This promo has reached its usage limit" });
       return;
     }
-    if (promo.minBookingValue && bookingValue < promo.minBookingValue) {
-      res.status(400).json({
-        error: `Minimum booking value is Rs. ${promo.minBookingValue}`,
-      });
-      return;
-    }
-    const discount = promo.discountType === "fixed"
-      ? Math.min(promo.discountValue, bookingValue)
-      : Math.round((bookingValue * promo.discountValue) / 100);
+    const discount = calculateBillingDiscount(promo, bookingValue);
     res.json({
       promo: {
         id: promo.id,
@@ -58,6 +51,8 @@ router.post("/validate", requireAuth, async (req: AuthRequest, res: Response) =>
         description: promo.description,
         discountType: promo.discountType,
         discountValue: promo.discountValue,
+        minBookingValue: promo.minBookingValue,
+        maxDiscountAmount: promo.maxDiscountAmount,
       },
       discount,
       finalAmount: Math.max(0, bookingValue - discount),

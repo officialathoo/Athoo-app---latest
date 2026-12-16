@@ -1051,10 +1051,16 @@ export default function BookingDetailScreen() {
                 <Text style={styles.invoiceValue}>Rs. {Number((booking as any).visitCharge).toLocaleString()}</Text>
               </View>
             )}
+            {Number(booking.customerDiscountAmount || 0) > 0 && (
+              <View style={styles.invoiceRow}>
+                <Text style={styles.invoiceLabel}>Athoo promo discount</Text>
+                <Text style={[styles.invoiceValue, { color: theme.colors.success }]}>− Rs. {booking.customerDiscountAmount?.toLocaleString()}</Text>
+              </View>
+            )}
             <View style={[styles.invoiceRow, { marginTop: 4 }]}>
               <Text style={[styles.invoiceLabel, { fontWeight: "800", color: theme.colors.text, fontSize: 15 }]}>Total</Text>
               <Text style={[styles.invoiceValue, { fontWeight: "900", color: theme.colors.primary, fontSize: 16 }]}>
-                Rs. {((booking.price || 0) + ((booking as any).visitCharge || 0)).toLocaleString()}
+                Rs. {Math.max(0, (booking.price || 0) + (booking.visitCharge || 0) - (booking.customerDiscountAmount || 0)).toLocaleString()}
               </Text>
             </View>
             <Button

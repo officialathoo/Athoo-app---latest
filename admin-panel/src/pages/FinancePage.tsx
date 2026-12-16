@@ -1,3 +1,4 @@
+import { PromoReimbursementsSection } from "./PromoReimbursementsSection";
 import { useEffect, useMemo, useState } from "react";
 import { useLocation } from "wouter";
 import { api, currency, formatDate } from "@/lib/api";
@@ -16,7 +17,7 @@ interface ProviderDue {
   commissionLimit: number | null; isBlocked: boolean;
 }
 interface LedgerEntry {
-  id: string; entryType: "commission_received" | "provider_withdrawal" | "customer_refund" | "subscription_received";
+  id: string; entryType: "commission_received" | "provider_withdrawal" | "customer_refund" | "subscription_received" | "customer_promo_reimbursement";
   referenceType: string; referenceId: string; amount: number; paymentReference?: string | null;
   note?: string | null; occurredAt: string;
 }
@@ -25,7 +26,7 @@ interface FinanceSummary {
   providerDues: ProviderDue[];
   totals: {
     completedJobValue: number; commissionEarned: number; providerEarnings: number; completedBookings: number;
-    commissionReceived: number; withdrawalsPaid: number; refundsPaid: number; subscriptionRevenue: number;
+    commissionReceived: number; withdrawalsPaid: number; refundsPaid: number; promoReimbursementsPaid: number; subscriptionRevenue: number;
     pendingCommissionDues: number; blockedProviders: number;
   };
   queues: {
@@ -40,6 +41,7 @@ const LEDGER_LABEL: Record<string, string> = {
   provider_withdrawal: "Provider withdrawal",
   customer_refund: "Customer refund",
   subscription_received: "Subscription received",
+  customer_promo_reimbursement: "Customer promo reimbursement",
 };
 
 export function FinancePage() {
@@ -128,6 +130,7 @@ export function FinancePage() {
         <StatCard label="Withdrawals Paid" value={currency(totals?.withdrawalsPaid || 0)} icon={ArrowUpRight} iconColor="text-violet-600" iconBg="bg-violet-50" />
         <StatCard label="Refunds Paid" value={currency(totals?.refundsPaid || 0)} icon={RotateCcw} iconColor="text-rose-600" iconBg="bg-rose-50" />
         <StatCard label="Subscription Revenue" value={currency(totals?.subscriptionRevenue || 0)} icon={CheckCircle} iconColor="text-cyan-600" iconBg="bg-cyan-50" />
+        <StatCard label="Promo Reimbursements Paid" value={currency(totals?.promoReimbursementsPaid || 0)} icon={ArrowUpRight} iconColor="text-blue-600" iconBg="bg-blue-50" />
         <StatCard label="Blocked Providers" value={totals?.blockedProviders || 0} icon={AlertCircle} iconColor="text-red-600" iconBg="bg-red-50" />
       </div>
 
@@ -139,6 +142,8 @@ export function FinancePage() {
           </button>
         ))}
       </div>
+
+      <PromoReimbursementsSection onRecorded={() => void load()} />
 
       <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 flex items-center justify-between">
         <div><p className="text-sm font-semibold text-blue-800">Commission rate: {settings.commissionRate}%</p><p className="text-xs text-blue-600 mt-0.5">Default provider due limit: {currency(settings.defaultCommissionLimit)}</p></div>

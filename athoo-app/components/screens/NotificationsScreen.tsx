@@ -70,10 +70,11 @@ function periodKey(timestamp: string): PeriodKey {
 
 export function NotificationsScreen({ role }: { role: Role }) {
   const { theme } = useTheme();
-  const { translate: tr, formatNumber, textAlign, writingDirection } = useLang();
+  const { translate: tr, formatNumber, textAlign, writingDirection, isUrdu } = useLang();
   const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [filter, setFilter] = useState<Filter>("all");
+  const [expandedMessageId, setExpandedMessageId] = useState<string | null>(null);
 
   const accent = role === "provider" ? theme.colors.secondary : theme.colors.primary;
   const accentPressed = role === "provider" ? theme.colors.secondaryPressed : theme.colors.primaryPressed;
@@ -319,6 +320,8 @@ export function NotificationsScreen({ role }: { role: Role }) {
         renderItem={({ item: notification, index }) => {
               const visual = notificationVisual(notification.type, theme);
               const unread = !notification.read;
+              const showFullMessage = expandedMessageId === notification.id;
+              const canExpandMessage = notification.message.includes("\n") || notification.message.length > 110;
               return (
                 <AnimatedCard
                   key={notification.id}
@@ -359,11 +362,27 @@ export function NotificationsScreen({ role }: { role: Role }) {
                       </View>
 
                       <Text
-                        style={[styles.itemMessage, localizedText]}
-                        numberOfLines={2}
+                        style={[styles.itemMessage, showFullMessage ? { textAlign: "auto", writingDirection: "auto" } : localizedText]}
+                        numberOfLines={showFullMessage ? undefined : 2}
                       >
                         {notification.message}
                       </Text>
+
+                      {canExpandMessage && (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityState={{ expanded: showFullMessage }}
+                          hitSlop={8}
+                          onPress={(event) => {
+                            event.stopPropagation();
+                            setExpandedMessageId(showFullMessage ? null : notification.id);
+                          }}
+                        >
+                          <Text style={[styles.openHintText, { color: accent }, localizedText]}>
+                            {showFullMessage ? (isUrdu ? "کم دکھائیں" : "Show less") : (isUrdu ? "پورا پیغام پڑھیں" : "Read full message")}
+                          </Text>
+                        </Pressable>
+                      )}
 
                       <View style={styles.itemFooter}>
                         <View style={styles.openHint}>

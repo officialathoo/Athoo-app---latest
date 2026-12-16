@@ -16,7 +16,8 @@ test("booking completion calculates and persists one timed invoice transactional
   assert.match(bookings, /price: calculation\.serviceAmount/);
   assert.match(bookings, /bookingPublicId: booking\.publicId/);
   assert.match(bookings, /durationMinutes: calculation\.durationMinutes/);
-  assert.match(bookings, /commissionAmount: calculation\.commissionAmount/);
+  assert.match(bookings, /const netCommission = calculation\.commissionAmount - commissionDiscount/);
+  assert.match(bookings, /commissionAmount: netCommission/);
 });
 
 test("invoice screens use A4 output and the completed-job action opens the exact invoice", async () => {

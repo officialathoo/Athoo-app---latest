@@ -218,7 +218,7 @@ export default function BookServiceScreen() {
 
   const [promoCode, setPromoCode] = useState("");
   const [promoValidating, setPromoValidating] = useState(false);
-  const [appliedPromo, setAppliedPromo] = useState<{ code: string; discountType: "fixed" | "percentage"; discountValue: number; description: string | null } | null>(null);
+  const [appliedPromo, setAppliedPromo] = useState<{ code: string; estimatedDiscount: number; minBookingValue: number; description: string | null } | null>(null);
   const [promoError, setPromoError] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
@@ -469,7 +469,12 @@ export default function BookServiceScreen() {
       const estimatedBookingValue = offerVal + travelVal;
       const res = await api.validatePromo(code, estimatedBookingValue);
       if (res.promo) {
-        setAppliedPromo({ code: res.promo.code, discountType: res.promo.discountType, discountValue: res.promo.discountValue, description: res.promo.description });
+        setAppliedPromo({
+          code: res.promo.code,
+          estimatedDiscount: res.discount ?? 0,
+          minBookingValue: res.promo.minBookingValue ?? 0,
+          description: res.promo.description,
+        });
       } else {
         setPromoError("Invalid or expired promo code.");
       }
@@ -669,6 +674,7 @@ export default function BookServiceScreen() {
           scheduledDate: selectedDate,
           scheduledTime: selectedTime,
           customerOffer: parsedOffer && parsedOffer >= 100 ? parsedOffer : undefined,
+          promoCode: appliedPromo?.code,
           travellingCharge: parsedTravelCharge,
         });
         broadcastRequestIdRef.current = null;
@@ -1168,9 +1174,6 @@ export default function BookServiceScreen() {
               ))}
             </View>
 
-            {/* Promo codes are currently booking-bound for direct bookings only.
-                Broadcast conversion does not yet carry a promo snapshot. */}
-            {isDirectBooking ? (
             <View style={styles.promoSection}>
               <Text style={styles.fieldLabel}>Promo Code <Text style={styles.optionalTag}>(optional)</Text></Text>
               <View style={styles.promoRow}>
@@ -1213,9 +1216,11 @@ export default function BookServiceScreen() {
                 <View style={styles.promoSuccess}>
                   <Icon name="check-circle" size={15} color={theme.colors.success} />
                   <Text style={styles.promoSuccessText}>
-                    {appliedPromo.discountType === "fixed"
-                      ? `Rs. ${appliedPromo.discountValue.toLocaleString()} discount applied!`
-                      : `${appliedPromo.discountValue}% discount applied!`}
+                    {appliedPromo.estimatedDiscount > 0
+                      ? `Estimated savings Rs. ${appliedPromo.estimatedDiscount.toLocaleString()}`
+                      : appliedPromo.minBookingValue > 0
+                        ? `Promo applies on a final bill of Rs. ${appliedPromo.minBookingValue.toLocaleString()} or more`
+                        : "Promo attached. Savings will be calculated on the final bill."}
                     {appliedPromo.description ? `  · ${appliedPromo.description}` : ""}
                   </Text>
                 </View>
@@ -1227,19 +1232,11 @@ export default function BookServiceScreen() {
                 </View>
               ) : null}
             </View>
-            ) : null}
 
             <BookingPriceSummary
               hourlyRate={offerHourlyRate ? Number(offerHourlyRate) : 0}
               travelCharge={Number(travelCharge || 0)}
-              discount={isDirectBooking && appliedPromo
-                ? appliedPromo.discountType === "fixed"
-                  ? Math.min(
-                      Number(offerHourlyRate || 0) + Number(travelCharge || 0),
-                      appliedPromo.discountValue,
-                    )
-                  : Math.round(((Number(offerHourlyRate || 0) + Number(travelCharge || 0)) * appliedPromo.discountValue) / 100)
-                : 0}
+              discount={appliedPromo?.estimatedDiscount || 0}
               openOffer={!offerHourlyRate}
               title={isDirectBooking ? "Estimated booking total" : "Your broadcast offer"}
               testID="customer-booking-price-summary"
@@ -1280,15 +1277,13 @@ export default function BookServiceScreen() {
                   <Text style={[styles.summaryVal, { color: theme.colors.success }]}>Attached</Text>
                 </View>
               )}
-              {isDirectBooking && appliedPromo && (
+              {appliedPromo && (
                 <View style={styles.summaryRow}>
                   <Icon name="tag" size={13} color={theme.colors.success} />
                   <Text style={styles.summaryLbl}>Promo</Text>
                   <Text style={[styles.summaryVal, { color: theme.colors.success, fontWeight: "800" }]}>
-                    {appliedPromo.code} ·{" "}
-                    {appliedPromo.discountType === "fixed"
-                      ? `Rs. ${appliedPromo.discountValue.toLocaleString()} off`
-                      : `${appliedPromo.discountValue}% off`}
+                    {appliedPromo.code}{appliedPromo.estimatedDiscount > 0
+                      ? ` · estimated Rs. ${appliedPromo.estimatedDiscount.toLocaleString()} off` : ""}
                   </Text>
                 </View>
               )}

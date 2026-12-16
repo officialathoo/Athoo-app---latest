@@ -1,10 +1,12 @@
+import { calculateBillingDiscount } from "../domain/billingPromotions";
+import { getCommissionIncentive, recordBillingDiscountNotice } from "../lib/providerCommissionIncentives";
 import { hasPromoBookingRedemption, promoAudienceAllows, releaseBookingPromotion } from "../lib/promotionEligibility";
 import crypto from "crypto";
 import { rateLimit } from "../lib/rateLimits";
 import { logger } from "../lib/logger";
 import { Router, type Response } from "express";
 import { db } from "@workspace/db";
-import { bookingsTable, negotiationsTable, serviceCategoriesTable, usersTable, invoicesTable, promotionsTable } from "@workspace/db/schema";
+import { bookingPromoReimbursementsTable, bookingsTable, negotiationsTable, serviceCategoriesTable, usersTable, invoicesTable, promotionsTable } from "@workspace/db/schema";
 import { and, eq, inArray, desc, not, gte, gt, lt, lte, or, sql, isNull } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 import { getPlatformSettings } from "../lib/admin";
@@ -128,21 +130,6 @@ function normalizePromoCode(value: unknown): string {
   return code;
 }
 
-function calculatePromoDiscount(
-  discountType: string | null | undefined,
-  discountValue: number | null | undefined,
-  grossAmount: number,
-): number {
-  const gross = Math.max(0, Math.round(Number(grossAmount || 0)));
-  const value = Math.max(0, Number(discountValue || 0));
-  if (!gross || !value) return 0;
-  if (discountType === "fixed") return Math.min(gross, Math.round(value));
-  if (discountType === "percentage") {
-    return Math.min(gross, Math.round((gross * Math.min(100, value)) / 100));
-  }
-  return 0;
-}
-
 class PromoBookingError extends Error {
   constructor(
     readonly status: number,
@@ -184,6 +171,8 @@ function sanitizeBookingForViewer(
   if (!isProviderViewer && viewerRole !== "admin") {
     delete safeBooking.customerPhone;
     delete safeBooking.providerPhone;
+    delete safeBooking.providerIncentiveId;
+    delete safeBooking.commissionDiscountAmount;
   }
 
   if (isProviderViewer) {
@@ -231,8 +220,6 @@ async function completeBookingWithInvoice(args: {
   const settings = await getPlatformSettings({ fresh: true });
   const commissionRate = Number(settings.commissionRate || 0);
   const commissionIncludesVisitCharge = String(process.env.COMMISSION_INCLUDES_VISIT_CHARGE || "true").toLowerCase() !== "false";
-  const completedAt = new Date();
-
   return db.transaction(async (tx) => {
     // Serialize completion attempts for this booking. This protects the invoice,
     // commission ledger and provider counters from double-taps and retries.
@@ -263,6 +250,13 @@ async function completeBookingWithInvoice(args: {
       return { status: 400 as const, error: "Incorrect PIN. Ask the customer for the current 4-digit code." };
     }
 
+    await tx.execute(sql`SELECT id FROM users WHERE id = ${booking.providerId} FOR UPDATE`);
+    const provider = await tx.query.usersTable.findFirst({
+      where: eq(usersTable.id, booking.providerId),
+    });
+    if (!provider) return { status: 404 as const, error: "Provider not found" };
+
+    const completedAt = new Date();
     const calculation = calculateTimedInvoice({
       ratePerHour: booking.ratePerHour,
       visitCharge: booking.visitCharge,
@@ -272,20 +266,19 @@ async function completeBookingWithInvoice(args: {
       commissionRate,
       commissionIncludesVisitCharge,
     });
-    const promoDiscountAmount = calculatePromoDiscount(
-      booking.promoDiscountType,
-      booking.promoDiscountValue,
-      calculation.totalAmount,
-    );
+    const promoDiscountAmount = calculateBillingDiscount({
+      discountType: booking.promoDiscountType,
+      discountValue: booking.promoDiscountValue,
+      minBookingValue: booking.promoMinBookingValue,
+      maxDiscountAmount: booking.promoMaxDiscountAmount,
+    }, calculation.totalAmount);
     const customerTotalAmount = Math.max(0, calculation.totalAmount - promoDiscountAmount);
+    const incentive = await getCommissionIncentive(tx, provider.id, completedAt, calculation.totalAmount, calculation.commissionAmount);
+    const commissionDiscount = incentive?.discount ?? 0;
+    const netCommission = calculation.commissionAmount - commissionDiscount;
+    const providerAmount = calculation.providerAmount + commissionDiscount;
 
-    await tx.execute(sql`SELECT id FROM users WHERE id = ${booking.providerId} FOR UPDATE`);
-    const provider = await tx.query.usersTable.findFirst({
-      where: eq(usersTable.id, booking.providerId),
-    });
-    if (!provider) return { status: 404 as const, error: "Provider not found" };
-
-    const nextPending = Number(provider.pendingCommission || 0) + calculation.commissionAmount;
+    const nextPending = Number(provider.pendingCommission || 0) + netCommission;
     const commissionLimit = providerCommissionLimit(provider, settings, completedAt.getTime());
     const shouldBlock = nextPending > 0 && nextPending >= commissionLimit;
     const preserveExistingBlock = Boolean(provider.isBlocked && provider.blockedReason !== COMMISSION_LIMIT_REASON);
@@ -297,8 +290,11 @@ async function completeBookingWithInvoice(args: {
         completePinExpiresAt: null,
         price: calculation.serviceAmount,
         commissionRate: calculation.commissionRate,
-        commissionAmount: calculation.commissionAmount,
-        providerAmount: calculation.providerAmount,
+        commissionAmount: netCommission,
+        commissionDiscountAmount: commissionDiscount,
+        customerDiscountAmount: promoDiscountAmount,
+        providerIncentiveId: incentive?.rule.id ?? null,
+        providerAmount,
         jobCompletedAt: completedAt,
         updatedAt: completedAt,
       })
@@ -320,7 +316,7 @@ async function completeBookingWithInvoice(args: {
 
     await tx.update(usersTable).set({
       totalJobs: Number(provider.totalJobs || 0) + 1,
-      totalCommission: Number(provider.totalCommission || 0) + calculation.commissionAmount,
+      totalCommission: Number(provider.totalCommission || 0) + netCommission,
       pendingCommission: nextPending,
       commissionThresholdMask: await recordCommissionThresholds(tx, provider, nextPending, commissionLimit, false),
       isBlocked: preserveExistingBlock || shouldBlock,
@@ -367,10 +363,33 @@ async function completeBookingWithInvoice(args: {
         visitCharge: calculation.visitCharge,
         platformFee: 0,
         discountAmount: promoDiscountAmount,
+        athooPromoSubsidy: promoDiscountAmount,
         totalAmount: customerTotalAmount,
-        commissionAmount: calculation.commissionAmount,
-        providerAmount: calculation.providerAmount,
+        commissionAmount: netCommission,
+        commissionDiscountAmount: commissionDiscount,
+        providerAmount,
         status: "issued",
+      });
+    }
+
+    if (incentive) {
+      await recordBillingDiscountNotice(tx, {
+        kind: "commission", userId: provider.id, bookingId: booking.id,
+        bookingLabel: booking.publicId || booking.id,
+        percent: incentive.rule.discountPercent, discount: commissionDiscount, amountDue: netCommission,
+      });
+    }
+
+    if (booking.promoUsageReservedAt && promoDiscountAmount === 0) {
+      await releaseBookingPromotion(tx, booking.id, completedAt);
+    }
+    if (promoDiscountAmount > 0) {
+      await tx.insert(bookingPromoReimbursementsTable).values({
+        bookingId: booking.id, providerId: provider.id, amount: promoDiscountAmount,
+      });
+      await recordBillingDiscountNotice(tx, {
+        kind: "customer", userId: booking.customerId, bookingId: booking.id,
+        bookingLabel: booking.publicId || booking.id, discount: promoDiscountAmount, amountDue: customerTotalAmount,
       });
     }
 
@@ -723,6 +742,8 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       code: string;
       discountType: string;
       discountValue: number;
+      minBookingValue: number | null;
+      maxDiscountAmount: number | null;
     } | null = null;
 
     if (normalizedPromoCode) {
@@ -730,7 +751,6 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
         where: eq(promotionsTable.code, normalizedPromoCode),
       });
       const now = new Date();
-      const estimatedBookingValue = Math.max(0, Number(parsedPrice || 0) + Number(visitCharge || 0));
 
       if (!promo || !promo.isActive) {
         throw new PromoBookingError(404, "Invalid or expired promo code", "PROMO_NOT_AVAILABLE");
@@ -747,13 +767,6 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       if (promo.maxUses != null && Number(promo.usedCount || 0) >= promo.maxUses) {
         throw new PromoBookingError(409, "This promo has reached its usage limit", "PROMO_USAGE_LIMIT");
       }
-      if (promo.minBookingValue && estimatedBookingValue < promo.minBookingValue) {
-        throw new PromoBookingError(
-          400,
-          `Minimum booking value is Rs. ${promo.minBookingValue}`,
-          "PROMO_MIN_BOOKING_VALUE",
-        );
-      }
       if (
         !["fixed", "percentage"].includes(promo.discountType) ||
         !Number.isFinite(Number(promo.discountValue)) ||
@@ -768,6 +781,8 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
         code: promo.code,
         discountType: promo.discountType,
         discountValue: Number(promo.discountValue),
+        minBookingValue: promo.minBookingValue,
+        maxDiscountAmount: promo.maxDiscountAmount,
       };
     }
 
@@ -803,6 +818,8 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       promoCode: promoSnapshot?.code || null,
       promoDiscountType: promoSnapshot?.discountType || null,
       promoDiscountValue: promoSnapshot?.discountValue || null,
+      promoMinBookingValue: promoSnapshot?.minBookingValue ?? null,
+      promoMaxDiscountAmount: promoSnapshot?.maxDiscountAmount ?? null,
       promoUsageReservedAt: promoSnapshot ? bookingCreatedAt : null,
       promoUsageReleasedAt: null,
       pickedLat: parsedPickedLat,
@@ -864,10 +881,16 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       }
 
       if (promoSnapshot) {
-        const [lockedPromo] = await tx.select({ audience: promotionsTable.audience, once: promotionsTable.oneUsePerUser })
+        const [lockedPromo] = await tx.select({
+          audience: promotionsTable.audience, once: promotionsTable.oneUsePerUser,
+          min: promotionsTable.minBookingValue, cap: promotionsTable.maxDiscountAmount,
+        })
           .from(promotionsTable).where(eq(promotionsTable.id, promoSnapshot.id)).for("update");
         if (!lockedPromo || !promoAudienceAllows(lockedPromo.audience, req.user!.role)) {
           throw new PromoBookingError(403, "This promo is unavailable for your account type", "PROMO_AUDIENCE_MISMATCH");
+        }
+        if (lockedPromo.min !== promoSnapshot.minBookingValue || lockedPromo.cap !== promoSnapshot.maxDiscountAmount) {
+          throw new PromoBookingError(409, "The promo terms changed. Please apply the code again.", "PROMO_TERMS_CHANGED");
         }
         if (lockedPromo.once && await hasPromoBookingRedemption(tx, promoSnapshot.id, userId, insertedBooking.id)) {
           throw new PromoBookingError(409, "You have already used this promo code", "PROMO_ALREADY_USED");
@@ -882,7 +905,6 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
             eq(promotionsTable.code, promoSnapshot.code),
             eq(promotionsTable.discountType, promoSnapshot.discountType),
             eq(promotionsTable.discountValue, promoSnapshot.discountValue),
-            or(isNull(promotionsTable.minBookingValue), lte(promotionsTable.minBookingValue, Math.max(0, Number(parsedPrice || 0) + Number(visitCharge || 0)))),
             eq(promotionsTable.isActive, true),
             or(isNull(promotionsTable.validFrom), lte(promotionsTable.validFrom, bookingCreatedAt)),
             or(isNull(promotionsTable.validUntil), gte(promotionsTable.validUntil, bookingCreatedAt)),
@@ -1646,10 +1668,11 @@ router.post("/:id/mark-paid", requireAuth, async (req: AuthRequest, res: Respons
       return;
     }
     if (updated) {
+      const paidAmount = Math.max(0, Number(updated.price || 0) + Number(updated.visitCharge || 0) - updated.customerDiscountAmount);
       notifyUser({
         userId: updated.providerId,
         title: "Payment Confirmed",
-        body: `${updated.customerName} confirmed cash payment of Rs. ${updated.price || 0} for ${updated.service}.`,
+        body: `${updated.customerName} confirmed cash payment of Rs. ${paidAmount} for ${updated.service}.`,
         type: "booking",
         link: `/bookings/${updated.id}`,
         data: { bookingId: updated.id },
@@ -1665,7 +1688,7 @@ router.post("/:id/mark-paid", requireAuth, async (req: AuthRequest, res: Respons
         action: "booking.marked_paid",
         target: "booking",
         targetId: updated.id,
-        details: { providerId: updated.providerId, amount: updated.price ?? null },
+        details: { providerId: updated.providerId, amount: paidAmount },
         ip: req.ip ?? null,
       });
     }
@@ -1701,6 +1724,8 @@ router.post("/:id/mark-received", requireAuth, async (req: AuthRequest, res: Res
         .returning();
       if (!changed) return null;
       await tx.update(invoicesTable).set({ status: "paid", updatedAt: new Date() }).where(eq(invoicesTable.bookingId, changed.id));
+      await tx.update(bookingPromoReimbursementsTable).set({ status: "payable", availableAt: changed.receivedAt })
+        .where(and(eq(bookingPromoReimbursementsTable.bookingId, changed.id), eq(bookingPromoReimbursementsTable.status, "awaiting_receipt")));
       return changed;
     });
     if (!updated) {

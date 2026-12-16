@@ -1,3 +1,4 @@
+import { CommissionIncentivesSection } from "./CommissionIncentivesSection";
 import { useState } from "react";
 import { api } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
@@ -12,6 +13,7 @@ interface Promotion {
   discountType: "percentage" | "fixed";
   discountValue: number;
   minBookingValue?: number | null;
+  maxDiscountAmount?: number | null;
   maxUses?: number | null;
   usedCount: number;
   validFrom?: string | null;
@@ -29,6 +31,7 @@ interface FormData {
   discountType: "percentage" | "fixed";
   discountValue: string;
   minBookingValue: string;
+  maxDiscountAmount: string;
   maxUses: string;
   validFrom: string;
   validUntil: string;
@@ -39,8 +42,8 @@ interface FormData {
 
 const EMPTY: FormData = {
   code: "", description: "", discountType: "percentage",
-  discountValue: "", minBookingValue: "", maxUses: "",
-  validFrom: "", validUntil: "", isActive: true, audience: "both", oneUsePerUser: true,
+  discountValue: "", minBookingValue: "", maxDiscountAmount: "", maxUses: "",
+  validFrom: "", validUntil: "", isActive: true, audience: "customer", oneUsePerUser: true,
 };
 
 function toForm(p: Promotion): FormData {
@@ -50,6 +53,7 @@ function toForm(p: Promotion): FormData {
     discountType: p.discountType,
     discountValue: String(p.discountValue),
     minBookingValue: p.minBookingValue != null ? String(p.minBookingValue) : "",
+    maxDiscountAmount: p.maxDiscountAmount != null ? String(p.maxDiscountAmount) : "",
     maxUses: p.maxUses != null ? String(p.maxUses) : "",
     validFrom: p.validFrom ? p.validFrom.split("T")[0] : "",
     validUntil: p.validUntil ? p.validUntil.split("T")[0] : "",
@@ -157,6 +161,14 @@ function PromotionModal({ mode, initial, onClose, onSave, saving }: {
             </div>
           </div>
 
+          <label className="block text-sm font-medium text-slate-700">
+            Maximum discount (Rs.)
+            <input type="number" min="1" step="1"
+              className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2"
+              placeholder="Leave blank for no cap"
+              value={form.maxDiscountAmount} onChange={e => set("maxDiscountAmount", e.target.value)} />
+          </label>
+
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="text-xs font-medium text-slate-700 mb-1 block">Valid From</label>
@@ -241,7 +253,7 @@ export function PromotionsPage() {
   });
 
   const createMut = useMutation({
-    mutationFn: (d: FormData) => api("/api/admin/promotions", { method: "POST", body: JSON.stringify({ ...d, discountValue: Number(d.discountValue), minBookingValue: d.minBookingValue ? Number(d.minBookingValue) : undefined, maxUses: d.maxUses ? Number(d.maxUses) : null }) }),
+    mutationFn: (d: FormData) => api("/api/admin/promotions", { method: "POST", body: JSON.stringify({ ...d, discountValue: Number(d.discountValue), minBookingValue: d.minBookingValue ? Number(d.minBookingValue) : null, maxDiscountAmount: d.maxDiscountAmount ? Number(d.maxDiscountAmount) : null, maxUses: d.maxUses ? Number(d.maxUses) : null }) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["promotions"] });
       setModal(null);
@@ -253,7 +265,7 @@ export function PromotionsPage() {
 
   const updateMut = useMutation({
     mutationFn: ({ id, d }: { id: string; d: FormData }) =>
-      api(`/api/admin/promotions/${id}`, { method: "PATCH", body: JSON.stringify({ ...d, discountValue: Number(d.discountValue), minBookingValue: d.minBookingValue ? Number(d.minBookingValue) : undefined, maxUses: d.maxUses ? Number(d.maxUses) : null }) }),
+      api(`/api/admin/promotions/${id}`, { method: "PATCH", body: JSON.stringify({ ...d, discountValue: Number(d.discountValue), minBookingValue: d.minBookingValue ? Number(d.minBookingValue) : null, maxDiscountAmount: d.maxDiscountAmount ? Number(d.maxDiscountAmount) : null, maxUses: d.maxUses ? Number(d.maxUses) : null }) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["promotions"] });
       setModal(null);
@@ -303,7 +315,7 @@ export function PromotionsPage() {
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">Promotions & Promo Codes</h2>
-          <p className="text-sm text-slate-500 mt-0.5">Create and manage discount codes for customers</p>
+          <p className="text-sm text-slate-500 mt-0.5">Manage final booking discounts and provider commission incentives</p>
         </div>
         {canWrite ? (
           <button
@@ -320,6 +332,8 @@ export function PromotionsPage() {
       {error && (
         <div className="bg-red-50 border border-red-200 rounded-xl p-4 text-red-700 text-sm">{error}</div>
       )}
+
+      <CommissionIncentivesSection />
 
       <label className="inline-flex items-center gap-2 text-sm text-slate-600">
         <input type="checkbox" checked={activeOnly} onChange={(event) => setActiveOnly(event.target.checked)} />
@@ -374,6 +388,7 @@ export function PromotionsPage() {
                     <span className="text-slate-500">Discount</span>
                     <span className="font-semibold text-slate-900">
                       {promo.discountType === "percentage" ? `${promo.discountValue}%` : `Rs. ${promo.discountValue}`} off
+                    {promo.maxDiscountAmount != null ? ` · up to Rs. ${promo.maxDiscountAmount.toLocaleString()}` : ""}
                     </span>
                   </div>
                   {promo.minBookingValue && (

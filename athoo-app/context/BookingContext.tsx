@@ -53,6 +53,8 @@ export interface Booking {
   paidAt?: string | null;
   receivedAt?: string | null;
   commissionAmount?: number | null;
+  commissionDiscountAmount?: number | null;
+  customerDiscountAmount?: number | null;
   providerAmount?: number | null;
   ratePerHour?: number | null;
   visitCharge?: number | null;

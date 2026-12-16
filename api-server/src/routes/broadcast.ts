@@ -1,3 +1,4 @@
+import { BroadcastPromotionError, claimBroadcastPromo, prepareBroadcastPromo } from "../lib/promotionEligibility";
 import { providerCommissionLimit } from "../domain/commissionDeadline";
 import { getProviderSchedule, scheduleAllowsSlot } from "../lib/providerAvailability";
 import { bookingBlocksTime, bookingWindowError, parseScheduledDateTime, type BookingSlot } from "../domain/booking-schedule";
@@ -8,6 +9,7 @@ import { Router, type Response } from "express";
 import { db } from "@workspace/db";
 import {
   broadcastRequestsTable,
+  broadcastPromotionIntentsTable,
   broadcastResponsesTable,
   broadcastOfferEventsTable,
   bookingsTable,
@@ -402,10 +404,13 @@ async function finalizeAcceptedBroadcast(
       : response.providerTravellingCharge ?? request.travellingCharge ?? 0,
   ));
 
+  const bookingPromo = await claimBroadcastPromo(tx, request.id, request.customerId);
+
   const [booking] = await tx.insert(bookingsTable).values({
     id: generateId(),
     publicId: generatePublicId(),
     clientRequestId: `broadcast:${request.id}`,
+    ...bookingPromo,
     customerId: request.customerId,
     customerName: customer.name,
     customerPhone: customer.phone,
@@ -635,6 +640,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       customerOffer,
       travellingCharge,
       clientRequestId,
+      promoCode,
     } = req.body;
 
     if (!service || !serviceLabel || !address || !scheduledDate || !scheduledTime || !clientRequestId) {
@@ -744,14 +750,15 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       expiresAt: broadcastExpiry(settings.broadcastTTLMinutes),
     };
 
-    const concurrentBlock = await db.transaction(async (tx) => {
+    const creation = await db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`active-work:${userId}`}, 0))`);
       const block = await getCustomerActiveWorkBlock(userId, tx);
-      if (block.blocked) return block;
+      if (block.blocked) return { block };
       await tx.insert(broadcastRequestsTable).values(request);
-      return null;
+      const hasPromotion = await prepareBroadcastPromo(tx, request.id, userId, promoCode);
+      return { hasPromotion };
     });
-    if (concurrentBlock) { res.status(409).json(activeWorkHttpPayload(concurrentBlock)); return; }
+    if (creation.block) { res.status(409).json(activeWorkHttpPayload(creation.block)); return; }
 
     const deliverySummary = {
       candidateCount: 0,
@@ -907,9 +914,9 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       );
     }
 
-    res.json({ request, delivery: deliverySummary });
+    res.json({ request: { ...request, hasPromotion: creation.hasPromotion }, delivery: deliverySummary });
   } catch (e: any) {
-    if (e instanceof LocationIntegrityError) {
+    if (e instanceof LocationIntegrityError || e instanceof BroadcastPromotionError) {
       res.status(e.status).json({ error: e.message, code: e.code });
       return;
     }
@@ -1244,7 +1251,11 @@ router.get("/:id", requireAuth, async (req: AuthRequest, res: Response) => {
       };
     });
 
-    res.json({ request: { ...request, responses: enrichedResponses } });
+    const hasPromotion = role === "customer" && request.status === "open"
+      ? Boolean(await db.query.broadcastPromotionIntentsTable.findFirst({
+          columns: { broadcastId: true }, where: eq(broadcastPromotionIntentsTable.broadcastId, request.id),
+        })) : false;
+    res.json({ request: { ...request, responses: enrichedResponses, hasPromotion } });
   } catch (e) {
     logger.error({ err: e }, "broadcast get error");
     res.status(500).json({ error: "Failed to load broadcast request" });
@@ -1509,12 +1520,35 @@ router.post("/:id/respond", requireAuth, async (req: AuthRequest, res: Response)
     }
     res.status(result.duplicate ? 200 : 201).json({ response: result.response, accepted: false, duplicate: result.duplicate });
   } catch (e) {
-    if (e instanceof BroadcastFlowError) {
+    if (e instanceof BroadcastFlowError || e instanceof BroadcastPromotionError) {
       res.status(e.status).json({ error: e.message, code: e.code });
       return;
     }
     logger.error({ err: e }, "broadcast respond error");
     res.status(500).json({ error: "Failed to respond to broadcast request" });
+  }
+});
+
+router.delete("/:id/promotion", requireAuth, async (req: AuthRequest, res: Response) => {
+  if (req.user!.role !== "customer") return void res.status(403).json({ error: "Customer account required" });
+  try {
+    const requestId = String(req.params.id);
+    await db.transaction(async tx => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`broadcast:${requestId}`}, 0))`);
+      const request = await tx.query.broadcastRequestsTable.findFirst({
+        where: and(eq(broadcastRequestsTable.id, requestId), eq(broadcastRequestsTable.customerId, req.user!.userId)),
+      });
+      if (!request) throw new BroadcastFlowError(404, "BROADCAST_NOT_FOUND", "Broadcast request not found");
+      if (request.status !== "open" || isExpiredBroadcast(request)) {
+        throw new BroadcastFlowError(409, "BROADCAST_NOT_AVAILABLE", "Only an open request can be changed");
+      }
+      await tx.delete(broadcastPromotionIntentsTable).where(eq(broadcastPromotionIntentsTable.broadcastId, requestId));
+    });
+    res.json({ hasPromotion: false });
+  } catch (error) {
+    if (error instanceof BroadcastFlowError) return void res.status(error.status).json({ error: error.message, code: error.code });
+    logger.error({ err: error }, "broadcast promotion removal failed");
+    res.status(500).json({ error: "Failed to remove the promo" });
   }
 });
 
@@ -1567,7 +1601,7 @@ router.post("/:id/select/:responseId", requireAuth, async (req: AuthRequest, res
       duplicate: outcome.duplicate,
     });
   } catch (e) {
-    if (e instanceof BroadcastFlowError) {
+    if (e instanceof BroadcastFlowError || e instanceof BroadcastPromotionError) {
       res.status(e.status).json({ error: e.message, code: e.code });
       return;
     }
