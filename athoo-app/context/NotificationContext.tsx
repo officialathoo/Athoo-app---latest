@@ -633,7 +633,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         if (!mounted) return;
 
         const openResponse = (response: any) => {
-          if (!user || !currentRole) return;
+          if (!mounted || !user || !currentRole) return;
           if (Date.now() < notificationNavigationArmedAtRef.current) return;
 
           const request = response?.notification?.request;
@@ -659,21 +659,10 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
           });
         };
 
-        // Cold-start navigation is checked exactly once after initial auth
-        // restoration. If the first resolved state is signed out, consume and
-        // clear any cached Android response so a later manual login always opens
-        // Home rather than an old Notifications destination.
-        if (!coldStartCheckedRef.current) {
-          coldStartCheckedRef.current = true;
-          const lastResponse = await Notifications.getLastNotificationResponseAsync();
-          if (user && currentRole && lastResponse) {
-            notificationNavigationArmedAtRef.current = Date.now();
-            openResponse(lastResponse);
-          }
-          await (Notifications as any).clearLastNotificationResponseAsync?.().catch(() => undefined);
-        }
-
         if (user && currentRole) {
+          if (!coldStartCheckedRef.current) {
+            notificationNavigationArmedAtRef.current = Date.now();
+          }
           receivedSubscription = Notifications.addNotificationReceivedListener((notification: any) => {
             const content = notification?.request?.content;
             if (!content) return;
@@ -691,6 +680,18 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
             });
           });
           responseSubscription = Notifications.addNotificationResponseReceivedListener(openResponse);
+        }
+
+        // Listen before reading the cached response so a tap during startup
+        // reaches the same deduplicated handler. A retired effect leaves the
+        // cached response for its replacement to consume.
+        if (!coldStartCheckedRef.current) {
+          const lastResponse = await Notifications.getLastNotificationResponseAsync();
+          if (!mounted) return;
+          coldStartCheckedRef.current = true;
+          if (lastResponse) openResponse(lastResponse);
+          // Clear signed-out launches as well so a later login opens Home.
+          await (Notifications as any).clearLastNotificationResponseAsync?.().catch(() => undefined);
         }
       } catch {}
     })();

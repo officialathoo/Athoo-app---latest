@@ -45,6 +45,14 @@ test("notification navigation has one owner and supports cold starts", () => {
   assert.match(notificationContext, /addNotificationResponseReceivedListener\(openResponse\)/);
 });
 
+test("cold-start notification taps are captured during the native read and consumed only by a live effect", () => {
+  const subscribe = notificationContext.indexOf("addNotificationResponseReceivedListener(openResponse)");
+  const read = notificationContext.indexOf("await Notifications.getLastNotificationResponseAsync()");
+  assert.ok(subscribe >= 0 && read > subscribe);
+  assert.match(notificationContext.slice(read), /getLastNotificationResponseAsync\(\);\s+if \(!mounted\) return;\s+coldStartCheckedRef\.current = true;/);
+  assert.match(notificationContext, /const openResponse = \(response: any\) => \{\s+if \(!mounted \|\| !user \|\| !currentRole\) return;/);
+});
+
 test("push tokens are validated and stale devices are removed", () => {
   assert.match(authRoutes, /INVALID_PUSH_TOKEN/);
   assert.match(push, /DeviceNotRegistered/);
