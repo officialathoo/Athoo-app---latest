@@ -145,6 +145,12 @@ async function handleMissedCall(call: {
   callerName?: string | null;
   service?: string | null;
 }): Promise<void> {
+  incomingCallCache.delete(call.callerId);
+  incomingCallCache.delete(call.receiverId);
+  clearCallAudio(call.id);
+  const endedCall = { ...call, status: "ended", endedAt: new Date() };
+  emitToUser(call.callerId, "call:ended", { call: endedCall });
+  emitToUser(call.receiverId, "call:ended", { call: endedCall });
   try {
     let chatLink: string | undefined;
     const chat = await db.query.chatsTable.findFirst({
@@ -543,8 +549,19 @@ router.get("/incoming", requireAuth, async (req: AuthRequest, res: Response) => 
 
 router.get("/:callId/status", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const call = await getAuthorizedCall(req.params.callId as string, req.user!.userId, res);
+    let call = await getAuthorizedCall(req.params.callId as string, req.user!.userId, res);
     if (!call) return;
+    if (call.status === "ringing" && (!call.createdAt || Date.now() - call.createdAt.getTime() >= RINGING_CALL_TTL_MS)) {
+      const [expired] = await db.update(callsTable).set({ status: "ended", endedAt: new Date() })
+        .where(and(eq(callsTable.id, call.id), eq(callsTable.status, "ringing"))).returning();
+      if (expired) {
+        void handleMissedCall(expired);
+        call = expired;
+      } else {
+        call = await getAuthorizedCall(call.id, req.user!.userId, res);
+        if (!call) return;
+      }
+    }
     res.setHeader("Cache-Control", "private, no-store");
     res.json({ call });
   } catch (error) {

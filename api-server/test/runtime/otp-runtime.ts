@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { pool } from "@workspace/db";
+import { db, pool } from "@workspace/db";
+import { bookingsTable, promotionsTable, usersTable } from "@workspace/db/schema";
+import { eq } from "drizzle-orm";
+import { getProviderActiveWorkBlock, lockActiveWorkSubjects } from "../../src/lib/businessRules";
 import { withBookingSweepLock } from "../../src/lib/bookingSweepLock";
 import { sweepCommissionDeadlines } from "../../src/lib/commissionDeadline";
-import { COMMISSION_OVERDUE_REASON } from "../../src/domain/commissionDeadline";
+import { COMMISSION_LIMIT_REASON, COMMISSION_OVERDUE_REASON } from "../../src/domain/commissionDeadline";
 import { claimExpiredNegotiations } from "../../src/lib/negotiationExpiry";
 import { commitPasswordReset } from "../../src/lib/passwordReset";
 import { reserveAuthenticationOtp } from "../../src/lib/otpReservation";
 import { deliverAuthenticationOtp } from "../../src/lib/otpDelivery";
+import { sweepCommissionLimits } from "../../src/lib/commissionLimits";
+import { hasPromoBookingRedemption, releaseBookingPromotion } from "../../src/lib/promotionEligibility";
 
 after(() => pool.end());
 
@@ -250,4 +255,86 @@ test("commission age survives partial payment and concurrent sweeps queue each d
     [userId],
   );
   assert.deepEqual(cleared, { commission_outstanding_since: null, commission_reminder_stage: 0 });
+});
+
+test("competing confirmations serialize per provider while unrelated time slots stay available", async () => {
+  const bookingDate = "2027-01-04";
+  const providerId = "window-provider";
+  const firstCustomer = "window-customer";
+  const secondCustomer = "window-customer-2";
+  await db.insert(usersTable).values([
+    { id: providerId, name: "Window Provider", phone: "03000000201", role: "provider", publicId: "PW00201", isAvailable: true },
+    { id: firstCustomer, name: "Window Customer", phone: "03000000202", role: "customer", publicId: "CW00202" },
+    { id: secondCustomer, name: "Window Customer 2", phone: "03000000203", role: "customer", publicId: "CW00203" },
+  ]);
+  await db.insert(bookingsTable).values([firstCustomer, secondCustomer, firstCustomer].map((customerId, index) => ({
+    id: `window-booking-${index}`,
+    providerId, providerName: "Window Provider", providerPhone: "03000000201",
+    customerId, customerName: "Window Customer", customerPhone: "03000000202",
+    service: "Cleaning", address: "Test address",
+    scheduledDate: bookingDate, scheduledTime: index === 2 ? "3:45 PM" : "5:00 PM", status: "pending",
+  })));
+
+  async function confirm(id: string, scheduledTime: string): Promise<boolean> {
+    return db.transaction(async tx => {
+      await lockActiveWorkSubjects(tx, providerId);
+      const conflict = await getProviderActiveWorkBlock(providerId, {
+        excludeBookingId: id, slot: { scheduledDate: bookingDate, scheduledTime },
+      }, tx);
+      if (conflict.blocked) return false;
+      await tx.update(bookingsTable).set({ status: "accepted" }).where(eq(bookingsTable.id, id));
+      return true;
+    });
+  }
+
+  const overlap = await Promise.all([confirm("window-booking-0", "5:00 PM"), confirm("window-booking-1", "5:00 PM")]);
+  assert.equal(overlap.filter(Boolean).length, 1);
+  assert.equal(await confirm("window-booking-2", "3:45 PM"), true);
+  assert.equal((await db.query.usersTable.findFirst({ where: eq(usersTable.id, providerId) }))?.isAvailable, true);
+  assert.equal((await getProviderActiveWorkBlock(providerId, {
+    slot: { scheduledDate: bookingDate, scheduledTime: "6:30 PM" },
+  })).code, "OUTSIDE_WORKING_HOURS");
+});
+
+test("commission threshold notices are durable and the limit does not interrupt active work", async () => {
+  const providerId = "window-provider";
+  await db.update(usersTable).set({ pendingCommission: 1200, commissionLimit: 1000, commissionThresholdMask: 0 })
+    .where(eq(usersTable.id, providerId));
+  await db.update(bookingsTable).set({ status: "in_progress", jobStartedAt: new Date() })
+    .where(eq(bookingsTable.id, "window-booking-2"));
+  await sweepCommissionLimits();
+  await sweepCommissionLimits();
+  const before = await db.query.usersTable.findFirst({ where: eq(usersTable.id, providerId) });
+  assert.equal(before?.isBlocked, false);
+  assert.equal(before?.commissionThresholdMask, 15);
+  const { rows } = await pool.query(
+    "SELECT (payload->>'threshold')::int AS threshold FROM background_jobs WHERE name = 'commission.limit-notice' AND payload->>'userId' = $1 ORDER BY threshold",
+    [providerId],
+  );
+  assert.deepEqual(rows.map(row => row.threshold), [50, 75, 90, 100]);
+  await db.update(bookingsTable).set({ status: "completed" }).where(eq(bookingsTable.id, "window-booking-2"));
+  await sweepCommissionLimits();
+  const after = await db.query.usersTable.findFirst({ where: eq(usersTable.id, providerId) });
+  assert.equal(after?.isBlocked, true);
+  assert.equal(after?.blockedReason, COMMISSION_LIMIT_REASON);
+  await db.update(usersTable).set({ pendingCommission: 100 }).where(eq(usersTable.id, providerId));
+  await sweepCommissionLimits();
+  assert.equal((await db.query.usersTable.findFirst({ where: eq(usersTable.id, providerId) }))?.isBlocked, true);
+  await db.update(usersTable).set({ pendingCommission: 0 }).where(eq(usersTable.id, providerId));
+  await sweepCommissionLimits();
+  assert.equal((await db.query.usersTable.findFirst({ where: eq(usersTable.id, providerId) }))?.isBlocked, false);
+});
+
+test("booking promotion redemption releases inventory exactly once on cancellation", async () => {
+  await db.insert(promotionsTable).values({
+    id: "window-promotion", code: "WINDOW-PROMO", createdBy: "window-provider",
+    discountValue: 15, maxUses: 1, usedCount: 1, audience: "customer", oneUsePerUser: true,
+  });
+  await db.update(bookingsTable).set({ status: "cancelled", promotionId: "window-promotion", promoUsageReservedAt: new Date() })
+    .where(eq(bookingsTable.id, "window-booking-0"));
+  assert.equal(await hasPromoBookingRedemption(db, "window-promotion", "window-customer"), true);
+  const release = () => db.transaction(tx => releaseBookingPromotion(tx, "window-booking-0", new Date()));
+  await Promise.all([release(), release()]);
+  assert.equal(await hasPromoBookingRedemption(db, "window-promotion", "window-customer"), false);
+  assert.equal((await db.query.promotionsTable.findFirst({ where: eq(promotionsTable.id, "window-promotion") }))?.usedCount, 0);
 });

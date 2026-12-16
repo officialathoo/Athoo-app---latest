@@ -1,3 +1,4 @@
+import { hasPromoBookingRedemption, promoAudienceAllows } from "../lib/promotionEligibility";
 import { Router, type Response } from "express";
 import { logger } from "../lib/logger";
 import { db } from "@workspace/db";
@@ -21,6 +22,12 @@ router.post("/validate", requireAuth, async (req: AuthRequest, res: Response) =>
     if (!promo || !promo.isActive) {
       res.status(404).json({ error: "Invalid or expired promo code" });
       return;
+    }
+    if (!promoAudienceAllows(promo.audience, req.user!.role)) {
+      return void res.status(403).json({ error: "This promo is unavailable for your account type" });
+    }
+    if (promo.oneUsePerUser && await hasPromoBookingRedemption(db, promo.id, req.user!.userId)) {
+      return void res.status(409).json({ error: "You have already used this promo code" });
     }
     const now = new Date();
     if (promo.validFrom && promo.validFrom > now) {

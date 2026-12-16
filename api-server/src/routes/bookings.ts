@@ -1,3 +1,4 @@
+import { hasPromoBookingRedemption, promoAudienceAllows, releaseBookingPromotion } from "../lib/promotionEligibility";
 import crypto from "crypto";
 import { rateLimit } from "../lib/rateLimits";
 import { logger } from "../lib/logger";
@@ -10,14 +11,15 @@ import { getPlatformSettings } from "../lib/admin";
 import { hasAdminPermission } from "../lib/adminPermissions";
 import { emitToUser, emitToRole, type EventName } from "../lib/eventBus";
 import { notifyUser } from "../lib/notifications";
-import { activeWorkHttpPayload, getCustomerActiveWorkBlock, getProviderActiveWorkBlock } from "../lib/businessRules";
+import { activeWorkHttpPayload, getCustomerActiveWorkBlock, getProviderActiveWorkBlock, lockActiveWorkSubjects } from "../lib/businessRules";
 import { boundedWholeAmount, MAX_HOURLY_OFFER_PKR, MAX_TRAVEL_CHARGE_PKR } from "../domain/bookingAmounts";
 import { canTransitionBookingStatus, isBookingStatus, type BookingStatus } from "../domain/booking-status";
 import { ReviewSubmissionError, submitBookingReview } from "../domain/reviews";
 import { distanceKm, providerScheduleAllows, providerWithinRadius } from "../lib/providerAvailability";
-import { restoreProviderAvailabilityIfCompliant } from "../lib/documentCompliance";
+import { providerCommissionLimit, COMMISSION_LIMIT_REASON } from "../domain/commissionDeadline";
+import { recordCommissionThresholds } from "../lib/commissionLimits";
 import { calculateTimedInvoice } from "../domain/invoiceCalculation";
-import { parseScheduledDateTime } from "../domain/booking-schedule";
+import { bookingWindowError, parseScheduledDateTime } from "../domain/booking-schedule";
 import { normalizeStoredObjectPath } from "../lib/storageSecurity";
 import { isCleanOwnedUploadObjectPath } from "../lib/verifiedUploads";
 import { assertLocationInActiveServiceArea, locationColumns, LocationIntegrityError, parseCanonicalLocation } from "../lib/locationIntegrity";
@@ -41,15 +43,6 @@ function decodeBookingCursor(value: unknown): BookingCursor | null {
   } catch {
     return null;
   }
-}
-
-function validateFutureBookingDateTime(dateValue: unknown, timeValue: unknown, minMinutes = 20): string | null {
-  const dt = parseScheduledDateTime(dateValue, timeValue);
-  if (!dt) return "Please choose a valid booking date and time.";
-  if (dt.getTime() < Date.now() + minMinutes * 60 * 1000) {
-    return `Please choose a future booking time at least ${minMinutes} minutes from now.`;
-  }
-  return null;
 }
 
 function broadcastBookingUpdate(
@@ -160,6 +153,15 @@ class PromoBookingError extends Error {
   }
 }
 
+async function assertBookingProviderCanAccept(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], booking: typeof bookingsTable.$inferSelect) {
+  const provider = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, booking.providerId) });
+  if (!provider || !provider.isAvailable || provider.isBlocked || provider.isDeactivated || provider.verificationStatus !== "approved") {
+    throw new PromoBookingError(409, provider?.blockedReason || "Provider cannot accept this booking right now", "PROVIDER_NOT_AVAILABLE");
+  }
+  const block = await getProviderActiveWorkBlock(booking.providerId, { excludeBookingId: booking.id, slot: booking }, tx);
+  if (block.blocked) throw new PromoBookingError(409, block.message || "Provider is unavailable for this time", block.code || "PROVIDER_BUSY");
+}
+
 const isAllowedStatus = isBookingStatus;
 
 async function getBookingOr404(id: string, res: Response) {
@@ -226,7 +228,7 @@ async function completeBookingWithInvoice(args: {
   providerId: string;
   completionPin: string;
 }) {
-  const settings = await getPlatformSettings();
+  const settings = await getPlatformSettings({ fresh: true });
   const commissionRate = Number(settings.commissionRate || 0);
   const commissionIncludesVisitCharge = String(process.env.COMMISSION_INCLUDES_VISIT_CHARGE || "true").toLowerCase() !== "false";
   const completedAt = new Date();
@@ -284,9 +286,9 @@ async function completeBookingWithInvoice(args: {
     if (!provider) return { status: 404 as const, error: "Provider not found" };
 
     const nextPending = Number(provider.pendingCommission || 0) + calculation.commissionAmount;
-    const commissionLimit = Number(provider.commissionLimit || settings.defaultCommissionLimit || 5000);
+    const commissionLimit = providerCommissionLimit(provider, settings, completedAt.getTime());
     const shouldBlock = nextPending > 0 && nextPending >= commissionLimit;
-    const preserveExistingBlock = Boolean(provider.isBlocked && provider.blockedReason !== "Commission due limit reached. Please clear your Athoo dues.");
+    const preserveExistingBlock = Boolean(provider.isBlocked && provider.blockedReason !== COMMISSION_LIMIT_REASON);
 
     const [completedBooking] = await tx.update(bookingsTable)
       .set({
@@ -320,9 +322,10 @@ async function completeBookingWithInvoice(args: {
       totalJobs: Number(provider.totalJobs || 0) + 1,
       totalCommission: Number(provider.totalCommission || 0) + calculation.commissionAmount,
       pendingCommission: nextPending,
+      commissionThresholdMask: await recordCommissionThresholds(tx, provider, nextPending, commissionLimit, false),
       isBlocked: preserveExistingBlock || shouldBlock,
       ...(shouldBlock ? { isAvailable: false } : {}),
-      blockedReason: preserveExistingBlock ? provider.blockedReason : shouldBlock ? "Commission due limit reached. Please clear your Athoo dues." : null,
+      blockedReason: preserveExistingBlock ? provider.blockedReason : shouldBlock ? COMMISSION_LIMIT_REASON : null,
       updatedAt: completedAt,
     }).where(eq(usersTable.id, provider.id));
 
@@ -496,6 +499,7 @@ router.get("/:id", requireAuth, async (req: AuthRequest, res: Response) => {
       userId,
     );
     res.json({
+      serverTime: new Date().toISOString(),
       booking:
         enrichedBooking ||
         sanitizeBookingForViewer(booking as any, req.user!.role, userId),
@@ -602,7 +606,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     }
 
     // Load platform settings once for all policy enforcement below
-    const settings = await getPlatformSettings();
+    const settings = await getPlatformSettings({ fresh: true });
 
     // V2 canonical location snapshot. Free-text addresses are not accepted by
     // themselves because provider eligibility, maps and arrival checks depend
@@ -619,8 +623,8 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
     // Professional schedule validation: no past jobs and no immediate accidental bookings.
     // Server-side enforcement is mandatory because frontend date pickers can be bypassed.
-    const minNoticeMinutes = Math.max(20, Number(settings.minBookingNoticeHours || 0) * 60);
-    const dateTimeError = validateFutureBookingDateTime(scheduledDate, scheduledTime, minNoticeMinutes);
+    const slot = { scheduledDate: String(scheduledDate), scheduledTime: String(scheduledTime) };
+    const dateTimeError = bookingWindowError(slot, settings);
     if (dateTimeError) {
       res.status(400).json({ error: dateTimeError });
       return;
@@ -677,7 +681,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    const providerBlock = await getProviderActiveWorkBlock(provider.id);
+    const providerBlock = await getProviderActiveWorkBlock(provider.id, { slot });
     if (providerBlock.blocked) {
       res.status(409).json(activeWorkHttpPayload(providerBlock));
       return;
@@ -730,6 +734,9 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
       if (!promo || !promo.isActive) {
         throw new PromoBookingError(404, "Invalid or expired promo code", "PROMO_NOT_AVAILABLE");
+      }
+      if (!promoAudienceAllows(promo.audience, req.user!.role)) {
+        throw new PromoBookingError(403, "This promo is unavailable for your account type", "PROMO_AUDIENCE_MISMATCH");
       }
       if (promo.validFrom && promo.validFrom > now) {
         throw new PromoBookingError(400, "This promo is not active yet", "PROMO_NOT_STARTED");
@@ -825,7 +832,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       if (currentCustomerBlock.blocked) {
         throw new PromoBookingError(409, currentCustomerBlock.message || "Customer already has active work", currentCustomerBlock.code || "ACTIVE_WORK_BLOCKED");
       }
-      const currentProviderBlock = await getProviderActiveWorkBlock(providerId, {}, tx);
+      const currentProviderBlock = await getProviderActiveWorkBlock(providerId, { slot }, tx);
       if (currentProviderBlock.blocked) {
         throw new PromoBookingError(409, currentProviderBlock.message || "Provider already has active work", currentProviderBlock.code || "ACTIVE_WORK_BLOCKED");
       }
@@ -857,6 +864,14 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       }
 
       if (promoSnapshot) {
+        const [lockedPromo] = await tx.select({ audience: promotionsTable.audience, once: promotionsTable.oneUsePerUser })
+          .from(promotionsTable).where(eq(promotionsTable.id, promoSnapshot.id)).for("update");
+        if (!lockedPromo || !promoAudienceAllows(lockedPromo.audience, req.user!.role)) {
+          throw new PromoBookingError(403, "This promo is unavailable for your account type", "PROMO_AUDIENCE_MISMATCH");
+        }
+        if (lockedPromo.once && await hasPromoBookingRedemption(tx, promoSnapshot.id, userId, insertedBooking.id)) {
+          throw new PromoBookingError(409, "You have already used this promo code", "PROMO_ALREADY_USED");
+        }
         const [reservedPromo] = await tx.update(promotionsTable)
           .set({
             usedCount: sql`${promotionsTable.usedCount} + 1`,
@@ -991,7 +1006,7 @@ router.patch("/:id/status", requireAuth, async (req: AuthRequest, res: Response)
         res.status(403).json({ error: "Your account must be verified before you can accept jobs." });
         return;
       }
-      const providerBlock = await getProviderActiveWorkBlock(existing.providerId, { excludeBookingId: existing.id });
+      const providerBlock = await getProviderActiveWorkBlock(existing.providerId, { excludeBookingId: existing.id, slot: existing });
       if (providerBlock.blocked) {
         res.status(409).json(activeWorkHttpPayload(providerBlock));
         return;
@@ -1042,39 +1057,22 @@ router.patch("/:id/status", requireAuth, async (req: AuthRequest, res: Response)
     // the value we validated above. This prevents two simultaneous requests
     // from silently overwriting one another after both read the same booking.
     const updated = await db.transaction(async (tx) => {
+      if (status === "accepted") {
+        await lockActiveWorkSubjects(tx, existing.providerId);
+        await assertBookingProviderCanAccept(tx, existing);
+      }
       const [row] = await tx.update(bookingsTable)
         .set(updates)
         .where(and(
           eq(bookingsTable.id, req.params.id as string),
           eq(bookingsTable.status, existing.status),
+          eq(bookingsTable.providerId, existing.providerId),
         ))
         .returning();
 
-      if (
-        row &&
-        status === "cancelled" &&
-        existing.status !== "completed" &&
-        row.promotionId &&
-        row.promoUsageReservedAt &&
-        !row.promoUsageReleasedAt
-      ) {
-        const [released] = await tx.update(bookingsTable)
-          .set({ promoUsageReleasedAt: transitionAt })
-          .where(and(
-            eq(bookingsTable.id, row.id),
-            isNull(bookingsTable.promoUsageReleasedAt),
-          ))
-          .returning({ promotionId: bookingsTable.promotionId });
-
-        if (released?.promotionId) {
-          await tx.update(promotionsTable)
-            .set({
-              usedCount: sql`greatest(coalesce(${promotionsTable.usedCount}, 0) - 1, 0)`,
-              updatedAt: transitionAt,
-            })
-            .where(eq(promotionsTable.id, released.promotionId));
-          return { ...row, promoUsageReleasedAt: transitionAt };
-        }
+      if (row && status === "cancelled" && existing.status !== "completed" && row.promoUsageReservedAt && !row.promoUsageReleasedAt) {
+        await releaseBookingPromotion(tx, row.id, transitionAt);
+        return { ...row, promoUsageReleasedAt: transitionAt };
       }
 
       return row;
@@ -1088,17 +1086,6 @@ router.patch("/:id/status", requireAuth, async (req: AuthRequest, res: Response)
       return;
     }
 
-    if (status === "accepted") {
-      await db.update(usersTable)
-        .set({ isAvailable: false, updatedAt: new Date() })
-        .where(eq(usersTable.id, existing.providerId));
-      emitToUser(existing.providerId, "provider:availability", { isAvailable: false, reason: "accepted" });
-    }
-    // If we cancelled out of an active job, free the provider so they
-    // aren't stuck "busy" with no active booking.
-    if (status === "cancelled" && ["accepted", "in_progress"].includes(existing.status)) {
-      await restoreProviderAvailabilityIfCompliant(existing.providerId, "cancelled");
-    }
     if (updated) {
       const eventName: EventName =
         status === "cancelled" ? "booking:cancelled" : "booking:status";
@@ -1145,6 +1132,7 @@ router.patch("/:id/status", requireAuth, async (req: AuthRequest, res: Response)
 
     res.json({ booking: sanitizeBookingForViewer(updated as any, req.user!.role, req.user!.userId) });
   } catch (e) {
+    if (e instanceof PromoBookingError) { res.status(e.status).json({ error: e.message, code: e.code }); return; }
     logger.error({ err: e }, "booking status update error");
     res.status(500).json({ error: "Failed to update booking" });
   }
@@ -1439,21 +1427,33 @@ router.post("/:id/verify-start-pin", requireAuth, bookingPinVerifyLimiter, async
       return;
     }
 
-    const [startedBooking] = await db.update(bookingsTable)
-      .set({
-        status: "in_progress",
-        jobStartedAt: new Date(),
-        startPin: null,
-        startPinExpiresAt: null,
-        updatedAt: new Date(),
-      })
-      .where(and(
-        eq(bookingsTable.id, req.params.id as string),
-        eq(bookingsTable.status, "accepted"),
-        eq(bookingsTable.startPin, String(pin || "").trim()),
-        gte(bookingsTable.startPinExpiresAt, new Date()),
-      ))
-      .returning();
+    const startedBooking = await db.transaction(async tx => {
+      await lockActiveWorkSubjects(tx, booking.providerId);
+      const currentJob = await tx.query.bookingsTable.findFirst({
+        columns: { id: true },
+        where: and(eq(bookingsTable.providerId, booking.providerId), inArray(bookingsTable.status, ["started", "in_progress"])),
+      });
+      if (currentJob) return undefined;
+      const provider = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, booking.providerId) });
+      if (!provider || provider.isBlocked || provider.isDeactivated ||
+          Number(provider.pendingCommission) >= providerCommissionLimit(provider, await getPlatformSettings({ fresh: true, reader: tx }))) return undefined;
+      const [started] = await tx.update(bookingsTable)
+        .set({
+          status: "in_progress",
+          jobStartedAt: new Date(),
+          startPin: null,
+          startPinExpiresAt: null,
+          updatedAt: new Date(),
+        })
+        .where(and(
+          eq(bookingsTable.id, req.params.id as string),
+          eq(bookingsTable.status, "accepted"),
+          eq(bookingsTable.startPin, String(pin || "").trim()),
+          gte(bookingsTable.startPinExpiresAt, new Date()),
+        ))
+        .returning();
+      return started;
+    });
     if (!startedBooking) {
       res.status(409).json({
         error: "This booking was already started or the PIN changed. Please refresh and try again.",
@@ -1461,16 +1461,10 @@ router.post("/:id/verify-start-pin", requireAuth, bookingPinVerifyLimiter, async
       });
       return;
     }
-    // Auto-busy: provider can't accept new requests while a job is in progress.
-    await db.update(usersTable)
-      .set({ isAvailable: false, updatedAt: new Date() })
-      .where(eq(usersTable.id, booking.providerId));
-    const updated = await db.query.bookingsTable.findFirst({ where: eq(bookingsTable.id, req.params.id as string) });
+    const updated = startedBooking;
 
     if (updated) {
       broadcastBookingUpdate(updated, "booking:started");
-      // Tell the provider's app the availability flipped so the toggle re-renders.
-      emitToUser(updated.providerId, "provider:availability", { isAvailable: false, reason: "in_progress" });
 
       void recordUserEvent({
         actorId: userId,
@@ -1589,7 +1583,6 @@ router.post("/:id/verify-complete-pin", requireAuth, bookingPinVerifyLimiter, as
     const updated = completion.booking;
 
     if (updated) {
-      await restoreProviderAvailabilityIfCompliant(updated.providerId, "completed");
       broadcastBookingUpdate(updated, "booking:completed");
 
       void recordUserEvent({
@@ -1806,7 +1799,7 @@ router.post("/:id/counter", requireAuth, async (req: AuthRequest, res: Response)
       res.status(403).json({ error: "Only verified providers can submit counter offers." });
       return;
     }
-    const providerBlock = await getProviderActiveWorkBlock(userId, { excludeBookingId: booking.id });
+    const providerBlock = await getProviderActiveWorkBlock(userId, { excludeBookingId: booking.id, slot: booking });
     if (providerBlock.blocked) {
       res.status(409).json(activeWorkHttpPayload(providerBlock));
       return;
@@ -1821,13 +1814,15 @@ router.post("/:id/counter", requireAuth, async (req: AuthRequest, res: Response)
         startPinExpiresAt: booking.startPinExpiresAt && !isPinExpired(booking.startPinExpiresAt) ? booking.startPinExpiresAt : pinExpiry(),
         updatedAt: new Date(),
       };
-      const [updated] = await db.update(bookingsTable)
-        .set(updates)
-        .where(and(
-          eq(bookingsTable.id, booking.id),
-          eq(bookingsTable.status, "pending"),
-        ))
-        .returning();
+      const updated = await db.transaction(async (tx) => {
+        await lockActiveWorkSubjects(tx, booking.providerId);
+        await assertBookingProviderCanAccept(tx, booking);
+        const [row] = await tx.update(bookingsTable)
+          .set(updates)
+          .where(and(eq(bookingsTable.id, booking.id), eq(bookingsTable.status, "pending"), eq(bookingsTable.providerId, booking.providerId)))
+          .returning();
+        return row;
+      });
       if (!updated) {
         res.status(409).json({
           error: "This booking changed while your offer was being processed. Please refresh and try again.",
@@ -1835,10 +1830,6 @@ router.post("/:id/counter", requireAuth, async (req: AuthRequest, res: Response)
         });
         return;
       }
-      await db.update(usersTable)
-        .set({ isAvailable: false, updatedAt: new Date() })
-        .where(eq(usersTable.id, userId));
-      emitToUser(userId, "provider:availability", { isAvailable: false, reason: "accepted" });
       if (updated) {
         broadcastBookingUpdate(updated, "booking:accepted", { status: "accepted" });
         notifyUser({
@@ -1908,6 +1899,7 @@ router.post("/:id/counter", requireAuth, async (req: AuthRequest, res: Response)
     });
     res.status(201).json({ negotiation });
   } catch (e) {
+    if (e instanceof PromoBookingError) { res.status(e.status).json({ error: e.message, code: e.code }); return; }
     logger.error({ err: e }, "booking-counter error");
     res.status(500).json({ error: "Failed to submit counter offer" });
   }

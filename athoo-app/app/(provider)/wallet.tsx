@@ -108,7 +108,7 @@ export default function WalletScreen() {
   const totalEarned = completed.reduce((sum, booking) => sum + Number(booking.providerAmount || 0), 0);
   const totalCommissionPaid = Math.max(0, Number(user?.totalCommission || 0) - Number(user?.pendingCommission || 0));
   const pendingDues = Number(user?.pendingCommission || 0);
-  const commissionLimit = Number(platformSettings.defaultCommissionLimit || user?.commissionLimit || 5000);
+  const commissionLimit = Number(user?.commissionLimit || platformSettings.defaultCommissionLimit || 5000);
   const duesProgress = commissionLimit > 0 ? Math.min(1, pendingDues / commissionLimit) : 0;
   const remainingLimit = Math.max(0, commissionLimit - pendingDues);
   const recent = [...completed]

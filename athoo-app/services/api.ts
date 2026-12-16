@@ -1,3 +1,4 @@
+import { recordBookingServerTime } from "@/services/bookingClock";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getSecureItem, removeSecureItem, setSecureItem } from "@/services/secureSessionStorage";
 import { getDeviceId } from "@/services/deviceIdentity";
@@ -868,8 +869,9 @@ export const api = {
   },
 
   // Bookings
-  getBookings(params?: { limit?: number; cursor?: string | null; updatedSince?: string | null }) {
-    return request<{ bookings: any[]; hasMore: boolean; nextCursor: string | null; serverTime: string }>("/api/bookings", {
+  async getBookings(params?: { limit?: number; cursor?: string | null; updatedSince?: string | null }) {
+    const startedAt = performance.now();
+    const result = await request<{ bookings: any[]; hasMore: boolean; nextCursor: string | null; serverTime: string }>("/api/bookings", {
       method: "GET",
       auth: true,
       params: {
@@ -878,6 +880,8 @@ export const api = {
         ...(params?.updatedSince ? { updatedSince: params.updatedSince } : {}),
       },
     });
+    recordBookingServerTime(result.serverTime, startedAt);
+    return result;
   },
 
   createBooking(payload: any) {
@@ -890,10 +894,13 @@ export const api = {
 
   async getBooking(id: string) {
     try {
-      return await request<{ booking: any }>(`/api/bookings/${id}`, {
+      const startedAt = performance.now();
+      const result = await request<{ booking: any; serverTime?: string }>(`/api/bookings/${id}`, {
         method: "GET",
         auth: true,
       });
+      recordBookingServerTime(result.serverTime, startedAt);
+      return result;
     } catch (error: any) {
       const message = String(error?.message || "");
       const looksLikeMissingRoute =
@@ -903,10 +910,7 @@ export const api = {
         throw error;
       }
 
-      const fallback = await request<{ bookings: any[] }>("/api/bookings", {
-        method: "GET",
-        auth: true,
-      });
+      const fallback = await api.getBookings();
 
       const booking = (fallback.bookings || []).find(
         (item: any) => String(item?.id) === String(id)

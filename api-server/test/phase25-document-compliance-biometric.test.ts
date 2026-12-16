@@ -80,7 +80,7 @@ test("provider compliance uses configurable seven-day grace, reminders, restrict
   assert.match(lifecycle, /isNull\(usersTable\.documentSuspendedAt\)/);
   assert.match(lifecycle, /eq\(usersTable\.verificationStatus, "approved"\)/);
   assert.match(sweeper, /sweepProviderDocumentCompliance\(\)/);
-  assert.match(sweeper, /await restoreProviderAvailabilityIfCompliant\(cancelled\.providerId, "auto_cancelled"\)/);
+  assert.doesNotMatch(sweeper, /restoreProviderAvailabilityIfCompliant\(cancelled\.providerId/);
   const productionEnv = readRepo(".env.production.example");
   const renderBlueprint = readRepo("render.yaml");
   assert.match(productionEnv, /DOCUMENT_EXPIRY_GRACE_DAYS=7/);
@@ -90,9 +90,9 @@ test("provider compliance uses configurable seven-day grace, reminders, restrict
 
   const bookings = readRepo("api-server/src/routes/bookings.ts");
   const adminRoutes = readRepo("api-server/src/routes/admin.ts");
-  assert.match(bookings, /restoreProviderAvailabilityIfCompliant\(existing\.providerId, "cancelled"\)/);
-  assert.match(bookings, /restoreProviderAvailabilityIfCompliant\(updated\.providerId, "completed"\)/);
-  assert.match(adminRoutes, /restoreProviderAvailabilityIfCompliant\(existing\.providerId, "admin_cancelled"\)/);
+  assert.doesNotMatch(bookings, /restoreProviderAvailabilityIfCompliant\(existing\.providerId, "cancelled"\)/);
+  assert.doesNotMatch(bookings, /restoreProviderAvailabilityIfCompliant\(updated\.providerId, "completed"\)/);
+  assert.doesNotMatch(adminRoutes, /restoreProviderAvailabilityIfCompliant\(existing\.providerId, "admin_cancelled"\)/);
   assert.match(adminRoutes, /provider\.documentSuspendedAt/);
   assert.match(adminRoutes, /target\.documentSuspendedAt \|\| target\.documentComplianceStatus === "suspended"/);
   const providers = readRepo("api-server/src/routes/providers.ts");

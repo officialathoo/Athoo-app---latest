@@ -1,3 +1,5 @@
+import { releaseBookingPromotion } from "./promotionEligibility";
+import { sweepCommissionLimits } from "./commissionLimits";
 import { db } from "@workspace/db";
 import { bookingsTable, usersTable, userSubscriptionsTable } from "@workspace/db/schema";
 import { and, asc, eq, isNull, isNotNull, lt, sql } from "drizzle-orm";
@@ -9,7 +11,6 @@ import { logger } from "./logger";
 import { sweepCommissionDeadlines } from "./commissionDeadline";
 import { sweepInactiveAccounts } from "./inactivityLifecycle";
 import {
-  restoreProviderAvailabilityIfCompliant,
   sweepProviderDocumentCompliance,
 } from "./documentCompliance";
 import { getBookingTimeZone, getNoShowEligibleAt, parseScheduledDateTime } from "../domain/booking-schedule";
@@ -128,22 +129,25 @@ async function sweepStuckAcceptedBookings(): Promise<number> {
 
       // Re-check status, arrival and activity in the write itself. An arrival or
       // any concurrent booking update wins instead of being overwritten.
-      const [cancelled] = await db
-        .update(bookingsTable)
-        .set({ status: "cancelled", updatedAt: now })
-        .where(and(
-          eq(bookingsTable.id, booking.id),
-          eq(bookingsTable.status, "accepted"),
-          isNull(bookingsTable.providerArrivedAt),
-          lt(bookingsTable.updatedAt, cutoff),
-        ))
-        .returning();
+      const cancelled = await db.transaction(async tx => {
+        const [row] = await tx
+          .update(bookingsTable)
+          .set({ status: "cancelled", updatedAt: now })
+          .where(and(
+            eq(bookingsTable.id, booking.id),
+            eq(bookingsTable.status, "accepted"),
+            isNull(bookingsTable.providerArrivedAt),
+            lt(bookingsTable.updatedAt, cutoff),
+          ))
+          .returning();
+        if (row) await releaseBookingPromotion(tx, row.id, new Date());
+        return row;
+      });
       if (!cancelled) continue;
 
       cancelledCount += 1;
 
       if (cancelled.providerId) {
-        await restoreProviderAvailabilityIfCompliant(cancelled.providerId, "auto_cancelled");
         await applyNoShowPenalty(cancelled.providerId);
       }
 
@@ -214,11 +218,15 @@ async function sweepStalePendingBookings(): Promise<number> {
       // minutes even though the provider still had time to accept.
       if (expiryAtMs > Date.now()) continue;
 
-      const [cancelled] = await db
-        .update(bookingsTable)
-        .set({ status: "cancelled", updatedAt: new Date() })
-        .where(and(eq(bookingsTable.id, booking.id), eq(bookingsTable.status, "pending")))
-        .returning({ id: bookingsTable.id });
+      const cancelled = await db.transaction(async tx => {
+        const [row] = await tx
+          .update(bookingsTable)
+          .set({ status: "cancelled", updatedAt: new Date() })
+          .where(and(eq(bookingsTable.id, booking.id), eq(bookingsTable.status, "pending")))
+          .returning({ id: bookingsTable.id });
+        if (row) await releaseBookingPromotion(tx, row.id, new Date());
+        return row;
+      });
       if (!cancelled) continue;
       expiredCount += 1;
       const payload = { bookingId: booking.id, reason: "no_provider" };
@@ -586,6 +594,7 @@ async function runAllSweeps(): Promise<void> {
         sweepExpiredNegotiations(),
         sweepInactiveAccounts(),
         sweepCommissionDeadlines(),
+        sweepCommissionLimits(),
         sweepProviderDocumentCompliance(),
       ]);
       const rejected = results.filter((result) => result.status === "rejected");

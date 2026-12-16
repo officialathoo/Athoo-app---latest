@@ -19,5 +19,6 @@ test("same-price counter acceptance validates provider before accepting and retu
   assert.ok(validation >= 0 && shortcut > validation);
   assert.match(source, /BOOKING_ACCEPT_CONFLICT/);
   assert.match(source, /sanitizeBookingForViewer\(updated as any/);
-  assert.match(source, /reason: "accepted"/);
+  assert.match(source.slice(shortcut), /await lockActiveWorkSubjects\(tx, booking.providerId\);\s+await assertBookingProviderCanAccept\(tx, booking\);/);
+  assert.doesNotMatch(source, /reason: "accepted"/);
 });

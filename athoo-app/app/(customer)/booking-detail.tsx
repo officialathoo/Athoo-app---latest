@@ -1,3 +1,4 @@
+import { formatBookingElapsed } from "@/services/bookingClock";
 import { OpenStreetMapPreview } from "@/components/maps/OpenStreetMapPreview";
 import { BookingTrustPanel, PostServiceCare } from "@/components/design";
 import { Icon } from "@/components/ui/Icon";
@@ -50,17 +51,6 @@ async function fetchRoadRoute(
     distanceKm: result.distanceKm ?? 0,
     etaMin: result.durationMin ?? 0,
   };
-}
-
-function formatElapsed(startedAt?: string) {
-  if (!startedAt) return "00:00:00";
-  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(startedAt).getTime()) / 1000));
-  const h = Math.floor(diffSec / 3600);
-  const m = Math.floor((diffSec % 3600) / 60);
-  const sec = diffSec % 60;
-  const mm = String(m).padStart(2, "0");
-  const ss = String(sec).padStart(2, "0");
-  return h > 0 ? `${h}:${mm}:${ss}` : `00:${mm}:${ss}`;
 }
 
 function getStatusConfig(theme: AthooTheme) {
@@ -349,10 +339,10 @@ export default function BookingDetailScreen() {
 
   useEffect(() => {
     if (booking?.status === "in_progress" && booking.jobStartedAt) {
-      setElapsed(formatElapsed(booking.jobStartedAt));
+      setElapsed(formatBookingElapsed(booking.jobStartedAt!));
       timerRef.current = setInterval(
-        () => setElapsed(formatElapsed(booking.jobStartedAt)),
-        1000
+        () => setElapsed(formatBookingElapsed(booking.jobStartedAt!)),
+        250
       );
     } else {
       if (timerRef.current) {

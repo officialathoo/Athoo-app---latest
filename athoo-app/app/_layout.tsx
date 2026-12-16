@@ -10,9 +10,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { router, Stack, usePathname, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { StyleSheet, View } from "react-native";
-import { AthooLoader } from "@/components/ui/AthooLoader";
+import { STARTUP_SPLASH_MS, StartupSplash } from "@/components/ui/StartupSplash";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
@@ -231,41 +231,32 @@ function ConfiguredApplication() {
   );
 }
 
-/**
- * Single cold-start gate. Fonts, theme preferences and language preferences
- * are read concurrently because every provider mounts immediately; the UI only
- * waits for the slowest reader instead of paying each round-trip serially.
- */
-function AppReadyGate({ fontsReady }: { fontsReady: boolean }) {
-  const { ready: themeReady } = useTheme();
-  const { ready: languageReady } = useLang();
-
-  if (!fontsReady || !themeReady || !languageReady) {
-    return <AthooLoader />;
-  }
-
-  return <ConfiguredApplication />;
-}
-
 export default function RootLayout() {
-  const [fontsLoaded, fontError] = useFonts({
+  useFonts({
     Inter_400Regular,
     Inter_500Medium,
     Inter_600SemiBold,
     Inter_700Bold,
   });
+  const [showSplash, setShowSplash] = useState(true);
 
   useEffect(() => {
-    if (fontsLoaded || fontError) {
-      SplashScreen.hideAsync().catch(() => {});
-    }
-  }, [fontsLoaded, fontError]);
+    const timeout = setTimeout(() => setShowSplash(false), STARTUP_SPLASH_MS);
+    return () => clearTimeout(timeout);
+  }, []);
+
+  function onRootLayout() {
+    SplashScreen.hideAsync().catch(() => {});
+  }
 
   return (
     <SafeAreaProvider>
       <ThemeProvider>
         <LanguageProvider>
-          <AppReadyGate fontsReady={Boolean(fontsLoaded || fontError)} />
+          <View style={{ flex: 1 }} onLayout={onRootLayout}>
+            <ConfiguredApplication />
+            {showSplash && <StartupSplash />}
+          </View>
         </LanguageProvider>
       </ThemeProvider>
     </SafeAreaProvider>

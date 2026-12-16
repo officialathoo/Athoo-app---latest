@@ -49,7 +49,11 @@ export async function sweepCommissionDeadlines(now = new Date()): Promise<void> 
              WHEN commission_outstanding_since <= ${cutoff(finalWarning)}::timestamp THEN ${finalWarning}::int
              ELSE ${firstWarning}::int END AS stage
       FROM users
-      WHERE role = 'provider' AND pending_commission > 0 AND is_deactivated = false AND account_status = 'active'
+      WHERE NOT EXISTS (
+          SELECT 1 FROM bookings
+          WHERE bookings.provider_id = users.id AND bookings.status IN ('started', 'in_progress')
+        )
+        AND role = 'provider' AND pending_commission > 0 AND is_deactivated = false AND account_status = 'active'
         AND (
           (commission_outstanding_since <= ${cutoff(COMMISSION_BLOCK_DAY)}::timestamp AND commission_reminder_stage < ${COMMISSION_BLOCK_DAY})
           OR (commission_outstanding_since <= ${cutoff(finalWarning)}::timestamp AND commission_reminder_stage < ${finalWarning})

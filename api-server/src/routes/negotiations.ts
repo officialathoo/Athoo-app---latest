@@ -1,3 +1,4 @@
+import { bookingWindowError } from "../domain/booking-schedule";
 import { MAX_HOURLY_OFFER_PKR, MAX_TRAVEL_CHARGE_PKR } from "../domain/bookingAmounts";
 import crypto from "crypto";
 import { logger } from "../lib/logger";
@@ -229,7 +230,10 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    const providerBlock = await getProviderActiveWorkBlock(provider.id);
+    const slot = { scheduledDate: String(scheduledDate), scheduledTime: String(scheduledTime) };
+    const bookingError = bookingWindowError(slot, await getPlatformSettings({ fresh: true }));
+    if (bookingError) return void res.status(400).json({ error: bookingError, code: "INVALID_BOOKING_TIME" });
+    const providerBlock = await getProviderActiveWorkBlock(provider.id, { slot });
     if (providerBlock.blocked) {
       res.status(409).json(activeWorkHttpPayload(providerBlock));
       return;
@@ -309,7 +313,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       if (duplicate) return { duplicate };
       const customerBlock = await getCustomerActiveWorkBlock(userId, tx);
       if (customerBlock.blocked) return { block: customerBlock };
-      const providerBlock = await getProviderActiveWorkBlock(negotiation.providerId, {}, tx);
+      const providerBlock = await getProviderActiveWorkBlock(negotiation.providerId, { slot }, tx);
       if (providerBlock.blocked) return { block: providerBlock };
       return { inserted: await tx.insert(negotiationsTable).values(negotiation).onConflictDoNothing().returning() };
     });
@@ -516,7 +520,7 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
     let text = "";
 
     if (isProvider) {
-      const providerBlock = await getProviderActiveWorkBlock(userId);
+      const providerBlock = await getProviderActiveWorkBlock(userId, { slot: neg.scheduledDate && neg.scheduledTime ? { scheduledDate: neg.scheduledDate, scheduledTime: neg.scheduledTime } : undefined });
       if (providerBlock.blocked && providerBlock.entityId !== neg.id) {
         res.status(409).json(activeWorkHttpPayload(providerBlock));
         return;
@@ -601,9 +605,25 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
       if (!customer || !provider || customer.role !== "customer" || provider.role !== "provider" || customer.isBlocked || customer.isDeactivated || provider.isBlocked || provider.isDeactivated || provider.verificationStatus !== "approved") {
         throw new Error("PARTIES_UNAVAILABLE");
       }
-      const customerBlock = await getCustomerActiveWorkBlock(neg.customerId, tx);
-      const providerBlock = await getProviderActiveWorkBlock(neg.providerId, {}, tx);
+      const customerBlock = await getCustomerActiveWorkBlock(neg.customerId, tx, neg.bookingId || undefined);
+      const providerBlock = await getProviderActiveWorkBlock(neg.providerId, { slot: neg.scheduledDate && neg.scheduledTime ? { scheduledDate: neg.scheduledDate, scheduledTime: neg.scheduledTime } : undefined }, tx);
       if (customerBlock.blocked || providerBlock.blocked) throw new Error("PARTIES_UNAVAILABLE");
+      if (freshNeg.bookingId) {
+        const [existingBooking] = await tx.update(bookingsTable).set({
+          status: "accepted",
+          price: finalPrice,
+          ratePerHour: finalPrice,
+          visitCharge: finalTravellingCharge,
+          updatedAt: new Date(),
+        }).where(and(
+          eq(bookingsTable.id, freshNeg.bookingId),
+          eq(bookingsTable.customerId, neg.customerId),
+          eq(bookingsTable.providerId, neg.providerId),
+          eq(bookingsTable.status, "pending"),
+        )).returning();
+        if (!existingBooking) throw new Error("PARTIES_UNAVAILABLE");
+        return existingBooking;
+      }
       if (customer && provider) {
         newBookingId = generateId();
         const today = new Date();
@@ -670,6 +690,7 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
     });
 
     if (committedBooking) {
+      newBookingId = committedBooking.id;
       const booking = committedBooking;
       emitToUser(neg.customerId, "booking:updated", { booking });
       emitToUser(neg.providerId, "booking:new", { booking });

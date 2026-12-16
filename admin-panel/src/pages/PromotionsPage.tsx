@@ -18,6 +18,8 @@ interface Promotion {
   validUntil?: string | null;
   serviceTypes?: string[] | null;
   isActive: boolean;
+  audience: "customer" | "provider" | "both";
+  oneUsePerUser: boolean;
   createdAt: string;
 }
 
@@ -31,12 +33,14 @@ interface FormData {
   validFrom: string;
   validUntil: string;
   isActive: boolean;
+  audience: "customer" | "provider" | "both";
+  oneUsePerUser: boolean;
 }
 
 const EMPTY: FormData = {
   code: "", description: "", discountType: "percentage",
   discountValue: "", minBookingValue: "", maxUses: "",
-  validFrom: "", validUntil: "", isActive: true,
+  validFrom: "", validUntil: "", isActive: true, audience: "both", oneUsePerUser: true,
 };
 
 function toForm(p: Promotion): FormData {
@@ -50,6 +54,8 @@ function toForm(p: Promotion): FormData {
     validFrom: p.validFrom ? p.validFrom.split("T")[0] : "",
     validUntil: p.validUntil ? p.validUntil.split("T")[0] : "",
     isActive: p.isActive,
+    audience: p.audience || "both",
+    oneUsePerUser: p.oneUsePerUser === true,
   };
 }
 
@@ -170,10 +176,29 @@ function PromotionModal({ mode, initial, onClose, onSave, saving }: {
             </div>
           </div>
 
+          <label className="block text-sm font-medium text-slate-700">
+            Eligible accounts
+            <select className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2"
+              value={form.audience} onChange={e => set("audience", e.target.value)}>
+              <option value="both">Customers and providers</option>
+              <option value="customer">Customers only</option>
+              <option value="provider">Providers only</option>
+            </select>
+            {form.audience === "provider" && (
+              <span className="mt-1 block text-xs font-normal text-slate-500">
+                Provider-only codes cannot be redeemed in customer booking checkout.
+              </span>
+            )}
+          </label>
+          <label className="flex items-center gap-2 text-sm text-slate-700">
+            <input type="checkbox" checked={form.oneUsePerUser} onChange={e => set("oneUsePerUser", e.target.checked)} />
+            One redemption per account
+          </label>
+
           <div className="flex items-center justify-between bg-slate-50 rounded-xl px-4 py-3">
             <div>
               <p className="text-sm font-medium text-slate-700">Active Status</p>
-              <p className="text-xs text-slate-500">Customers can use this code when active</p>
+              <p className="text-xs text-slate-500">Eligible accounts can use this code until its limit is reached</p>
             </div>
             <button onClick={() => set("isActive", !form.isActive)} className="text-blue-600">
               {form.isActive ? <ToggleRight size={28} /> : <ToggleLeft size={28} className="text-slate-400" />}
@@ -216,7 +241,7 @@ export function PromotionsPage() {
   });
 
   const createMut = useMutation({
-    mutationFn: (d: FormData) => api("/api/admin/promotions", { method: "POST", body: JSON.stringify({ ...d, discountValue: Number(d.discountValue), minBookingValue: d.minBookingValue ? Number(d.minBookingValue) : undefined, maxUses: d.maxUses ? Number(d.maxUses) : undefined }) }),
+    mutationFn: (d: FormData) => api("/api/admin/promotions", { method: "POST", body: JSON.stringify({ ...d, discountValue: Number(d.discountValue), minBookingValue: d.minBookingValue ? Number(d.minBookingValue) : undefined, maxUses: d.maxUses ? Number(d.maxUses) : null }) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["promotions"] });
       setModal(null);
@@ -228,7 +253,7 @@ export function PromotionsPage() {
 
   const updateMut = useMutation({
     mutationFn: ({ id, d }: { id: string; d: FormData }) =>
-      api(`/api/admin/promotions/${id}`, { method: "PATCH", body: JSON.stringify({ ...d, discountValue: Number(d.discountValue), minBookingValue: d.minBookingValue ? Number(d.minBookingValue) : undefined, maxUses: d.maxUses ? Number(d.maxUses) : undefined }) }),
+      api(`/api/admin/promotions/${id}`, { method: "PATCH", body: JSON.stringify({ ...d, discountValue: Number(d.discountValue), minBookingValue: d.minBookingValue ? Number(d.minBookingValue) : undefined, maxUses: d.maxUses ? Number(d.maxUses) : null }) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["promotions"] });
       setModal(null);

@@ -1,3 +1,5 @@
+import { commissionBlockCleared, commissionThresholdMask, currentCommissionLimit, providerCommissionLimit, COMMISSION_LIMIT_REASON } from "../domain/commissionDeadline";
+import { hasPromoBookingRedemption, promoAudienceAllows, releaseBookingPromotion } from "../lib/promotionEligibility";
 import { Router } from "express";
 import { logger } from "../lib/logger";
 import { db } from "@workspace/db";
@@ -44,7 +46,6 @@ import {
   type AuthRequest,
 } from "../middlewares/auth";
 import {
-  DEFAULT_PLATFORM_SETTINGS,
   generateId,
   getPlatformSettings,
   savePlatformSettings,
@@ -52,11 +53,9 @@ import {
   safeUserAllowlist,
 } from "../lib/admin";
 import { notifyUser, notifyUsers } from "../lib/notifications";
-import { restoreProviderAvailabilityIfCompliant } from "../lib/documentCompliance";
 import { createAdminNotification } from "../lib/adminNotifications";
 import { sendEmail, renderVerificationEmail } from "../lib/email";
 import { ADMIN_ROLES, validateAdminPermissions, hasAdminPermission } from "../lib/adminPermissions";
-import { COMMISSION_OVERDUE_REASON } from "../domain/commissionDeadline";
 import { revokeAllUserSessions } from "../lib/session";
 import { emitToRole, emitToUser, emitToUsers } from "../lib/eventBus";
 import { getProviderActiveWorkBlock } from "../lib/businessRules";
@@ -351,6 +350,46 @@ type AdminWorkItem = {
   seen?: boolean;
 };
 
+const workItemNotificationRoutes = {
+  payments: "commission_payment",
+  subscriptions: "subscription",
+  support: "support_ticket",
+  "rate-requests": "rate_request",
+  "document-renewals": "document_renewal",
+  "reported-issues": "reported_issue",
+} as const;
+
+function linkedOperationKey(href: string): string | null {
+  if (!href.startsWith("/") || href.startsWith("//")) return null;
+  const url = new URL(href, "https://admin.invalid");
+  if (url.origin !== "https://admin.invalid") return null;
+  const [section, pathId] = url.pathname.replace(/^\/(?:admin\/)?/, "").split("/");
+  const focus = pathId || url.searchParams.get("focus");
+  if (!focus) return null;
+  if (section === "requests") {
+    const tab = url.searchParams.get("tab");
+    if (tab === "deletions") return `deletion_request:${focus}`;
+    if (tab === "services") return `service_request:${focus}`;
+  }
+  const type = workItemNotificationRoutes[section as keyof typeof workItemNotificationRoutes];
+  return type ? `${type}:${focus}` : null;
+}
+
+function distinctOperationItems(items: AdminWorkItem[]): AdminWorkItem[] {
+  const workKeys = new Set(items.filter(item => item.resourceType !== "admin_notification")
+    .map(item => `${item.resourceType}:${item.id}`));
+  const seen = new Set<string>();
+  return items.filter(item => {
+    const key = item.resourceType === "admin_notification"
+      ? linkedOperationKey(item.href) || `admin_notification:${item.id}`
+      : `${item.resourceType}:${item.id}`;
+    if (item.resourceType === "admin_notification" && workKeys.has(key)) return false;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 router.get("/operations-inbox", requirePermission("dashboard.read"), async (req: AuthRequest, res) => {
   try {
     const startedAt = Date.now();
@@ -520,6 +559,7 @@ router.get("/operations-inbox", requirePermission("dashboard.read"), async (req:
       logger.warn({ err: result.reason, source, adminId: req.user!.userId }, "admin operations inbox source unavailable");
     });
 
+    items = distinctOperationItems(items);
     const personIds = [...new Set(items.map((item) => item.personId).filter((value): value is string => Boolean(value)))];
     let people: Array<{ id: string; name: string; publicId: string }> = [];
     if (personIds.length) {
@@ -856,7 +896,7 @@ router.get("/providers", requirePermission("users.read"), async (req, res) => {
 router.patch("/providers/:id/commission-limit", requirePermission("finance.write"), async (req: AuthRequest, res) => {
   try {
     const limit = Number((req.body as any).commissionLimit);
-    if (!Number.isFinite(limit) || limit < 0) {
+    if (!Number.isInteger(limit) || limit < 100 || limit > 10_000_000) {
       return res.status(400).json({ error: "Valid commissionLimit is required" });
     }
 
@@ -867,13 +907,16 @@ router.patch("/providers/:id/commission-limit", requirePermission("finance.write
       return res.status(404).json({ error: "Provider not found" });
     }
 
-    const shouldBlock = sql<boolean>`coalesce(${usersTable.pendingCommission}, 0) >= ${limit}`;
+    const shouldBlock = sql<boolean>`((coalesce(${usersTable.pendingCommission}, 0) >= ${limit}
+      AND NOT EXISTS (SELECT 1 FROM bookings WHERE provider_id = ${usersTable.id} AND status IN ('started', 'in_progress')))
+      OR (${usersTable.blockedReason} = ${COMMISSION_LIMIT_REASON} AND coalesce(${usersTable.pendingCommission}, 0) > 0)) IS TRUE`;
     await db
       .update(usersTable)
       .set({
         commissionLimit: limit,
-        isBlocked: sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN TRUE ELSE ${shouldBlock} END`,
-        blockedReason: sql<string | null>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN ${usersTable.blockedReason} WHEN ${shouldBlock} THEN ${"Commission due limit reached. Please clear your Athoo dues."} ELSE NULL END`,
+        isAvailable: sql<boolean>`CASE WHEN ${shouldBlock} THEN FALSE ELSE ${usersTable.isAvailable} END`,
+        isBlocked: sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${COMMISSION_LIMIT_REASON} THEN TRUE ELSE ${shouldBlock} END`,
+        blockedReason: sql<string | null>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${COMMISSION_LIMIT_REASON} THEN ${usersTable.blockedReason} WHEN ${shouldBlock} THEN ${COMMISSION_LIMIT_REASON} ELSE NULL END`,
         updatedAt: new Date(),
       })
       .where(eq(usersTable.id, String(req.params.id)));
@@ -919,14 +962,21 @@ router.post("/providers/:id/commission-payment", requirePermission("finance.writ
       }
       if (amount > Number(current.pendingCommission || 0)) return { error: "Payment exceeds pending commission" };
       const nextPending = Number(current.pendingCommission || 0) - amount;
-      const shouldBlock = nextPending > 0 && nextPending >= Number(current.commissionLimit || DEFAULT_PLATFORM_SETTINGS.defaultCommissionLimit);
-      const clearedOverdue = nextPending === 0 && current.blockedReason === COMMISSION_OVERDUE_REASON;
+      const currentLimit = providerCommissionLimit(current, await getPlatformSettings({ fresh: true, reader: tx }));
+      const working = await tx.query.bookingsTable.findFirst({
+        columns: { id: true },
+        where: and(eq(bookingsTable.providerId, current.id), inArray(bookingsTable.status, ["started", "in_progress"])),
+      });
+      const shouldBlock = (!working && nextPending >= currentLimit) ||
+        (nextPending > 0 && current.blockedReason === COMMISSION_LIMIT_REASON);
+      const clearedCommissionBlock = commissionBlockCleared(current, nextPending);
       const [updated] = await tx.update(usersTable)
       .set({
         pendingCommission: nextPending,
-        isBlocked: clearedOverdue ? false : sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN TRUE ELSE ${shouldBlock} END`,
-        blockedReason: sql<string | null>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN ${usersTable.blockedReason} WHEN ${shouldBlock} THEN ${"Commission due limit reached. Please clear your Athoo dues."} ELSE NULL END`,
-        ...(clearedOverdue ? { blockedReason: null } : {}),
+        commissionThresholdMask: current.commissionThresholdMask & commissionThresholdMask(nextPending, currentLimit),
+        isBlocked: clearedCommissionBlock ? false : sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${COMMISSION_LIMIT_REASON} THEN TRUE ELSE ${shouldBlock} END`,
+        blockedReason: sql<string | null>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${COMMISSION_LIMIT_REASON} THEN ${usersTable.blockedReason} WHEN ${shouldBlock} THEN ${COMMISSION_LIMIT_REASON} ELSE NULL END`,
+        ...(clearedCommissionBlock ? { blockedReason: null } : {}),
         lastCommissionPaymentAt: new Date(),
         updatedAt: new Date(),
       })
@@ -1023,6 +1073,7 @@ router.patch("/bookings/:id/cancel", requirePermission("bookings.write"), async 
       const [updated] = await tx.update(bookingsTable).set({ status: "cancelled", updatedAt: new Date() })
         .where(and(eq(bookingsTable.id, bookingId), eq(bookingsTable.status, existing.status))).returning();
       if (!updated) return null;
+      if (existing.status !== "completed") await releaseBookingPromotion(tx, updated.id, new Date());
       await tx.insert(bookingOperationsTable).values({
         id: generateId(), bookingId, adminId: req.user!.userId, adminName: admin?.name || "Athoo Admin",
         action: "cancelled", reason: reason.slice(0, 500), fromProviderId: existing.providerId,
@@ -1031,9 +1082,6 @@ router.patch("/bookings/:id/cancel", requirePermission("bookings.write"), async 
       return updated;
     });
     if (!result) return res.status(409).json({ error: "Booking changed on another device. Refresh and try again." });
-    if (["accepted", "in_progress"].includes(existing.status)) {
-      await restoreProviderAvailabilityIfCompliant(existing.providerId, "admin_cancelled");
-    }
     await logAdminAction(req, "booking_cancelled_by_operations", "booking", bookingId, { reason, previousStatus: existing.status });
     emitToUser(result.customerId, "booking:cancelled", { booking: result, reason });
     emitToUser(result.providerId, "booking:cancelled", { booking: result, reason });
@@ -1066,7 +1114,7 @@ router.patch("/bookings/:id/reassign", requirePermission("bookings.write"), asyn
     }
     const services = Array.isArray(provider.services) ? provider.services.map(String) : [];
     if (existing.categorySlug && !services.includes(existing.categorySlug)) return res.status(400).json({ error: "The replacement provider is not approved for this service" });
-    const block = await getProviderActiveWorkBlock(providerId);
+    const block = await getProviderActiveWorkBlock(providerId, { slot: existing });
     if (block.blocked) return res.status(409).json({ error: block.message || "The replacement provider is busy" });
     if (!(await providerScheduleAllows(providerId, existing.scheduledDate, existing.scheduledTime))) return res.status(400).json({ error: "The replacement provider is unavailable at the scheduled time" });
     const customerLat = Number(existing.customerLat ?? existing.pickedLat);
@@ -1107,8 +1155,8 @@ router.patch("/bookings/:id/reassign", requirePermission("bookings.write"), asyn
 
 router.get("/settings", requirePermission("settings.read"), async (_req, res) => {
   try {
-    const settings = await getPlatformSettings();
-    return res.json({ settings });
+    const settings = await getPlatformSettings({ fresh: true });
+    return res.json({ settings: { ...settings, effectiveCommissionLimit: currentCommissionLimit(settings) } });
   } catch (error) {
     logger.error({ err: error }, "admin settings error");
     return res.status(500).json({ error: "Failed to load settings" });
@@ -1122,7 +1170,7 @@ router.patch("/settings", requirePermission("settings.write"), async (req: AuthR
     const updateEvent = { resource: "settings", action: "updated" };
     emitToRole("customer", "admin:event", updateEvent);
     emitToRole("provider", "admin:event", updateEvent);
-    return res.json({ settings });
+    return res.json({ settings: { ...settings, effectiveCommissionLimit: currentCommissionLimit(settings) } });
   } catch (error) {
     if (error instanceof PlatformSettingsValidationError) {
       return res.status(400).json({ error: error.message });
@@ -1993,16 +2041,19 @@ router.post("/users/:id/warn", requirePermission("users.write"), async (req: Aut
 router.patch("/users/:id/commission-limit", requirePermission("finance.write"), async (req: AuthRequest, res) => {
   try {
     const limit = Number((req.body as any).commissionLimit);
-    if (!Number.isFinite(limit) || limit < 100) {
+    if (!Number.isInteger(limit) || limit < 100 || limit > 10_000_000) {
       return res.status(400).json({ error: "Valid commissionLimit required (min 100)" });
     }
     const user = await db.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
     if (!user || user.role !== "provider") return res.status(404).json({ error: "Provider not found" });
-    const shouldBlock = sql<boolean>`coalesce(${usersTable.pendingCommission}, 0) >= ${limit}`;
+    const shouldBlock = sql<boolean>`((coalesce(${usersTable.pendingCommission}, 0) >= ${limit}
+      AND NOT EXISTS (SELECT 1 FROM bookings WHERE provider_id = ${usersTable.id} AND status IN ('started', 'in_progress')))
+      OR (${usersTable.blockedReason} = ${COMMISSION_LIMIT_REASON} AND coalesce(${usersTable.pendingCommission}, 0) > 0)) IS TRUE`;
     await db.update(usersTable).set({
       commissionLimit: limit,
-      isBlocked: sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN TRUE ELSE ${shouldBlock} END`,
-      blockedReason: sql<string | null>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${"Commission due limit reached. Please clear your Athoo dues."} THEN ${usersTable.blockedReason} WHEN ${shouldBlock} THEN ${"Commission due limit reached. Please clear your Athoo dues."} ELSE NULL END`,
+      isAvailable: sql<boolean>`CASE WHEN ${shouldBlock} THEN FALSE ELSE ${usersTable.isAvailable} END`,
+      isBlocked: sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${COMMISSION_LIMIT_REASON} THEN TRUE ELSE ${shouldBlock} END`,
+      blockedReason: sql<string | null>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${COMMISSION_LIMIT_REASON} THEN ${usersTable.blockedReason} WHEN ${shouldBlock} THEN ${COMMISSION_LIMIT_REASON} ELSE NULL END`,
       updatedAt: new Date(),
     }).where(and(eq(usersTable.id, String(req.params.id)), eq(usersTable.role, "provider")));
     const updated = await db.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
@@ -3026,8 +3077,14 @@ router.get("/promotions", requirePermission("promotions.read"), async (req, res)
 
 router.post("/promotions", requirePermission("promotions.write"), async (req: AuthRequest, res) => {
   try {
-    const { code, description, discountType, discountValue, maxUses, minBookingValue, isActive, validFrom, validUntil } = req.body as Record<string, any>;
-    if (!code?.trim() || !discountValue) return res.status(400).json({ error: "Code and discountValue are required" });
+    const { code, description, discountType, discountValue, maxUses, minBookingValue, isActive, validFrom, validUntil, audience = "both", oneUsePerUser = true } = req.body as Record<string, any>;
+    if (typeof code !== "string" || !/^[A-Z0-9_-]{2,40}$/i.test(code.trim()) || !Number.isInteger(Number(discountValue)) || Number(discountValue) <= 0) {
+      return res.status(400).json({ error: "Enter a valid promo code and a positive whole discount value" });
+    }
+    if (!["customer", "provider", "both"].includes(audience) || typeof oneUsePerUser !== "boolean" ||
+        (maxUses != null && (!Number.isInteger(Number(maxUses)) || Number(maxUses) < 1 || Number(maxUses) > 10_000_000))) {
+      return res.status(400).json({ error: "Enter a valid promo audience, per-account limit and maximum uses" });
+    }
 
     const existing = await db.query.promotionsTable.findFirst({ where: eq(promotionsTable.code, code.trim().toUpperCase()) });
     if (existing) return res.status(409).json({ error: "Promo code already exists" });
@@ -3038,7 +3095,9 @@ router.post("/promotions", requirePermission("promotions.write"), async (req: Au
       description: description?.trim() || null,
       discountType: discountType || "percentage",
       discountValue: Number(discountValue),
-      maxUses: maxUses ? Number(maxUses) : null,
+      maxUses: maxUses != null ? Number(maxUses) : null,
+      audience,
+      oneUsePerUser,
       minBookingValue: minBookingValue ? Number(minBookingValue) : null,
       isActive: isActive !== false,
       validFrom: validFrom ? new Date(validFrom) : null,
@@ -3055,11 +3114,18 @@ router.post("/promotions", requirePermission("promotions.write"), async (req: Au
 
 router.patch("/promotions/:id", requirePermission("promotions.write"), async (req: AuthRequest, res) => {
   try {
-    const { description, discountValue, maxUses, minBookingValue, isActive, validFrom, validUntil } = req.body as Record<string, any>;
+    const { description, discountValue, maxUses, minBookingValue, isActive, validFrom, validUntil, audience, oneUsePerUser } = req.body as Record<string, any>;
     const update: Record<string, any> = { updatedAt: new Date() };
     if (description !== undefined) update.description = description?.trim() || null;
     if (discountValue !== undefined) update.discountValue = Number(discountValue);
-    if (maxUses !== undefined) update.maxUses = maxUses ? Number(maxUses) : null;
+    if ((audience !== undefined && !["customer", "provider", "both"].includes(audience)) ||
+        (oneUsePerUser !== undefined && typeof oneUsePerUser !== "boolean") ||
+        (maxUses != null && (!Number.isInteger(Number(maxUses)) || Number(maxUses) < 1 || Number(maxUses) > 10_000_000))) {
+      return res.status(400).json({ error: "Enter a valid promo audience, per-account limit and maximum uses" });
+    }
+    if (audience !== undefined) update.audience = audience;
+    if (oneUsePerUser !== undefined) update.oneUsePerUser = oneUsePerUser;
+    if (maxUses !== undefined) update.maxUses = maxUses == null ? null : Number(maxUses);
     if (minBookingValue !== undefined) update.minBookingValue = minBookingValue ? Number(minBookingValue) : null;
     if (isActive !== undefined) update.isActive = Boolean(isActive);
     if (validFrom !== undefined) update.validFrom = validFrom ? new Date(validFrom) : null;
@@ -3093,6 +3159,11 @@ router.post("/promotions/validate", requireAuth, async (req, res) => {
 
     const promo = await db.query.promotionsTable.findFirst({ where: eq(promotionsTable.code, code.trim().toUpperCase()) });
     if (!promo || !promo.isActive) return res.status(404).json({ error: "Invalid or inactive promo code" });
+    const { user } = req as AuthRequest;
+    if (!promoAudienceAllows(promo.audience, user!.role)) return res.status(403).json({ error: "This promo is unavailable for your account type" });
+    if (promo.oneUsePerUser && await hasPromoBookingRedemption(db, promo.id, user!.userId)) {
+      return res.status(409).json({ error: "You have already used this promo code" });
+    }
     const now = new Date();
     if (promo.validFrom && promo.validFrom > now) return res.status(400).json({ error: "Promo code is not yet valid" });
     if (promo.validUntil && promo.validUntil < now) return res.status(400).json({ error: "Promo code has expired" });

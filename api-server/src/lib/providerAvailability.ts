@@ -1,6 +1,6 @@
 import { db } from "@workspace/db";
 import { appSettingsTable } from "@workspace/db/schema";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 
 export type DaySchedule = { enabled: boolean; startTime: string; endTime: string };
 export type WeeklySchedule = Record<"mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun", DaySchedule>;
@@ -36,8 +36,8 @@ export function validateProviderSchedule(value: unknown): { schedule?: WeeklySch
   return { schedule };
 }
 
-export async function getProviderSchedule(providerId: string): Promise<WeeklySchedule> {
-  const row = await db.query.appSettingsTable.findFirst({ where: eq(appSettingsTable.key, providerScheduleKey(providerId)) });
+export async function getProviderSchedule(providerId: string, reader: Pick<typeof db, "query"> = db): Promise<WeeklySchedule> {
+  const row = await reader.query.appSettingsTable.findFirst({ where: eq(appSettingsTable.key, providerScheduleKey(providerId)) });
   const checked = validateProviderSchedule(row?.value);
   return checked.schedule || DEFAULT_PROVIDER_SCHEDULE;
 }
@@ -60,19 +60,35 @@ function normalizedTime(value: string): string | null {
   let hour = Number(match[1]);
   const minute = Number(match[2]);
   const ap = String(match[3] || "").toUpperCase();
+  if (ap && (hour < 1 || hour > 12)) return null;
   if (ap === "PM" && hour < 12) hour += 12;
   if (ap === "AM" && hour === 12) hour = 0;
-  if (hour < 0 || hour > 23 || ![0, 30].includes(minute)) return null;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
   return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 }
 
-export async function providerScheduleAllows(providerId: string, date: string, time: string): Promise<boolean> {
+export function scheduleAllowsSlot(schedule: WeeklySchedule, date: string, time: string): boolean {
   const day = weekdayKey(date);
   const normalized = normalizedTime(time);
   if (!day || !normalized) return false;
-  const schedule = await getProviderSchedule(providerId);
   const row = schedule[day];
   return row.enabled && normalized >= row.startTime && normalized < row.endTime;
+}
+
+export async function providerScheduleAllows(providerId: string, date: string, time: string, reader: Pick<typeof db, "query"> = db): Promise<boolean> {
+  return scheduleAllowsSlot(await getProviderSchedule(providerId, reader), date, time);
+}
+
+export async function getProviderSchedules(providerIds: string[]): Promise<Map<string, WeeklySchedule>> {
+  if (!providerIds.length) return new Map();
+  const rows = await db.select({ key: appSettingsTable.key, value: appSettingsTable.value })
+    .from(appSettingsTable).where(inArray(appSettingsTable.key, providerIds.map(providerScheduleKey)));
+  const result = new Map(providerIds.map(id => [id, DEFAULT_PROVIDER_SCHEDULE]));
+  for (const row of rows) {
+    const { schedule } = validateProviderSchedule(row.value);
+    if (schedule) result.set(row.key.slice("schedule:".length), schedule);
+  }
+  return result;
 }
 
 export function distanceKm(lat1: number, lng1: number, lat2: number, lng2: number): number {

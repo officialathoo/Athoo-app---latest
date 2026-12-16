@@ -1,3 +1,6 @@
+import { providerCommissionLimit } from "../domain/commissionDeadline";
+import { getProviderSchedule, scheduleAllowsSlot } from "../lib/providerAvailability";
+import { bookingBlocksTime, bookingWindowError, parseScheduledDateTime, type BookingSlot } from "../domain/booking-schedule";
 import { boundedWholeAmount, MAX_HOURLY_OFFER_PKR, MAX_TRAVEL_CHARGE_PKR } from "../domain/bookingAmounts";
 import crypto from "crypto";
 import { logger } from "../lib/logger";
@@ -23,6 +26,7 @@ import { isCleanOwnedUploadObjectPath } from "../lib/verifiedUploads";
 import { assertLocationInActiveServiceArea, LocationIntegrityError, parseCanonicalLocation } from "../lib/locationIntegrity";
 import {
   ACTIVE_BOOKING_STATUSES,
+  CONFIRMED_BOOKING_STATUSES,
   ACTIVE_NEGOTIATION_STATUSES,
   activeWorkHttpPayload,
   getBusyProviderIds,
@@ -337,6 +341,7 @@ async function assertBroadcastPartiesAvailable(
   tx: BroadcastTransaction,
   customerId: string,
   providerId: string,
+  slot: BookingSlot,
 ): Promise<{
   customer: typeof usersTable.$inferSelect;
   provider: typeof usersTable.$inferSelect;
@@ -358,29 +363,21 @@ async function assertBroadcastPartiesAvailable(
     throw new BroadcastFlowError(403, "PROVIDER_NOT_VERIFIED", "This provider is not verified for new jobs");
   }
 
-  const [customerBooking, providerBooking, customerNegotiation, providerNegotiation] = await Promise.all([
+  const [customerBooking, providerBlock, customerNegotiation] = await Promise.all([
     tx.select({ id: bookingsTable.id }).from(bookingsTable).where(and(
       eq(bookingsTable.customerId, customerId),
       inArray(bookingsTable.status, [...ACTIVE_BOOKING_STATUSES]),
     )).limit(1),
-    tx.select({ id: bookingsTable.id }).from(bookingsTable).where(and(
-      eq(bookingsTable.providerId, providerId),
-      inArray(bookingsTable.status, [...ACTIVE_BOOKING_STATUSES]),
-    )).limit(1),
+    getProviderActiveWorkBlock(providerId, { slot }, tx),
     tx.select({ id: negotiationsTable.id }).from(negotiationsTable).where(and(
       eq(negotiationsTable.customerId, customerId),
-      inArray(negotiationsTable.status, [...ACTIVE_NEGOTIATION_STATUSES]),
-    )).limit(1),
-    tx.select({ id: negotiationsTable.id }).from(negotiationsTable).where(and(
-      eq(negotiationsTable.providerId, providerId),
       inArray(negotiationsTable.status, [...ACTIVE_NEGOTIATION_STATUSES]),
     )).limit(1),
   ]);
 
   if (customerBooking[0]) throw new BroadcastFlowError(409, "ACTIVE_BOOKING", "You already have an active booking");
-  if (providerBooking[0]) throw new BroadcastFlowError(409, "PROVIDER_BUSY", "This provider accepted another job first");
+  if (providerBlock.blocked) throw new BroadcastFlowError(409, providerBlock.code || "PROVIDER_BUSY", providerBlock.message || "Provider is unavailable for this time");
   if (customerNegotiation[0]) throw new BroadcastFlowError(409, "ACTIVE_NEGOTIATION", "You already have an active negotiation");
-  if (providerNegotiation[0]) throw new BroadcastFlowError(409, "PROVIDER_BUSY", "This provider is completing another offer");
   return { customer, provider };
 }
 
@@ -391,7 +388,7 @@ async function finalizeAcceptedBroadcast(
   acceptedBy: "customer" | "provider",
 ): Promise<AcceptedBroadcastOutcome> {
   await lockActiveWorkSubjects(tx, request.customerId, response.providerId);
-  const { customer, provider } = await assertBroadcastPartiesAvailable(tx, request.customerId, response.providerId);
+  const { customer, provider } = await assertBroadcastPartiesAvailable(tx, request.customerId, response.providerId, request);
 
   const agreedPrice = response.responseType === "accept"
     ? request.customerOffer
@@ -482,8 +479,6 @@ async function finalizeAcceptedBroadcast(
     eq(broadcastResponsesTable.status, "pending"),
   )).returning({ providerId: broadcastResponsesTable.providerId });
 
-  await tx.update(usersTable).set({ isAvailable: false, updatedAt: new Date() })
-    .where(eq(usersTable.id, provider.id));
   await tx.insert(broadcastOfferEventsTable).values({
     id: generateId(),
     requestId: request.id,
@@ -522,7 +517,6 @@ async function deliverAcceptedBroadcast(
     serviceLabel: request.serviceLabel,
     customerName: booking.customerName,
   });
-  emitToUser(booking.providerId, "provider:availability" as EventName, { isAvailable: false, reason: "accepted" });
   // Every connected provider receives only the opaque request id and refreshes
   // their feed. Offline devices reconcile on their next foreground GET.
   emitToRole("provider", "broadcast:accepted" as EventName, { requestId: request.id });
@@ -578,7 +572,7 @@ async function deliverExpandedBroadcast(requestId: string): Promise<void> {
   // initial-vs-expanded match logic below is unchanged.
   const { candidates } = await fetchBroadcastCandidates(request, settings.broadcastExpansionRadiusKm);
 
-  const busyProviderIds = await getBusyProviderIds(candidates.map((provider) => provider.id));
+  const busyProviderIds = await getBusyProviderIds(candidates.map((provider) => provider.id), request, settings);
   const expandedOnly = candidates.filter((provider) => {
     const initial = matchProviderToBroadcast(provider, request, settings.broadcastInitialRadiusKm, busyProviderIds);
     const expanded = matchProviderToBroadcast(provider, request, settings.broadcastExpansionRadiusKm, busyProviderIds);
@@ -686,8 +680,10 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
     const [customer, settings] = await Promise.all([
       db.query.usersTable.findFirst({ where: eq(usersTable.id, userId) }),
-      getPlatformSettings(),
+      getPlatformSettings({ fresh: true }),
     ]);
+    const scheduleError = bookingWindowError({ scheduledDate: String(scheduledDate), scheduledTime: String(scheduledTime) }, settings);
+    if (scheduleError) return void res.status(400).json({ error: scheduleError, code: "INVALID_BOOKING_TIME" });
 
     const activeBlock = await getCustomerActiveWorkBlock(userId);
     if (activeBlock.blocked) {
@@ -800,7 +796,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       }
       const candidateProviders: ProviderRecord[] = candidates;
 
-      const busyProviderIds = await getBusyProviderIds(candidateProviders.map((provider) => provider.id));
+      const busyProviderIds = await getBusyProviderIds(candidateProviders.map((provider) => provider.id), request, settings);
       const matchedProviders: typeof candidateProviders = [];
       const skipped: { id: string; reason: string; distanceKm?: number; effectiveRadiusKm?: number }[] = [];
 
@@ -1012,12 +1008,6 @@ router.get("/", requireAuth, async (req: AuthRequest, res: Response) => {
         return;
       }
 
-      const busyProviderIds = await getBusyProviderIds([userId]);
-      if (busyProviderIds.has(userId)) {
-        res.json({ requests: [], eligibility: { eligible: false, reason: "busy" }, limit: 100, hasMore: false });
-        return;
-      }
-
       // Get all open broadcasts, then apply the same service, account, location
       // and radius policy used by initial push delivery. Keeping list and push
       // eligibility identical prevents jobs from appearing only after a manual
@@ -1028,11 +1018,26 @@ router.get("/", requireAuth, async (req: AuthRequest, res: Response) => {
         .where(eq(broadcastRequestsTable.status, "open"))
         .orderBy(desc(broadcastRequestsTable.createdAt));
 
-      const settings = await getPlatformSettings();
+      const [settings, schedule, confirmed, activeNegotiation] = await Promise.all([
+        getPlatformSettings({ fresh: true }),
+        getProviderSchedule(userId),
+        db.select({ scheduledDate: bookingsTable.scheduledDate, scheduledTime: bookingsTable.scheduledTime, status: bookingsTable.status })
+          .from(bookingsTable).where(and(eq(bookingsTable.providerId, userId), inArray(bookingsTable.status, [...CONFIRMED_BOOKING_STATUSES]))),
+        db.query.negotiationsTable.findFirst({ columns: { id: true },
+          where: and(eq(negotiationsTable.providerId, userId), inArray(negotiationsTable.status, [...ACTIVE_NEGOTIATION_STATUSES])) }),
+      ]);
+      if (activeNegotiation || Number(provider.pendingCommission) >= providerCommissionLimit(provider, settings)) {
+        res.json({ requests: [], eligibility: { eligible: false, reason: "busy" }, limit: 100, hasMore: false });
+        return;
+      }
+      const busyProviderIds = new Set<string>();
       const expandAfterMs = settings.broadcastExpandAfterMinutes * 60 * 1000;
       const now = Date.now();
       const filtered = rows.filter((request) => {
         if (new Date(request.expiresAt).getTime() <= now) return false;
+        if (!scheduleAllowsSlot(schedule, request.scheduledDate, request.scheduledTime)) return false;
+        const requestedAt = parseScheduledDateTime(request.scheduledDate, request.scheduledTime)?.getTime();
+        if (requestedAt === undefined || confirmed.some(booking => bookingBlocksTime(booking, requestedAt, settings, now))) return false;
         const createdMs = request.createdAt ? new Date(request.createdAt).getTime() : now;
         const platformRadius = now - createdMs >= expandAfterMs
           ? settings.broadcastExpansionRadiusKm
@@ -1179,7 +1184,7 @@ router.get("/:id", requireAuth, async (req: AuthRequest, res: Response) => {
         const radius = ageMs >= settings.broadcastExpandAfterMinutes * 60 * 1000
           ? settings.broadcastExpansionRadiusKm
           : settings.broadcastInitialRadiusKm;
-        const busyProviderIds = await getBusyProviderIds([userId]);
+        const busyProviderIds = await getBusyProviderIds([userId], request, settings);
         const match = matchProviderToBroadcast(provider, request, radius, busyProviderIds);
         if (!match.eligible) {
           res.status(403).json({
@@ -1278,7 +1283,7 @@ router.post("/:id/respond", requireAuth, async (req: AuthRequest, res: Response)
       return;
     }
 
-    const providerBlock = await getProviderActiveWorkBlock(userId);
+    const providerBlock = await getProviderActiveWorkBlock(userId, { slot: request });
     if (providerBlock.blocked) {
       res.status(409).json(activeWorkHttpPayload(providerBlock));
       return;

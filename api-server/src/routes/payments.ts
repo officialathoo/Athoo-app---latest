@@ -1,3 +1,4 @@
+import { commissionThresholdMask, providerCommissionLimit } from "../domain/commissionDeadline";
 import { commissionBlockCleared } from "../domain/commissionDeadline";
 import { normalizeStoredObjectPath } from "../lib/storageSecurity";
 import { isCleanOwnedUploadObjectPath } from "../lib/verifiedUploads";
@@ -279,7 +280,7 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
     });
     if (!provider) return res.status(404).json({ error: "Provider not found" });
 
-    const settings = await getPlatformSettings();
+    const settings = await getPlatformSettings({ fresh: true });
 
     const adminUser = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
     const shouldUnblock = await db.transaction(async (tx) => {
@@ -289,8 +290,8 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
       const lockedPending = lockedProvider.pendingCommission ?? 0;
       if (pay.amount > lockedPending) throw new Error("COMMISSION_PAYMENT_EXCEEDS_BALANCE");
       const lockedNewPending = lockedPending - pay.amount;
-      const commissionLimit = Number(lockedProvider.commissionLimit || settings.defaultCommissionLimit || 5000);
-      const lockedShouldUnblock = commissionBlockCleared(lockedProvider, lockedNewPending, commissionLimit);
+      const commissionLimit = providerCommissionLimit(lockedProvider, settings);
+      const lockedShouldUnblock = commissionBlockCleared(lockedProvider, lockedNewPending);
       const changed = await tx
         .update(commissionPaymentsTable)
         .set({
@@ -306,6 +307,7 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
         .update(usersTable)
         .set({
           pendingCommission: lockedNewPending,
+          commissionThresholdMask: lockedProvider.commissionThresholdMask & commissionThresholdMask(lockedNewPending, commissionLimit),
           isBlocked: lockedShouldUnblock ? false : lockedProvider.isBlocked,
           blockedReason: lockedShouldUnblock ? null : lockedProvider.blockedReason,
           lastCommissionPaymentAt: new Date(),

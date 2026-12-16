@@ -16,7 +16,42 @@ export function isCommissionRestricted(user: ProviderCommissionAccount | null | 
     (user.blockedReason === COMMISSION_LIMIT_REASON || user.blockedReason === COMMISSION_OVERDUE_REASON));
 }
 
-export function commissionBlockCleared(user: ProviderCommissionAccount, remaining: number, limit: number): boolean {
-  if (!isCommissionRestricted(user)) return false;
-  return remaining === 0 || (user.blockedReason === COMMISSION_LIMIT_REASON && remaining < limit);
+export function commissionBlockCleared(user: ProviderCommissionAccount, remaining: number): boolean {
+  return remaining === 0 && isCommissionRestricted(user);
+}
+
+export type CommissionLimitChange = { effectiveAt: string; limit: number };
+
+export function currentCommissionLimit(policy: {
+  defaultCommissionLimit: number;
+  commissionLimitUpdatedAt?: string;
+  commissionLimitSchedule?: CommissionLimitChange[];
+}, now = Date.now()): number {
+  let limit = policy.defaultCommissionLimit;
+  let currentFrom = Date.parse(policy.commissionLimitUpdatedAt || "") || 0;
+  for (const entry of policy.commissionLimitSchedule ?? []) {
+    const time = Date.parse(entry.effectiveAt);
+    if (time > currentFrom && time <= now) {
+      currentFrom = time;
+      limit = entry.limit;
+    }
+  }
+  return limit;
+}
+
+export const COMMISSION_LIMIT_THRESHOLDS = [50, 75, 90, 100] as const;
+
+export function commissionThresholdMask(balance: number, limit: number): number {
+  if (!(limit > 0)) return 0;
+  return COMMISSION_LIMIT_THRESHOLDS.reduce((mask, percent, index) =>
+    balance * 100 >= limit * percent ? mask | (1 << index) : mask, 0);
+}
+
+export function providerCommissionLimit(
+  provider: { commissionLimit?: number | null },
+  policy: Parameters<typeof currentCommissionLimit>[0],
+  now = Date.now(),
+): number {
+  return provider.commissionLimit != null && provider.commissionLimit > 0
+    ? provider.commissionLimit : currentCommissionLimit(policy, now);
 }

@@ -47,9 +47,10 @@ test("Phase 30.1Q confirms forgot-password loading is already mutation-scoped", 
 test("Phase 30.1Q confirms root layout boot loading is intentional and bounded", () => {
   const screen = read("athoo-app/app/_layout.tsx");
 
-  // Fonts, theme and language readiness are read concurrently by their
-  // providers; a single bounded gate renders AthooLoader until all are ready.
-  assert.match(screen, /if \(!fontsReady \|\| !themeReady \|\| !languageReady\) \{\s*return <AthooLoader \/>/);
+  const splash = read("athoo-app/components/ui/StartupSplash.tsx");
+  assert.match(splash, /STARTUP_SPLASH_MS = 1500/);
+  assert.match(screen, /setTimeout\(\(\) => setShowSplash\(false\), STARTUP_SPLASH_MS\)/);
+  assert.match(screen, /<ConfiguredApplication \/>[\s\S]*showSplash && <StartupSplash \/>/);
   assert.match(screen, /SplashScreen\.hideAsync\(\)/);
   assert.match(screen, /ApiConfigurationScreen/);
   assert.match(screen, /SessionRouteGuard/);
