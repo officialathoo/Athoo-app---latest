@@ -373,7 +373,7 @@ test("private uploads follow verified ownership and the admin permission of the 
   const record = (objectPath: string) => ({
     objectPath, ownerId: owner, scope: "private", scanStatus: "clean", sha256: "a".repeat(64), detectedContentType: "image/png",
   } as UploadSecurityRecord);
-  await db.insert(usersTable).values({ id: owner, name: "CI file owner", phone: "03000000235", role: "provider" });
+  await db.insert(usersTable).values({ id: owner, name: "CI file owner", phone: "03000000235", role: "provider", publicId: "PA00235" });
   await db.insert(providerDocumentsTable).values({ id: "audit-file-doc", providerId: owner, type: "cnic_front", url: document });
   await db.insert(commissionPaymentsTable).values({ id: "audit-file-receipt", providerId: owner, amount: 100, screenshotUrl: receipt, status: "rejected" });
   await db.insert(supportTicketsTable).values({
