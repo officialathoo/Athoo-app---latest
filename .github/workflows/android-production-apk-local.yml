@@ -3,7 +3,7 @@ name: ATHOO production APK local build
 on:
   push:
     branches: [build/android-production-apk-2026-12-17]
-    paths: [".github/workflows/android-production-apk-local.yml"]
+    paths: [".github/workflows/android-production-apk-local.yml", "eas.json", "athoo-app/eas.json"]
   workflow_dispatch:
 
 permissions:
