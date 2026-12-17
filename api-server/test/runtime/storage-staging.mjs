@@ -139,6 +139,8 @@ test("staging upload, ClamAV and private downloads with isolated object storage"
     const signed = await registered.json();
     const signedUrl = new URL(signed.uploadURL);
     assert.equal(signedUrl.origin, storeEndpoint);
+    assert.ok(signedUrl.searchParams.has("X-Amz-Signature"));
+    assert.equal(signedUrl.searchParams.has("x-amz-checksum-crc32"), false);
     const uploaded = await fetch(signedUrl, {
       method: signed.method, headers: signed.headers, body: bytes,
       redirect: "error", signal: AbortSignal.timeout(15_000),
