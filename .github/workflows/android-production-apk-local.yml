@@ -89,6 +89,15 @@ jobs:
           printf 'EAS_PROJECT_ID=%s\n' "$EAS_PROJECT_ID" >> "$GITHUB_ENV"
           node -e 'const a=require("./app.config.js").expo;if(a.android.package!=="com.athoo26436.athooapp" || a.extra.API_BASE_URL!==process.env.EXPO_PUBLIC_API_BASE_URL || a.extra.eas.projectId!==process.env.EAS_PROJECT_ID) process.exit(1);'
           npx --yes eas-cli@21 project:info
+      - name: Generate Android sources with the locked Expo toolchain
+        working-directory: athoo-app
+        run: |
+          set -euo pipefail
+          node scripts/prepare-local-android-build.cjs
+          pnpm exec expo prebuild --platform android --no-install
+          git restore -- package.json
+          git add -f -- android
+          git -c user.name="ATHOO CI" -c user.email="athoo-ci@users.noreply.github.com" commit -m "Generate temporary Android build sources"
       - name: Compile and sign on the GitHub runner
         working-directory: athoo-app
         env:
