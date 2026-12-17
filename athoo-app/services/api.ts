@@ -1,3 +1,4 @@
+import { createObjectReadGrantCache } from "@/services/objectReadGrant";
 import { recordBookingServerTime } from "@/services/bookingClock";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getSecureItem, removeSecureItem, setSecureItem } from "@/services/secureSessionStorage";
@@ -69,6 +70,7 @@ type RequestOptions = Omit<RequestInit, "body"> & {
 let _cachedToken: string | null = null;
 let _cachedRefreshToken: string | null = null;
 let _refreshPromise: Promise<SessionRefreshResult> | null = null;
+const objectReadGrantCache = createObjectReadGrantCache();
 
 export async function getToken(): Promise<string | null> {
   if (_cachedToken) return _cachedToken;
@@ -103,7 +105,8 @@ export async function getRefreshToken(): Promise<string | null> {
   return token;
 }
 
-export async function setToken(token: string, remember = true): Promise<void> {
+export async function setToken(token: string, remember = true, sameSession = false): Promise<void> {
+  if (!sameSession) objectReadGrantCache.reset();
   _cachedToken = token;
   if (remember) await setSecureItem(TOKEN_KEY, token);
   else await removeSecureItem(TOKEN_KEY);
@@ -111,6 +114,7 @@ export async function setToken(token: string, remember = true): Promise<void> {
 }
 
 export async function clearToken(): Promise<void> {
+  objectReadGrantCache.reset();
   _cachedToken = null;
   _cachedRefreshToken = null;
   for (const key of POSSIBLE_TOKEN_KEYS) {
@@ -227,7 +231,7 @@ async function refreshAccessTokenOnce(): Promise<SessionRefreshResult> {
       const status = classifyRefreshResponse(response.status, Boolean(data.token), Boolean(data.refreshToken));
       if (status !== "renewed" || !data.token || !data.refreshToken) return { status };
       const remember = (await AsyncStorage.getItem(REMEMBER_KEY)) !== "false";
-      await setToken(data.token, remember);
+      await setToken(data.token, remember, true);
       await setRefreshToken(data.refreshToken, remember);
       return { status: "renewed", token: data.token };
     } catch {
@@ -372,7 +376,12 @@ export type PublicPolicyDocument = PublicPolicySummary & {
 };
 
 export const api = {
-  async createPurposeToken(purpose: "realtime" | "object-read") { return request<{ token: string; expiresInSeconds: number }>("/api/auth/purpose-token", { method: "POST", auth: true, body: { purpose } }); },
+  async createPurposeToken(purpose: "realtime" | "object-read") {
+    const load = () => request<{ token: string; expiresInSeconds: number }>(
+      "/api/auth/purpose-token", { method: "POST", auth: true, body: { purpose } },
+    );
+    return purpose === "object-read" ? objectReadGrantCache.read(load) : load();
+  },
   baseUrl: API_BASE_URL,
   isConfigured: Boolean(API_BASE_URL),
   configurationError: API_BASE_URL ? null : "The app cannot connect because its API address is not configured. Install the latest build or contact support.",

@@ -31,7 +31,7 @@ test("Phase 30.1B bounds only the customer Home provider query", () => {
   assert.match(mobileApi, /limit: options\.limit/);
   assert.match(mobileApi, /sort: options\.sort/);
 
-  assert.match(home, /const HOME_PROVIDER_FETCH_LIMIT = 50/);
+  assert.match(home, /const HOME_PROVIDER_FETCH_LIMIT = 12/);
   assert.match(
     home,
     /api\.getProviders\(undefined, \{ limit: HOME_PROVIDER_FETCH_LIMIT, sort: "top" \}\)/,

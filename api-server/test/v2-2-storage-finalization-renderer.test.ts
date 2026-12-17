@@ -127,7 +127,7 @@ test(
 
     assert.match(
       mobileStorageSource,
-      /onError:\s*\(\)\s*=>\s*setFailed\(true\)/,
+      /onError:\s*\(\)\s*=>\s*setFailedPath\(objectPath\s*\?\?\s*null\)/,
     );
 
     assert.match(

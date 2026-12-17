@@ -202,13 +202,15 @@ export default function ProviderDetailScreen() {
             </Text>
           </Pressable>
           <View style={styles.providerHero}>
-            {provider.profileImage ? (
-              <PrivateImage objectPath={provider.profileImage} style={[styles.avatarLarge, { borderColor: "rgba(255,255,255,0.6)" }]} />
-            ) : (
-              <View style={[styles.avatarLarge, { backgroundColor: color + "30", borderColor: "rgba(255,255,255,0.6)" }]}>
-                <Text style={styles.avatarText}>{initials}</Text>
-              </View>
-            )}
+            <PrivateImage
+              objectPath={provider.profileImage}
+              style={[styles.avatarLarge, { borderColor: "rgba(255,255,255,0.6)" }]}
+              fallback={(
+                <View style={[styles.avatarLarge, { backgroundColor: color + "30", borderColor: "rgba(255,255,255,0.6)" }]}>
+                  <Text style={styles.avatarText}>{initials}</Text>
+                </View>
+              )}
+            />
             {provider.isAvailable && <View style={styles.availableDot} />}
           </View>
           <Text style={styles.providerName}>{provider.name}</Text>

@@ -14,7 +14,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { STARTUP_SPLASH_MS, StartupSplash } from "@/components/ui/StartupSplash";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { SafeAreaProvider, initialWindowMetrics } from "react-native-safe-area-context";
 
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { ResponsiveViewport } from "@/components/ResponsiveViewport";
@@ -250,7 +250,7 @@ export default function RootLayout() {
   }
 
   return (
-    <SafeAreaProvider>
+    <SafeAreaProvider initialMetrics={initialWindowMetrics}>
       <ThemeProvider>
         <LanguageProvider>
           <View style={{ flex: 1 }} onLayout={onRootLayout}>

@@ -120,23 +120,25 @@ export function ProviderCard({
       ]}
     >
       <View style={styles.avatarContainer}>
-        {provider.profileImage ? (
-          <PrivateImage objectPath={provider.profileImage} style={styles.avatar} />
-        ) : (
-          <View
-            style={[
-              styles.avatar,
-              {
-                backgroundColor: `${avatarColor}16`,
-                borderColor: `${avatarColor}38`,
-              },
-            ]}
-          >
-            <AppText variant="bodyStrong" style={{ color: avatarColor }}>
-              {initials}
-            </AppText>
-          </View>
-        )}
+        <PrivateImage
+          objectPath={provider.profileImage}
+          style={styles.avatar}
+          fallback={(
+            <View
+              style={[
+                styles.avatar,
+                {
+                  backgroundColor: `${avatarColor}16`,
+                  borderColor: `${avatarColor}38`,
+                },
+              ]}
+            >
+              <AppText variant="bodyStrong" style={{ color: avatarColor }}>
+                {initials}
+              </AppText>
+            </View>
+          )}
+        />
         <View
           testID={presenceTestID}
           accessibilityLabel={provider.isAvailable ? "Available" : "Busy"}

@@ -20,7 +20,7 @@ import {
 } from "react-native";
 import { BiometricLoginSetting } from "@/components/security/BiometricLoginSetting";
 import { InviteFriendsCard } from "@/components/profile/InviteFriendsCard";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "@/context/AuthContext";
 import { useBookings } from "@/context/BookingContext";
 import { useLang } from "@/context/LanguageContext";
@@ -49,7 +49,6 @@ export default function ProviderProfileScreen() {
   const localizedText = { textAlign, writingDirection } as const;
   const { getCategoryBySlug } = useCategories();
   const insets = useSafeAreaInsets();
-  const topPad = Platform.OS === "web" ? 67 : insets.top;
   const socialLinks = useMemo(() => [
     { icon: "message-circle", label: "WhatsApp", url: runtimeConfig.support.whatsappUrl, color: theme.colors.success },
     { icon: "instagram", label: "Instagram", url: runtimeConfig.support.instagramUrl, color: theme.colors.accent },
@@ -239,80 +238,84 @@ export default function ProviderProfileScreen() {
 
   return (
     <ScrollView style={[styles.container, { backgroundColor: theme.colors.background }]} contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 80 }]} showsVerticalScrollIndicator={false}>
-      <LinearGradient colors={[theme.colors.primary, theme.colors.primaryPressed]} style={[styles.headerGrad, { paddingTop: topPad + 16 }]}>
-        <View style={styles.headerRow}>
-          <Text style={styles.headerTitle}>{t.myProfile}</Text>
-          <Pressable style={styles.editBtn} onPress={() => router.push("/(provider)/edit-profile" as any)}>
-            <Icon name="edit-2" size={16} color={theme.colors.onBrand} />
-          </Pressable>
-        </View>
+      <LinearGradient colors={[theme.colors.primary, theme.colors.primaryPressed]}>
+        <SafeAreaView edges={["top"]} style={[styles.headerGrad, Platform.OS === "web" && { paddingTop: 83 }]}>
+          <View style={styles.headerRow}>
+            <Text style={styles.headerTitle}>{t.myProfile}</Text>
+            <Pressable style={styles.editBtn} onPress={() => router.push("/(provider)/edit-profile" as any)}>
+              <Icon name="edit-2" size={16} color={theme.colors.onBrand} />
+            </Pressable>
+          </View>
 
-        <View style={styles.avatarSection}>
-          <Pressable style={styles.avatarWrap} onPress={() => !uploadingPhoto && setShowAvatarModal(true)}>
-            {user?.profileImage ? (
-              <PrivateImage objectPath={user.profileImage} style={[styles.avatar, { backgroundColor: avatarColor }]} />
-            ) : (
-              <View style={[styles.avatar, { backgroundColor: avatarColor }]}>
-                <Text style={styles.avatarText}>{initials}</Text>
-              </View>
-            )}
-            {uploadingPhoto ? (
-              <View style={[styles.cameraBadge, { width: "100%", height: "100%", borderRadius: 40, backgroundColor: "rgba(0,0,0,0.45)", position: "absolute", top: 0, left: 0, justifyContent: "center", alignItems: "center" }]}>
-                <ActivityIndicator color={theme.colors.onBrand} size="small" />
-              </View>
-            ) : (
-              <View style={styles.cameraBadge}>
-                <Icon name="camera" size={12} color={theme.colors.onBrand} />
-              </View>
-            )}
-          </Pressable>
-          <View style={styles.userInfo}>
-            <Text style={styles.userName}>{user?.name}</Text>
-            <View style={styles.verifiedRow}>
-              <Icon name="briefcase" size={12} color="rgba(255,255,255,0.8)" />
-              <Text style={styles.userRole}>{t.providerRole}</Text>
-              {user?.isVerified && (
-                <View style={styles.verifiedBadge}>
-                  <Icon name="check-circle" size={10} color={theme.colors.secondary} />
-                  <Text style={styles.verifiedText}>{t.verified}</Text>
+          <View style={styles.avatarSection}>
+            <Pressable style={styles.avatarWrap} onPress={() => !uploadingPhoto && setShowAvatarModal(true)}>
+              <PrivateImage
+                objectPath={user?.profileImage}
+                style={[styles.avatar, { backgroundColor: avatarColor }]}
+                fallback={(
+                  <View style={[styles.avatar, { backgroundColor: avatarColor }]}>
+                    <Text style={styles.avatarText}>{initials}</Text>
+                  </View>
+                )}
+              />
+              {uploadingPhoto ? (
+                <View style={[styles.cameraBadge, { width: "100%", height: "100%", borderRadius: 40, backgroundColor: "rgba(0,0,0,0.45)", position: "absolute", top: 0, left: 0, justifyContent: "center", alignItems: "center" }]}>
+                  <ActivityIndicator color={theme.colors.onBrand} size="small" />
+                </View>
+              ) : (
+                <View style={styles.cameraBadge}>
+                  <Icon name="camera" size={12} color={theme.colors.onBrand} />
                 </View>
               )}
+            </Pressable>
+            <View style={styles.userInfo}>
+              <Text style={styles.userName}>{user?.name}</Text>
+              <View style={styles.verifiedRow}>
+                <Icon name="briefcase" size={12} color="rgba(255,255,255,0.8)" />
+                <Text style={styles.userRole}>{t.providerRole}</Text>
+                {user?.isVerified && (
+                  <View style={styles.verifiedBadge}>
+                    <Icon name="check-circle" size={10} color={theme.colors.secondary} />
+                    <Text style={styles.verifiedText}>{t.verified}</Text>
+                  </View>
+                )}
+              </View>
+              <Text style={styles.userPhone}>{user?.phone}</Text>
+              {user?.publicId ? <Text style={styles.userPublicId}>{tr("Athoo ID")}: {user.publicId}</Text> : null}
             </View>
-            <Text style={styles.userPhone}>{user?.phone}</Text>
-            {user?.publicId ? <Text style={styles.userPublicId}>{tr("Athoo ID")}: {user.publicId}</Text> : null}
           </View>
-        </View>
 
-        <View style={styles.statsRow}>
-          <View style={styles.stat}>
-            <Text style={styles.statVal}>{bookings.length}</Text>
-            <Text style={styles.statLbl}>{t.totalJobsLabel}</Text>
+          <View style={styles.statsRow}>
+            <View style={styles.stat}>
+              <Text style={styles.statVal}>{bookings.length}</Text>
+              <Text style={styles.statLbl}>{t.totalJobsLabel}</Text>
+            </View>
+            <View style={styles.statDiv} />
+            <View style={styles.stat}>
+              <Text style={[styles.statVal, { color: theme.colors.success }]}>{completed}</Text>
+              <Text style={styles.statLbl}>{t.doneLabel}</Text>
+            </View>
+            <View style={styles.statDiv} />
+            <View style={styles.stat}>
+              <Text style={[styles.statVal, { color: theme.colors.secondary }]}>{active}</Text>
+              <Text style={styles.statLbl}>{t.active}</Text>
+            </View>
+            <View style={styles.statDiv} />
+            <View style={styles.stat}>
+              <Text style={[styles.statVal, { color: theme.colors.warning }]}>
+                {earnings > 0 ? `${Math.round(earnings / 1000)}k` : "0"}
+              </Text>
+              <Text style={styles.statLbl}>{t.earnedRs}</Text>
+            </View>
+            <View style={styles.statDiv} />
+            <View style={styles.stat}>
+              <Text style={[styles.statVal, { color: theme.colors.secondary, fontSize: 13 }]}>
+                {(user as any)?.ratePerHour ? String((user as any).ratePerHour) : "–"}
+              </Text>
+              <Text style={styles.statLbl}>{t.ratePerHourLabel}</Text>
+            </View>
           </View>
-          <View style={styles.statDiv} />
-          <View style={styles.stat}>
-            <Text style={[styles.statVal, { color: theme.colors.success }]}>{completed}</Text>
-            <Text style={styles.statLbl}>{t.doneLabel}</Text>
-          </View>
-          <View style={styles.statDiv} />
-          <View style={styles.stat}>
-            <Text style={[styles.statVal, { color: theme.colors.secondary }]}>{active}</Text>
-            <Text style={styles.statLbl}>{t.active}</Text>
-          </View>
-          <View style={styles.statDiv} />
-          <View style={styles.stat}>
-            <Text style={[styles.statVal, { color: theme.colors.warning }]}>
-              {earnings > 0 ? `${Math.round(earnings / 1000)}k` : "0"}
-            </Text>
-            <Text style={styles.statLbl}>{t.earnedRs}</Text>
-          </View>
-          <View style={styles.statDiv} />
-          <View style={styles.stat}>
-            <Text style={[styles.statVal, { color: theme.colors.secondary, fontSize: 13 }]}>
-              {(user as any)?.ratePerHour ? String((user as any).ratePerHour) : "–"}
-            </Text>
-            <Text style={styles.statLbl}>{t.ratePerHourLabel}</Text>
-          </View>
-        </View>
+        </SafeAreaView>
       </LinearGradient>
 
       <InviteFriendsCard
@@ -491,6 +494,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   content: { paddingBottom: 120 },
   headerGrad: {
     paddingHorizontal: redesign.layout.horizontalPadding,
+    paddingTop: 16,
     paddingBottom: redesign.layout.sectionGap,
   },
   headerRow: {
@@ -516,7 +520,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     gap: redesign.layout.cardGap,
     marginBottom: redesign.layout.fieldGap,
   },
-  avatarWrap: { position: "relative" },
+  avatarWrap: { position: "relative", width: 68, height: 68, flexShrink: 0 },
   avatar: {
     width: 68, height: 68, borderRadius: 34,
     alignItems: "center", justifyContent: "center",

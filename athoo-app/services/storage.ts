@@ -381,36 +381,30 @@ export function PrivateImage({
   resizeMode = "cover",
   accessibilityLabel,
 }: PrivateImageProps): React.ReactElement | null {
-  const [source, setSource] = useState<{ uri: string; headers?: Record<string, string> } | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [resolved, setResolved] = useState<{ path: string; source: { uri: string; headers?: Record<string, string> } } | null>(null);
+  const [failedPath, setFailedPath] = useState<string | null>(null);
+  const direct = objectPath?.startsWith("data:") || objectPath?.startsWith("http");
+  const source = direct && objectPath
+    ? { uri: optimizeCloudinaryImageUrl(objectPath) }
+    : resolved?.path === objectPath ? resolved?.source : undefined;
+  const failed = failedPath !== null && failedPath === objectPath;
 
   useEffect(() => {
-    setSource(null);
-    setFailed(false);
-
-    if (!objectPath) {
-      setSource(null);
-      return;
-    }
-    // data: or plain https URL (legacy Cloudinary) — render directly
-    if (objectPath.startsWith("data:") || objectPath.startsWith("http")) {
-      setSource({ uri: optimizeCloudinaryImageUrl(objectPath) });
-      return;
-    }
+    setFailedPath(null);
+    if (!objectPath || direct) return;
+    let active = true;
     const base = getPrivateFileUrl(objectPath);
-    api.createPurposeToken("object-read")
+    void api.createPurposeToken("object-read")
       .then(({ token }) => {
-        if (Platform.OS === "web") {
-          setSource({ uri: `${base}?token=${encodeURIComponent(token)}` });
-        } else {
-          setSource({ uri: base, headers: { Authorization: `Bearer ${token}` } });
-        }
+        if (!active) return;
+        const source = Platform.OS === "web"
+          ? { uri: `${base}?token=${encodeURIComponent(token)}` }
+          : { uri: base, headers: { Authorization: `Bearer ${token}` } };
+        setResolved({ path: objectPath, source });
       })
-      .catch(() => {
-        setSource(null);
-        setFailed(true);
-      });
-  }, [objectPath]);
+      .catch(() => { if (active) setFailedPath(objectPath); });
+    return () => { active = false; };
+  }, [direct, objectPath]);
 
   if (failed || !source) {
     return fallback
@@ -427,6 +421,6 @@ export function PrivateImage({
     accessible: Boolean(accessibilityLabel),
     accessibilityRole: accessibilityLabel ? "image" : undefined,
     accessibilityLabel,
-    onError: () => setFailed(true),
+    onError: () => setFailedPath(objectPath ?? null),
   });
 }

@@ -18,7 +18,7 @@ import {
   View,
 } from "react-native";
 import { BiometricLoginSetting } from "@/components/security/BiometricLoginSetting";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { AnimatedCard } from "@/components/ui/AnimatedCard";
 import { InviteFriendsCard } from "@/components/profile/InviteFriendsCard";
 import { useAuth } from "@/context/AuthContext";
@@ -88,7 +88,6 @@ export default function ProfileScreen() {
     .filter((entry) => Boolean(entry.url))
     .map((entry) => ({ ...entry, url: entry.url as string })), [theme]);
   const insets = useSafeAreaInsets();
-  const topPad = Platform.OS === "web" ? 67 : insets.top;
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(user?.name || "");
   const [saving, setSaving] = useState(false);
@@ -181,96 +180,95 @@ export default function ProfileScreen() {
 
   return (
     <ScrollView
-      style={[styles.container, { paddingTop: topPad, backgroundColor: theme.colors.background }]}
+      style={[styles.container, { backgroundColor: theme.colors.background }]}
       contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 80 }]}
       showsVerticalScrollIndicator={false}
     >
-      <LinearGradient colors={[theme.colors.primary, theme.colors.primaryPressed]} style={styles.headerGrad}>
-        <View style={styles.headerTop}>
-          <Text style={styles.headerTitle}>{t.profile}</Text>
-          <Pressable onPress={handleLogout} style={styles.logoutTopBtn}>
-            <Icon name="log-out" size={16} color="rgba(255,255,255,0.8)" />
-          </Pressable>
-        </View>
-
-        <View style={styles.profileRow}>
-          <View style={styles.avatarContainer}>
-            {user?.profileImage ? (
-              <PrivateImage objectPath={user.profileImage} style={[styles.avatarLarge, { borderRadius: 40 }]} />
-            ) : (
-              <View
-                style={[
-                  styles.avatarLarge,
-                  user?.profileColor ? { backgroundColor: user.profileColor } : {},
-                ]}
-              >
-                <Text style={styles.avatarText}>{initials}</Text>
-              </View>
-            )}
-
-            {uploadingPhoto && (
-              <View
-                style={{
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  borderRadius: 40,
-                  backgroundColor: "rgba(0,0,0,0.45)",
-                  justifyContent: "center",
-                  alignItems: "center",
-                }}
-              >
-                <ActivityIndicator color={theme.colors.onBrand} size="small" />
-              </View>
-            )}
-
-            <Pressable
-              style={styles.avatarEdit}
-              onPress={() => !uploadingPhoto && setShowAvatarModal(true)}
-            >
-              <Icon name="camera" size={12} color={theme.colors.onBrand} />
+      <LinearGradient colors={[theme.colors.primary, theme.colors.primaryPressed]}>
+        <SafeAreaView edges={["top"]} style={[styles.headerGrad, Platform.OS === "web" && { paddingTop: 67 }]}>
+          <View style={styles.headerTop}>
+            <Text style={styles.headerTitle}>{t.profile}</Text>
+            <Pressable onPress={handleLogout} style={styles.logoutTopBtn}>
+              <Icon name="log-out" size={16} color="rgba(255,255,255,0.8)" />
             </Pressable>
           </View>
 
-          <View style={styles.profileInfo}>
-            {editing ? (
-              <TextInput
-                style={styles.nameEdit}
-                value={name}
-                onChangeText={setName}
-                placeholder={tr("Your name")}
-                placeholderTextColor="rgba(255,255,255,0.5)"
+          <View style={styles.profileRow}>
+            <View style={styles.avatarContainer}>
+              <PrivateImage
+                objectPath={user?.profileImage}
+                style={styles.avatarLarge}
+                fallback={(
+                  <View style={[styles.avatarLarge, user?.profileColor ? { backgroundColor: user.profileColor } : null]}>
+                    <Text style={styles.avatarText}>{initials}</Text>
+                  </View>
+                )}
               />
-            ) : (
-              <Text style={styles.profileName}>{user?.name}</Text>
-            )}
 
-            <Text style={styles.profilePhone}>{user?.phone}</Text>
-            {user?.publicId ? <Text style={styles.profilePublicId}>{tr("Athoo ID")}: {user.publicId}</Text> : null}
+              {uploadingPhoto && (
+                <View
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    borderRadius: 35,
+                    backgroundColor: "rgba(0,0,0,0.45)",
+                    justifyContent: "center",
+                    alignItems: "center",
+                  }}
+                >
+                  <ActivityIndicator color={theme.colors.onBrand} size="small" />
+                </View>
+              )}
 
-            <View style={styles.verifiedBadge}>
-              <Icon name="shield" size={10} color={theme.colors.onBrand} />
-              <Text style={styles.verifiedText}>{tr("Verified Customer")}</Text>
+              <Pressable
+                style={styles.avatarEdit}
+                onPress={() => !uploadingPhoto && setShowAvatarModal(true)}
+              >
+                <Icon name="camera" size={12} color={theme.colors.onBrand} />
+              </Pressable>
             </View>
-          </View>
 
-          <Pressable
-            style={styles.editBtn}
-            onPress={() => {
-              if (editing) handleSave();
-              else setEditing(true);
-            }}
-            disabled={saving}
-          >
-            {saving ? (
-              <ActivityIndicator size="small" color={theme.colors.onBrand} />
-            ) : (
-              <Icon name={editing ? "check" : "edit-2"} size={14} color={theme.colors.onBrand} />
-            )}
-          </Pressable>
-        </View>
+            <View style={styles.profileInfo}>
+              {editing ? (
+                <TextInput
+                  style={styles.nameEdit}
+                  value={name}
+                  onChangeText={setName}
+                  placeholder={tr("Your name")}
+                  placeholderTextColor="rgba(255,255,255,0.5)"
+                />
+              ) : (
+                <Text style={styles.profileName}>{user?.name}</Text>
+              )}
+
+              <Text style={styles.profilePhone}>{user?.phone}</Text>
+              {user?.publicId ? <Text style={styles.profilePublicId}>{tr("Athoo ID")}: {user.publicId}</Text> : null}
+
+              <View style={styles.verifiedBadge}>
+                <Icon name="shield" size={10} color={theme.colors.onBrand} />
+                <Text style={styles.verifiedText}>{tr("Verified Customer")}</Text>
+              </View>
+            </View>
+
+            <Pressable
+              style={styles.editBtn}
+              onPress={() => {
+                if (editing) handleSave();
+                else setEditing(true);
+              }}
+              disabled={saving}
+            >
+              {saving ? (
+                <ActivityIndicator size="small" color={theme.colors.onBrand} />
+              ) : (
+                <Icon name={editing ? "check" : "edit-2"} size={14} color={theme.colors.onBrand} />
+              )}
+            </Pressable>
+          </View>
+        </SafeAreaView>
       </LinearGradient>
 
       <AnimatedCard delay={60}>
@@ -475,7 +473,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
 
   profileRow: { flexDirection: "row", alignItems: "center", gap: 14 },
 
-  avatarContainer: { position: "relative" },
+  avatarContainer: { position: "relative", width: 70, height: 70, flexShrink: 0 },
 
   avatarLarge: {
     width: 70,
