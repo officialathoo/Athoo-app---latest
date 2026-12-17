@@ -94,8 +94,18 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/prepare-local-android-build.cjs
+          node <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const path = "app.config.js";
+          const config = fs.readFileSync(path, "utf8");
+          const policy = /runtimeVersion: \{\s*policy: "appVersion",?\s*\}/;
+          assert.ok(policy.test(config));
+          fs.writeFileSync(path, config.replace(policy, "runtimeVersion: appVersion"));
+          NODE
           pnpm exec expo prebuild --platform android --no-install
           git restore -- package.json
+          git add -- app.config.js
           git add -f -- android
           git -c user.name="ATHOO CI" -c user.email="athoo-ci@users.noreply.github.com" commit -m "Generate temporary Android build sources"
       - name: Compile and sign on the GitHub runner
