@@ -1,0 +1,67 @@
+name: Android isolated install test
+
+on:
+  push:
+    branches: [integration/android-verification-2026-12-17]
+    paths: [".github/workflows/android-isolated-install.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  assemble-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      APP_ENV: staging
+      APP_DISPLAY_NAME: Athoo Android Test
+      APP_SCHEME: athoo-android-test
+      ANDROID_PACKAGE: com.athoo26436.athooapp.test
+      EXPO_PUBLIC_API_BASE_URL: https://athoo-audit.invalid
+      API_BASE_URL: https://athoo-audit.invalid
+      EXPO_PUBLIC_RELEASE_COMMIT_SHA: ${{ github.sha }}
+      EXPO_NO_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Verify isolated Android configuration
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const config = require('./athoo-app/app.config.js').expo;
+          assert.equal(config.android.package, 'com.athoo26436.athooapp.test');
+          assert.equal(config.extra.API_BASE_URL, 'https://athoo-audit.invalid');
+          assert.equal(config.updates?.url, undefined);
+          NODE
+      - name: Generate Android project
+        working-directory: athoo-app
+        run: pnpm exec expo prebuild --platform android --no-install
+      - name: Assemble standalone install-test APK
+        working-directory: athoo-app/android
+        run: ./gradlew --no-daemon :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
+      - name: Verify APK and stage download
+        run: |
+          set -euo pipefail
+          apk="athoo-app/android/app/build/outputs/apk/release/app-release.apk"
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$apksigner" verify --print-certs "$apk"
+          cp "$apk" Athoo-Android-Install-Test.apk
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Athoo-Android-Install-Test
+          path: Athoo-Android-Install-Test.apk
+          if-no-files-found: error
