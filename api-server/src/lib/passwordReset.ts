@@ -28,6 +28,13 @@ export async function commitPasswordReset(grant: PasswordResetGrant): Promise<bo
       .returning({ id: otpsTable.id });
     if (!claimed) return false;
 
+    await tx.update(otpsTable)
+      .set({ used: true, invalidatedReason: "password_reset_superseded" })
+      .where(and(
+        eq(otpsTable.phone, grant.phone),
+        eq(otpsTable.purpose, "password_reset"),
+        or(eq(otpsTable.used, false), eq(otpsTable.invalidatedReason, "verified")),
+      ));
     await tx.update(authSessionsTable)
       .set({ revokedAt: now, revokeReason: "password_reset" })
       .where(and(eq(authSessionsTable.userId, grant.userId), isNull(authSessionsTable.revokedAt)));

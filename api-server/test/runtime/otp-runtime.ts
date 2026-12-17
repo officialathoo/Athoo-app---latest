@@ -115,10 +115,16 @@ test("a verified reset grant changes the password once and revokes sessions atom
     [userId],
   );
 
+  await pool.query(
+    "INSERT INTO otps (id, phone, code, purpose, role, expires_at, used, invalidated_reason) VALUES ('another-verified-reset', $1, $2, 'password_reset', 'customer', now(), true, 'verified')",
+    [phone, "b".repeat(64)],
+  );
+
   const grant = { otpId, phone, userId, role: "customer", passwordHash: "new-hash" };
   await assert.rejects(commitPasswordReset({ ...grant, userId: "missing-user" }));
   const attempts = await Promise.all([commitPasswordReset(grant), commitPasswordReset(grant)]);
   assert.deepEqual(attempts.sort(), [false, true]);
+  assert.equal(await commitPasswordReset({ ...grant, otpId: "another-verified-reset" }), false);
   const { rows: [user] } = await pool.query("SELECT password, biometric_enabled FROM users WHERE id = $1", [userId]);
   assert.deepEqual(user, { password: "new-hash", biometric_enabled: false });
   await assert.rejects(
