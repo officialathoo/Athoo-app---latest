@@ -127,23 +127,7 @@ jobs:
           fi
           "$build_tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/athoo-apk-badging.txt"
           grep -E "^package: name='com\.athoo26436\.athooapp' versionCode='[1-9][0-9]*'" "$RUNNER_TEMP/athoo-apk-badging.txt"
-          grep -Ei 'certificate SHA-256 digest: 3a2ff9ac3a58e882e29bc5b3ed63a6899db0f0fafd121001418dea1b9eb156e0
-          python3 - "$apk" <<'PY'
-          import sys, zipfile
-          with zipfile.ZipFile(sys.argv[1]) as apk:
-              bundle = apk.read("assets/index.android.bundle")
-              assert b"https://athoo-api.onrender.com" in bundle
-              assert b"The image session changed." in bundle
-              assert b"Road route unavailable" in bundle
-              assert b"athoo-android-verification.onrender.com" not in bundle
-          PY
-          sha256sum "$apk"
-      - uses: actions/upload-artifact@v6
-        with:
-          name: ATHOO-Android-Reliability
-          path: ${{ runner.temp }}/ATHOO-Android-Reliability.apk
-          if-no-files-found: error
- "$RUNNER_TEMP/athoo-apk-signature.txt"
+          grep -Ei 'certificate SHA-256 digest: 3a2ff9ac3a58e882e29bc5b3ed63a6899db0f0fafd121001418dea1b9eb156e0$' "$RUNNER_TEMP/athoo-apk-signature.txt"
           python3 - "$apk" <<'PY'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as apk:
