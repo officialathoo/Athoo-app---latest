@@ -392,8 +392,10 @@ router.post("/verify-otp", async (req, res) => {
 
     const userAgent = String(req.headers["user-agent"] || "");
     const deviceId = String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase();
-    const seenDevice = await hasSeenDevice(user.id, deviceId, userAgent);
-    await recordUserActivity(user, true);
+    const [seenDevice] = await Promise.all([
+      hasSeenDevice(user.id, deviceId, userAgent),
+      recordUserActivity(user, true),
+    ]);
     const session = await issueSession(user, req);
     db.insert(loginHistoryTable).values({
       id: generateId(),
@@ -734,8 +736,10 @@ router.post("/email/verify-otp", async (req, res) => {
 
     const userAgent = String(req.headers["user-agent"] || "");
     const deviceId = String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase();
-    const seenDevice = await hasSeenDevice(user.id, deviceId, userAgent);
-    await recordUserActivity(user, true);
+    const [seenDevice] = await Promise.all([
+      hasSeenDevice(user.id, deviceId, userAgent),
+      recordUserActivity(user, true),
+    ]);
     const session = await issueSession(user, req);
     await db.insert(loginHistoryTable).values({
       id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: user.role,
@@ -1526,8 +1530,10 @@ router.post("/login", async (req, res) => {
 
     const userAgent = String(req.headers["user-agent"] || "");
     const deviceId = String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase();
-    const seenDevice = await hasSeenDevice(user.id, deviceId, userAgent);
-    await recordUserActivity(user, true);
+    const [seenDevice] = await Promise.all([
+      hasSeenDevice(user.id, deviceId, userAgent),
+      recordUserActivity(user, true),
+    ]);
     const session = await issueSession(user, req, user.password);
     const token = session.token;
 
