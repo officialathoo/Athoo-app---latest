@@ -61,7 +61,7 @@ test("purpose tokens preserve device binding for realtime and protected objects"
   const ws = read("api-server/src/ws.ts");
   const storage = read("api-server/src/routes/storage.ts");
   assert.match(auth, /deviceId: normalizeSessionDeviceId/);
-  assert.match(middleware, /isSessionActive\(decoded\.sessionId, decoded\.userId, decoded\.deviceId\)/);
+  assert.match(middleware, /isSessionActive\(decoded\.sessionId, decoded\.userId, decoded\.deviceId, decoded\.role\)/);
   assert.match(ws, /decoded\.deviceId/);
   assert.match(storage, /verifyActiveAccessToken\(token, req\.headers\["x-athoo-device-id"\]\)/);
 });

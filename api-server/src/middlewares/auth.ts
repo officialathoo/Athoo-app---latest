@@ -54,7 +54,7 @@ export async function verifyActivePurposeToken(token: string, purpose: string): 
   const decoded = verifyToken(token);
   if (!decoded || decoded.tokenType !== "purpose" || decoded.purpose !== purpose || !decoded.sessionId) return null;
   const { isSessionActive } = await import("../lib/session");
-  if (!(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId))) return null;
+  if (!(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId, decoded.role))) return null;
   const user = await loadUserFromToken(decoded);
   if (accountError(user)) return null;
   return { userId: user!.id, role: user!.role, sessionId: decoded.sessionId, tokenType: "purpose", purpose, adminRole: user!.adminRole ?? undefined, adminPermissions: Array.isArray(user!.adminPermissions) ? user!.adminPermissions as string[] : [] };
@@ -64,7 +64,7 @@ export async function verifyActiveAccessToken(token: string, deviceId?: unknown,
   const decoded = verifyToken(token);
   if (!decoded || decoded.tokenType !== "access" || !decoded.sessionId) return null;
   const { isSessionActive } = await import("../lib/session");
-  if (!(await isSessionActive(decoded.sessionId, decoded.userId, deviceId))) return null;
+  if (!(await isSessionActive(decoded.sessionId, decoded.userId, deviceId, decoded.role))) return null;
   const user = await loadUserFromToken(decoded);
   if (accountError(user, opts)) return null;
   return {
@@ -98,11 +98,11 @@ function buildAuthMiddleware(opts: { allowDeactivated?: boolean; allowCommission
     try {
       const decoded = jwt.verify(authHeader.slice(7), JWT_SECRET, { algorithms: ["HS256"], issuer: JWT_ISSUER, audience: JWT_AUDIENCE }) as unknown as JwtPayload;
       if (decoded.tokenType !== "access" || !decoded.sessionId) return void res.status(401).json({ error: "Invalid token type" });
+      const user = await loadUserFromToken(decoded);
       const { isSessionActive } = await import("../lib/session");
-      if (!(await isSessionActive(decoded.sessionId, decoded.userId, req.headers["x-athoo-device-id"]))) {
+      if (!(await isSessionActive(decoded.sessionId, decoded.userId, req.headers["x-athoo-device-id"], user?.role))) {
         return void res.status(401).json({ error: "Session expired or replaced by a newer login", code: "SESSION_REVOKED" });
       }
-      const user = await loadUserFromToken(decoded);
       const error = accountError(user, opts);
       if (error) return void res.status(error.status).json({ error: error.error, code: error.code });
       req.user = { userId: user!.id, role: user!.role, sessionId: decoded.sessionId, tokenType: "access", adminRole: user!.adminRole ?? undefined, adminPermissions: Array.isArray(user!.adminPermissions) ? user!.adminPermissions as string[] : [] };

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -31,6 +32,10 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
       INVOICE_VERIFICATION_SECRET: "isolated-ci-invoice-verification-testing-only",
       PUBLIC_API_BASE_URL: "https://isolated-invoice.example.test",
       OTP_DELIVERY_CHANNELS: "evolution_whatsapp",
+      OTP_MAX_ATTEMPTS: "3",
+      OTP_TTL_SECONDS: "120",
+      ADMIN_MFA_REQUIRED: "false",
+      ADMIN_TOTP_SECRETS_JSON: JSON.stringify({ "isolated-mfa-admin": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" }),
       EVOLUTION_API_BASE_URL: `http://127.0.0.1:${transport.address().port}`,
       EVOLUTION_API_KEY: "ci-evolution-only",
       EVOLUTION_INSTANCE: "Athoo",
@@ -420,6 +425,117 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
 
     assert.equal((await apiRequest("/auth/logout-all", { ...third, method: "POST" })).status, 200);
     await checkOwnership(null);
+  });
+
+  await t.test("an enrolled admin needs a fresh authenticator code before receiving a session", async () => {
+    const phone = "03000000237";
+    const device = "isolated-mfa-admin-device";
+    await database.query(
+      "INSERT INTO users (id, name, phone, role, admin_role, public_id, password) VALUES ('isolated-mfa-admin', 'CI MFA admin', $1, 'admin', 'super_admin', 'A00237', $2)",
+      [phone, passwordHash],
+    );
+    const adminSignIn = (mfaCode) => apiRequest("/auth/admin-login", {
+      device, body: { identifier: phone, password: fixturePassword, mfaCode },
+    });
+    const prompt = await adminSignIn();
+    assert.equal(prompt.status, 403);
+    assert.equal(prompt.payload.code, "ADMIN_MFA_REQUIRED");
+    assert.equal(prompt.payload.token, undefined);
+    assert.equal(prompt.payload.refreshToken, undefined);
+    const { rows: before } = await database.query("SELECT id FROM auth_sessions WHERE user_id = 'isolated-mfa-admin'");
+    assert.equal(before.length, 0);
+    assert.equal((await adminSignIn("invalid")).status, 401);
+
+    const counter = Buffer.alloc(8);
+    counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+    const digest = createHmac("sha1", "12345678901234567890").update(counter).digest();
+    const offset = digest[digest.length - 1] & 15;
+    const code = ((digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).toString().padStart(6, "0");
+    const attempts = await Promise.all([adminSignIn(code), adminSignIn(code)]);
+    assert.deepEqual(attempts.map(({ status }) => status).sort(), [200, 401]);
+    const { payload: session } = attempts.find(({ status }) => status === 200);
+    assert.ok(session.token);
+    assert.ok(session.refreshToken);
+    assert.equal(Object.hasOwn(session.user, "adminTotpLastStep"), false);
+
+    const { rows: [verified] } = await database.query("SELECT admin_mfa_verified_at FROM auth_sessions WHERE user_id = 'isolated-mfa-admin'");
+    assert.ok(verified.admin_mfa_verified_at);
+    const access = () => apiRequest("/auth/me", { device, token: session.token });
+    const refresh = () => apiRequest("/auth/refresh", { device, body: { refreshToken: session.refreshToken } });
+    assert.equal((await access()).status, 200);
+    const rotated = await refresh();
+    assert.equal(rotated.status, 200);
+
+    await database.query("UPDATE auth_sessions SET admin_mfa_verified_at = NULL WHERE user_id = 'isolated-mfa-admin'");
+    assert.equal((await access()).status, 401);
+    assert.equal((await apiRequest("/auth/refresh", { device, body: { refreshToken: rotated.payload.refreshToken } })).status, 401);
+  });
+
+  await t.test("reset OTPs expire and stop at their limit, and a completed reset revokes sessions", async () => {
+    const userId = "isolated-reset-customer";
+    const phone = "03000000238";
+    const device = "isolated-reset-customer-device";
+    await database.query(
+      "INSERT INTO users (id, name, phone, role, public_id, password) VALUES ($1, 'CI reset customer', $2, 'customer', 'C00238', $3)",
+      [userId, phone, passwordHash],
+    );
+    const login = (password) => apiRequest("/auth/login", { device, body: { identifier: phone, role: "customer", password } });
+    const original = await login(fixturePassword);
+    assert.equal(original.status, 200);
+    const { token, refreshToken } = original.payload;
+    assert.equal((await apiRequest("/auth/push-token", {
+      token, device, method: "PATCH", body: { expoPushToken: "ExpoPushToken[isolated_reset]", platform: "android" },
+    })).status, 200);
+
+    const send = async () => {
+      deliveredMessage = undefined;
+      const [status, response] = await request("forgot-password/send-otp", { phone, role: "customer" });
+      assert.equal(status, 200);
+      assert.equal(response.expiresInSeconds, 120);
+      assert.equal(deliveredMessage?.number, "923000000238");
+      const code = deliveredMessage?.text.match(/\b[0-9]{4}\b/)?.[0];
+      assert.ok(code);
+      return { challengeToken: response.challengeToken, code };
+    };
+    const ageOtp = () => database.query(
+      "UPDATE otps SET created_at = (now() AT TIME ZONE 'UTC') - interval '2 minutes' WHERE phone = $1 AND purpose = 'password_reset'",
+      [phone],
+    );
+    const verify = (body) => request("forgot-password/verify-otp", body);
+
+    const expired = await send();
+    await database.query("UPDATE otps SET expires_at = (now() AT TIME ZONE 'UTC') - interval '1 second' WHERE phone = $1", [phone]);
+    const [expiredStatus, expiredResponse] = await verify(expired);
+    assert.equal(expiredStatus, 400);
+    assert.equal(expiredResponse.code, "OTP_EXPIRED");
+
+    await ageOtp();
+    const limited = await send();
+    const wrongCode = limited.code === "1234" ? "1235" : "1234";
+    for (const expected of [400, 400, 429]) {
+      assert.equal((await verify({ ...limited, code: wrongCode }))[0], expected);
+    }
+    const [limitedStatus, limitedResponse] = await verify(limited);
+    assert.equal(limitedStatus, 429);
+    assert.equal(limitedResponse.code, "OTP_ATTEMPT_LIMIT");
+
+    await ageOtp();
+    const [verifiedStatus, verified] = await verify(await send());
+    assert.equal(verifiedStatus, 200);
+    assert.ok(verified.resetToken);
+    const newPassword = "isolated-reset-next-password";
+    const resetBody = { resetToken: verified.resetToken, newPassword };
+    assert.equal((await request("forgot-password/reset", resetBody))[0], 200);
+    assert.equal((await apiRequest("/auth/me", { token, device })).status, 401);
+    assert.equal((await apiRequest("/auth/refresh", { device, body: { refreshToken } })).status, 401);
+    assert.equal((await request("forgot-password/reset", resetBody))[0], 400);
+    assert.equal((await login(fixturePassword)).status, 401);
+    assert.equal((await login(newPassword)).status, 200);
+    const { rows: [revoked] } = await database.query(
+      "SELECT count(*)::int AS push_tokens FROM push_tokens WHERE user_id = $1",
+      [userId],
+    );
+    assert.equal(revoked.push_tokens, 0);
   });
 
   await t.test("concurrent failed admin sign-ins trigger the account lock", async () => {

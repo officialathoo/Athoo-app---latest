@@ -10,6 +10,7 @@ import { withBookingSweepLock } from "../../src/lib/bookingSweepLock";
 import { sweepCommissionDeadlines } from "../../src/lib/commissionDeadline";
 import { COMMISSION_LIMIT_REASON, COMMISSION_OVERDUE_REASON } from "../../src/domain/commissionDeadline";
 import { claimExpiredNegotiations } from "../../src/lib/negotiationExpiry";
+import { createSession, SessionCredentialsChangedError } from "../../src/lib/session";
 import { commitPasswordReset } from "../../src/lib/passwordReset";
 import { reserveAuthenticationOtp } from "../../src/lib/otpReservation";
 import { deliverAuthenticationOtp } from "../../src/lib/otpDelivery";
@@ -120,6 +121,10 @@ test("a verified reset grant changes the password once and revokes sessions atom
   assert.deepEqual(attempts.sort(), [false, true]);
   const { rows: [user] } = await pool.query("SELECT password, biometric_enabled FROM users WHERE id = $1", [userId]);
   assert.deepEqual(user, { password: "new-hash", biometric_enabled: false });
+  await assert.rejects(
+    createSession({ id: userId, role: "customer" }, {}, undefined, { passwordHash: "old-hash" }),
+    SessionCredentialsChangedError,
+  );
   const { rows: [session] } = await pool.query("SELECT revoked_at, revoke_reason FROM auth_sessions WHERE user_id = $1", [userId]);
   assert.ok(session.revoked_at);
   assert.equal(session.revoke_reason, "password_reset");

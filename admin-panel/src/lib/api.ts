@@ -316,7 +316,7 @@ export async function api<T = unknown>(
         clearToken();
         window.location.reload();
       }
-      throw new Error(data.error || data.message || `Request failed (${res.status})`);
+      throw Object.assign(new Error(data.error || data.message || `Request failed (${res.status})`), { code: typeof data.code === "string" ? data.code : undefined });
     }
 
     // A mutation, API-base change, logout or token rotation advances the

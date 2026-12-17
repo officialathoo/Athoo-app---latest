@@ -1,3 +1,4 @@
+import { adminMfaPolicy, matchAdminTotpStep } from "../lib/adminMfa";
 import { boundedWholeAmount, MAX_HOURLY_OFFER_PKR } from "../domain/bookingAmounts";
 import { parsePlainText } from "../lib/contentSecurity";
 import { UPLOADED_IMAGE_TYPES } from "../lib/uploadContentPolicy";
@@ -8,7 +9,7 @@ import { usersTable, otpsTable, loginHistoryTable, adminBlacklistTable, emailPre
 import { eq, and, or, desc, sql, ne, isNull, lte } from "drizzle-orm";
 import { isCommissionRestricted } from "../domain/commissionDeadline";
 import { signAccessToken, signPurposeToken, verifyToken, requireAuth, requireAuthAllowCommissionRecovery, type AuthRequest } from "../middlewares/auth";
-import { createSession, rotateSession, lockActiveSession, logoutSession, revokeAllUserSessions, normalizeSessionDeviceId } from "../lib/session";
+import { createSession, SessionCredentialsChangedError, rotateSession, lockActiveSession, logoutSession, revokeAllUserSessions, normalizeSessionDeviceId } from "../lib/session";
 import { getPlatformSettings, toPublicProvider } from "../lib/admin";
 import { LEGAL_VERSION } from "../lib/legal";
 import { normalizeStoredObjectPath } from "../lib/storageSecurity";
@@ -17,7 +18,7 @@ import { cleanupReplacedOwnedMedia } from "../lib/mediaLifecycle";
 // Rate limiting is handled globally by express-rate-limit in app.ts
 import * as bcrypt from "bcryptjs";
 import crypto from "crypto";
-import { accountUnavailableResponse, cleanOtpPurpose, otpHashMatches, type OtpPurpose } from "../lib/authOtpPolicy";
+import { accountUnavailableResponse, cleanOtpPurpose, otpHashMatches, OTP_TTL_SECONDS, OTP_MAX_ATTEMPTS, OTP_RESEND_COOLDOWN_SECONDS, type OtpPurpose } from "../lib/authOtpPolicy";
 import { hasSeenDevice, normalizeEmailAddress, queueNewDeviceEmail, queuePasswordChangedEmail, queueWelcomeEmail, sendEmailChallenge, verifyEmailChallenge } from "../lib/emailAuth";
 import { commitPasswordReset } from "../lib/passwordReset";
 import { disconnectUserSessions } from "../lib/sessionConnections";
@@ -49,12 +50,12 @@ function generateId(): string {
   return crypto.randomUUID();
 }
 
-async function issueSession(user: any, req: any) {
+async function issueSession(user: any, req: any, passwordHash?: string) {
   return createSession(user, {
     ipAddress: req.ip ?? null,
     userAgent: req.headers?.["user-agent"] ?? null,
     deviceId: req.headers?.["x-athoo-device-id"] ?? null,
-  });
+  }, undefined, passwordHash ? { passwordHash } : undefined);
 }
 
 function normalizedEmailCondition(email: string) {
@@ -97,13 +98,10 @@ function postgresErrorCode(error: unknown): string {
 
 function toSafeUser<T extends Record<string, any>>(user: T | null | undefined) {
   if (!user) return null;
-  const { password, expoPushToken, adminFailedLoginCount, adminLockedUntil, commissionReminderStage, ...safeUser } = user;
+  const { password, expoPushToken, adminFailedLoginCount, adminLockedUntil, adminTotpLastStep, commissionReminderStage, ...safeUser } = user;
   return { ...safeUser, commissionRestricted: isCommissionRestricted(user) };
 }
 
-const OTP_TTL_SECONDS = Math.max(120, Math.min(900, Number(process.env.OTP_TTL_SECONDS || 600)));
-const OTP_RESEND_COOLDOWN_SECONDS = Math.max(30, Math.min(300, Number(process.env.OTP_RESEND_COOLDOWN_SECONDS || 45)));
-const OTP_MAX_ATTEMPTS = Math.max(3, Math.min(10, Number(process.env.OTP_MAX_ATTEMPTS || 5)));
 // Drizzle stores the OTP deadline as a UTC timestamp without time zone.
 const otpIsUnexpired = sql`${otpsTable.expiresAt} > (now() AT TIME ZONE 'UTC')`;
 
@@ -306,8 +304,8 @@ router.post("/verify-otp", async (req, res) => {
       role?: string;
     };
 
-    if (!phone || !code) {
-      return res.status(400).json({ error: "Phone and OTP required", code: "OTP_REQUIRED" });
+    if (typeof phone !== "string" || !phone || typeof code !== "string" || !/^\d{4}$/.test(code.trim())) {
+      return res.status(400).json({ error: "Phone and a four-digit OTP are required", code: "OTP_REQUIRED" });
     }
 
     const purpose = cleanOtpPurpose(rawPurpose);
@@ -324,12 +322,15 @@ router.post("/verify-otp", async (req, res) => {
       return res.status(400).json({ error: "Enter a valid Pakistani mobile number.", code: "INVALID_PHONE" });
     }
     const otp = await latestOtp(normalizedPhone, purpose, expectedRole);
+    if (otp?.used && otp.invalidatedReason === "attempt_limit") {
+      return res.status(429).json({ error: "Too many incorrect attempts. Please request a new code.", code: "OTP_ATTEMPT_LIMIT" });
+    }
     if (!otp || otp.used) {
       return res.status(400).json({ error: "The verification code is invalid or has already been used.", code: "OTP_INVALID" });
     }
 
     if (new Date(otp.expiresAt).getTime() <= Date.now()) {
-      await db.update(otpsTable).set({ used: true, invalidatedReason: "expired" }).where(eq(otpsTable.id, otp.id));
+      await db.update(otpsTable).set({ used: true, invalidatedReason: "expired" }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false)));
       return res.status(400).json({ error: "The verification code has expired. Please request a new code.", code: "OTP_EXPIRED" });
     }
 
@@ -1379,6 +1380,18 @@ router.post("/admin-login", async (req, res) => {
     }
 
     const valid = await bcrypt.compare(password, user.password);
+    const policy = adminMfaPolicy(user.id);
+    const suppliedCode = req.body?.mfaCode;
+    let verifiedStep: number | null = null;
+    if (valid && policy.required) {
+      if (!policy.secret) return res.status(503).json({ error: "Admin verification is unavailable. Contact your administrator.", code: "ADMIN_MFA_UNAVAILABLE" });
+      if (suppliedCode == null || suppliedCode === "") {
+        return res.status(403).json({ error: "Enter the code from your authenticator app.", code: "ADMIN_MFA_REQUIRED" });
+      }
+      verifiedStep = matchAdminTotpStep(suppliedCode, policy.secret);
+      if (verifiedStep !== null && verifiedStep <= (user.adminTotpLastStep ?? -1)) verifiedStep = null;
+    }
+    const invalidMfa = valid && policy.required && verifiedStep === null;
     const now = new Date();
     const canRecordAttempt = and(
       eq(usersTable.id, user.id),
@@ -1390,7 +1403,7 @@ router.post("/admin-login", async (req, res) => {
       or(isNull(usersTable.adminLockedUntil), lte(usersTable.adminLockedUntil, now)),
     );
 
-    if (!valid) {
+    if (!valid || invalidMfa) {
       const failures = sql`coalesce(${usersTable.adminFailedLoginCount}, 0) + 1`;
       const lockedUntil = new Date(now.getTime() + 15 * 60 * 1000).toISOString();
       const [attempt] = await db.update(usersTable).set({
@@ -1400,12 +1413,16 @@ router.post("/admin-login", async (req, res) => {
       }).where(canRecordAttempt).returning({ lockedUntil: usersTable.adminLockedUntil });
       const locked = Boolean(attempt?.lockedUntil);
       await db.insert(loginHistoryTable).values({ id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: "admin", method: "password", success: false, failReason: locked ? "Admin account temporarily locked" : "Invalid admin credentials", ipAddress: req.ip, userAgent: req.headers["user-agent"] || null, deviceId: String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase() || null }).catch(() => {});
-      return res.status(locked ? 423 : 401).json(locked ? { error: "Admin account is temporarily locked for 15 minutes" } : genericError);
+      return res.status(locked ? 423 : 401).json(locked ? { error: "Admin account is temporarily locked for 15 minutes" } :
+        invalidMfa ? { error: "Invalid or expired authenticator code. Wait for a new code and try again.", code: "ADMIN_MFA_INVALID" } : genericError);
     }
 
     const [accepted] = await db.update(usersTable)
-      .set({ adminFailedLoginCount: 0, adminLockedUntil: null, updatedAt: now })
-      .where(canRecordAttempt)
+      .set({
+        adminFailedLoginCount: 0, adminLockedUntil: null, updatedAt: now,
+        ...(verifiedStep !== null ? { adminTotpLastStep: verifiedStep } : {}),
+      })
+      .where(and(canRecordAttempt, verifiedStep === null ? undefined : sql`coalesce(${usersTable.adminTotpLastStep}, -1) < ${verifiedStep}`))
       .returning({ id: usersTable.id });
     if (!accepted) {
       return res.status(401).json(genericError);
@@ -1414,10 +1431,11 @@ router.post("/admin-login", async (req, res) => {
       ipAddress: req.ip ?? null,
       userAgent: req.headers["user-agent"] ?? null,
       deviceId: firstHeaderValue(req.headers["x-athoo-device-id"]),
-    }, 1);
-    await db.insert(loginHistoryTable).values({ id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: "admin", method: "password", success: true, ipAddress: req.ip, userAgent: req.headers["user-agent"] || null, deviceId: String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase() || null }).catch(() => {});
+    }, 1, { passwordHash: user.password, adminMfaVerified: verifiedStep !== null });
+    await db.insert(loginHistoryTable).values({ id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: "admin", method: verifiedStep !== null ? "password_totp" : "password", success: true, ipAddress: req.ip, userAgent: req.headers["user-agent"] || null, deviceId: String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase() || null }).catch(() => {});
     return res.json({ success: true, token: session.token, refreshToken: session.refreshToken, expiresInSeconds: session.expiresInSeconds, refreshExpiresAt: session.refreshExpiresAt, replacedSessionCount: session.replacedSessionCount, singleDeviceEnforced: session.singleDeviceEnforced, user: toSafeUser(user) });
   } catch (e) {
+    if (e instanceof SessionCredentialsChangedError) return res.status(401).json({ error: "Sign-in details changed. Please try again." });
     logger.error({ err: e }, "admin-login error");
     return res.status(500).json({ error: "Admin login failed" });
   }
@@ -1510,7 +1528,7 @@ router.post("/login", async (req, res) => {
     const deviceId = String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase();
     const seenDevice = await hasSeenDevice(user.id, deviceId, userAgent);
     await recordUserActivity(user, true);
-    const session = await issueSession(user, req);
+    const session = await issueSession(user, req, user.password);
     const token = session.token;
 
     db.insert(loginHistoryTable).values({ id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: user.role, method: "password", success: true, ipAddress: req.ip, userAgent: userAgent || null, deviceId: deviceId || null }).catch(() => {});
@@ -1526,6 +1544,7 @@ router.post("/login", async (req, res) => {
       user: toSafeUser(user),
     });
   } catch (e) {
+    if (e instanceof SessionCredentialsChangedError) return res.status(401).json({ error: "Sign-in details changed. Please try again." });
     logger.error({ err: e }, "login error");
     return res.status(500).json({ error: "We could not sign you in. Please try again.", code: "LOGIN_FAILED" });
   }
@@ -1646,6 +1665,8 @@ router.post("/forgot-password/send-otp", async (req, res) => {
       });
     }
 
+    if (user?.role === "admin") user = undefined;
+
     const code = generateOtp();
     const isDev = process.env.NODE_ENV === "development" && process.env.ALLOW_DEV_OTP_RESPONSE === "true";
     let emailSent = false;
@@ -1733,7 +1754,7 @@ router.post("/forgot-password/verify-otp", async (req, res) => {
   try {
     const { challengeToken, phone, code } = req.body as { challengeToken?: string; phone?: string; code?: string };
 
-    if (!code || (!challengeToken && !phone)) {
+    if (typeof code !== "string" || !/^\d{4}$/.test(code.trim()) || (!challengeToken && !phone)) {
       return res.status(400).json({ error: "Verification challenge and OTP are required" });
     }
 
@@ -1756,11 +1777,14 @@ router.post("/forgot-password/verify-otp", async (req, res) => {
     }
 
     const otp = await latestOtp(normalizedPhone, "password_reset");
+    if (otp?.used && otp.invalidatedReason === "attempt_limit") {
+      return res.status(429).json({ error: "Too many incorrect attempts. Please request a new code.", code: "OTP_ATTEMPT_LIMIT" });
+    }
     if (!otp || otp.used) {
       return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
     }
     if (new Date(otp.expiresAt).getTime() <= Date.now()) {
-      await db.update(otpsTable).set({ used: true, invalidatedReason: "expired" }).where(eq(otpsTable.id, otp.id));
+      await db.update(otpsTable).set({ used: true, invalidatedReason: "expired" }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false)));
       return res.status(400).json({ error: "The OTP has expired. Please request a new code.", code: "OTP_EXPIRED" });
     }
     const validCode = otpHashMatches(otp.code, hashOtp(normalizedPhone, code.trim(), "password_reset"));
@@ -1773,7 +1797,6 @@ router.post("/forgot-password/verify-otp", async (req, res) => {
         invalidatedReason: sql<string | null>`case when ${nextAttempts} >= ${limit} then 'attempt_limit' else ${otpsTable.invalidatedReason} end`,
       }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false), otpIsUnexpired, sql`coalesce(${otpsTable.attempts}, 0) < ${limit}`)).returning({ attempts: otpsTable.attempts, used: otpsTable.used });
       if (!updated) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
-      const attempts = updated.attempts || 0;
       const exhausted = updated.used;
       return res.status(exhausted ? 429 : 400).json({
         error: exhausted ? "Too many incorrect attempts. Please request a new code." : "The OTP is incorrect.",
@@ -1806,7 +1829,7 @@ router.post("/forgot-password/reset", async (req, res) => {
   try {
     const { resetToken, newPassword } = req.body;
 
-    if (!resetToken || !newPassword || newPassword.length < 8) {
+    if (typeof resetToken !== "string" || !resetToken || typeof newPassword !== "string" || newPassword.length < 8 || Buffer.byteLength(newPassword, "utf8") > 72) {
       return res.status(400).json({ error: "Valid reset token and password (min 8 chars) required" });
     }
 
@@ -1824,8 +1847,8 @@ router.post("/forgot-password/reset", async (req, res) => {
       where: eq(usersTable.phone, normalizedPhone),
     });
 
-    if (!user) {
-      return res.status(404).json({ error: "User not found" });
+    if (!user || user.role === "admin") {
+      return res.status(400).json({ error: "Reset token is invalid or expired. Please start over." });
     }
 
     const hashed = await bcrypt.hash(newPassword, 10);

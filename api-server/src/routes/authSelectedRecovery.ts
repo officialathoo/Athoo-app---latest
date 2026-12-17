@@ -3,7 +3,7 @@ import crypto from "crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { adminBlacklistTable, otpsTable, usersTable } from "@workspace/db/schema";
-import { type OtpPurpose } from "../lib/authOtpPolicy";
+import { OTP_TTL_SECONDS, OTP_MAX_ATTEMPTS, OTP_RESEND_COOLDOWN_SECONDS, type OtpPurpose } from "../lib/authOtpPolicy";
 import { normalizeEmailAddress } from "../lib/emailAuth";
 import { logger } from "../lib/logger";
 import { reserveAuthenticationOtp } from "../lib/otpReservation";
@@ -11,10 +11,6 @@ import { deliverAuthenticationOtp } from "../lib/otpDelivery";
 import { signPurposeToken } from "../middlewares/auth";
 
 const router = Router();
-
-const OTP_TTL_SECONDS = Math.max(120, Math.min(900, Number(process.env.OTP_TTL_SECONDS || 600)));
-const OTP_RESEND_COOLDOWN_SECONDS = Math.max(30, Math.min(300, Number(process.env.OTP_RESEND_COOLDOWN_SECONDS || 45)));
-const OTP_MAX_ATTEMPTS = Math.max(3, Math.min(10, Number(process.env.OTP_MAX_ATTEMPTS || 5)));
 
 function generateOtp(): string {
   return crypto.randomInt(1000, 10000).toString();
@@ -118,6 +114,8 @@ router.post("/forgot-password/send-otp", async (req, res) => {
         ),
       });
     }
+
+    if (user?.role === "admin") user = undefined;
 
     const code = generateOtp();
     const isDev = process.env.NODE_ENV === "development" && process.env.ALLOW_DEV_OTP_RESPONSE === "true";

@@ -74,7 +74,7 @@ function startSessionHeartbeat(
     if (awaitingPong) { ws.terminate(); return; }
     validating = true;
     try {
-      const active = await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId);
+      const active = await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId, decoded.role);
       if (!active || !(await isRealtimeAccountActive(decoded))) {
         sendAuthError(ws, "session_revoked", 4401);
         return;
@@ -172,7 +172,7 @@ export function setupWebSocket(server: Server) {
 
       const parsedUrl = new URL(url, "http://localhost");
       const decoded = decodeToken(parsedUrl.searchParams.get("token"));
-      if (!decoded || !(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId)) || !(await isRealtimeAccountActive(decoded))) {
+      if (!decoded || !(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId, decoded.role)) || !(await isRealtimeAccountActive(decoded))) {
         sendAuthError(ws, "invalid_or_revoked_session", 4401);
         return;
       }
@@ -233,7 +233,7 @@ export function setupWebSocket(server: Server) {
     try {
       const url = new URL(req.url || "", "http://localhost");
       const decoded = decodeToken(url.searchParams.get("token"));
-      if (!decoded || !(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId)) || !(await isRealtimeAccountActive(decoded))) {
+      if (!decoded || !(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId, decoded.role)) || !(await isRealtimeAccountActive(decoded))) {
         sendAuthError(ws, "invalid_or_revoked_session", 4401);
         return;
       }

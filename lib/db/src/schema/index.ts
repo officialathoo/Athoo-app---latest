@@ -49,6 +49,7 @@ export const usersTable = pgTable("users", {
   adminPermissions: jsonb("admin_permissions").$type<string[]>().default([]),
   adminFailedLoginCount: integer("admin_failed_login_count").default(0),
   adminLockedUntil: timestamp("admin_locked_until"),
+  adminTotpLastStep: integer("admin_totp_last_step"),
   // Identity / KYC
   fatherName: text("father_name"),
   cnicNumber: text("cnic_number"),
@@ -1382,6 +1383,7 @@ export const authSessionsTable = pgTable("auth_sessions", {
   lastUsedAt: timestamp("last_used_at").defaultNow(),
   revokedAt: timestamp("revoked_at"),
   revokeReason: text("revoke_reason"),
+  adminMfaVerifiedAt: timestamp("admin_mfa_verified_at"),
   createdAt: timestamp("created_at").defaultNow(),
 }, (t) => [
   uniqueIndex("auth_sessions_refresh_hash_uq").on(t.refreshTokenHash),

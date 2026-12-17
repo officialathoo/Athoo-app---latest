@@ -9,7 +9,7 @@ interface AdminState {
 }
 
 interface UseAdminReturn extends AdminState {
-  login: (identifier: string, password: string, apiBase: string) => Promise<void>;
+  login: (identifier: string, password: string, apiBase: string, mfaCode?: string) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
 }
@@ -41,11 +41,11 @@ export function useAdmin(): UseAdminReturn {
   }, [refresh]);
 
   const login = useCallback(
-    async (identifier: string, password: string, apiBaseUrl: string) => {
+    async (identifier: string, password: string, apiBaseUrl: string, mfaCode?: string) => {
       setApiBase(apiBaseUrl);
       const data = await api<{ token: string; refreshToken: string; user: AdminUser }>("/api/auth/admin-login", {
         method: "POST",
-        body: JSON.stringify({ identifier, password }),
+        body: JSON.stringify({ identifier, password, mfaCode }),
       });
       if (!data.user || data.user.role !== "admin") {
         throw new Error("This account does not have admin access.");

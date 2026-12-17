@@ -245,7 +245,7 @@ router.get("/profile", async (req: AuthRequest, res) => {
   try {
     const user = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
     if (!user) return res.status(404).json({ error: "User not found" });
-    const { password, expoPushToken, adminFailedLoginCount, adminLockedUntil, ...safe } = user;
+    const { password, expoPushToken, adminFailedLoginCount, adminLockedUntil, adminTotpLastStep, ...safe } = user;
     return res.json({ user: safe });
   } catch (e) {
     logger.error({ err: e }, "account.profile.get error");
@@ -315,7 +315,7 @@ router.patch("/profile", async (req: AuthRequest, res) => {
       details: { fields: Object.keys(patch).filter((field) => field !== "updatedAt") },
       ip: req.ip ?? null,
     });
-    const { password, expoPushToken, adminFailedLoginCount, adminLockedUntil, ...safe } = updated;
+    const { password, expoPushToken, adminFailedLoginCount, adminLockedUntil, adminTotpLastStep, ...safe } = updated;
     return res.json({ user: safe });
   } catch (e) {
     logger.error({ err: e }, "account.profile error");

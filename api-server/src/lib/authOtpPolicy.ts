@@ -63,3 +63,11 @@ export function otpHashMatches(storedHash: string, candidateHash: string): boole
   const candidate = Buffer.from(candidateHash, "hex");
   return stored.length === candidate.length && crypto.timingSafeEqual(stored, candidate);
 }
+
+function otpSetting(value: string | undefined, fallback: number, min: number, max: number): number {
+  const configured = Number(value || fallback);
+  return Number.isSafeInteger(configured) ? Math.max(min, Math.min(max, configured)) : fallback;
+}
+export const OTP_TTL_SECONDS = otpSetting(process.env.OTP_TTL_SECONDS, 600, 120, 900);
+export const OTP_RESEND_COOLDOWN_SECONDS = otpSetting(process.env.OTP_RESEND_COOLDOWN_SECONDS, 45, 30, 300);
+export const OTP_MAX_ATTEMPTS = otpSetting(process.env.OTP_MAX_ATTEMPTS, 5, 3, 10);

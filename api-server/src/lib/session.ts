@@ -1,3 +1,4 @@
+import { adminMfaPolicy } from "./adminMfa";
 import crypto from "node:crypto";
 import { isCommissionRestricted } from "../domain/commissionDeadline";
 import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
@@ -37,7 +38,15 @@ export function normalizeSessionDeviceId(value: unknown): string | null {
   return /^[a-z0-9][a-z0-9._:-]{15,127}$/.test(normalized) ? normalized : null;
 }
 
-export async function createSession(user: any, meta: SessionMeta = {}, refreshDays = REFRESH_SESSION_DAYS) {
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+export function lockAccountSessionChanges(tx: Transaction, userId: string) {
+  return tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 0))`);
+}
+
+export class SessionCredentialsChangedError extends Error {}
+
+export async function createSession(user: any, meta: SessionMeta = {}, refreshDays = REFRESH_SESSION_DAYS, proof?: { passwordHash: string; adminMfaVerified?: boolean }) {
   const sessionId = crypto.randomUUID();
   const refreshToken = newRefreshToken();
   const expiresAt = new Date(Date.now() + refreshDays * 24 * 60 * 60 * 1000);
@@ -48,7 +57,17 @@ export async function createSession(user: any, meta: SessionMeta = {}, refreshDa
     // Serialize concurrent logins for the same account. Together with the
     // partial unique index, this guarantees exactly one active session even
     // when two devices submit credentials at nearly the same moment.
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${String(user.id)}, 0))`);
+    await lockAccountSessionChanges(tx, String(user.id));
+    if (user.role === "admin" && adminMfaPolicy(user.id).required && !proof?.adminMfaVerified) {
+      throw new SessionCredentialsChangedError();
+    }
+    if (proof) {
+      const current = await tx.query.usersTable.findFirst({
+        where: and(eq(usersTable.id, user.id), eq(usersTable.role, user.role), eq(usersTable.password, proof.passwordHash)),
+        columns: { id: true },
+      });
+      if (!current) throw new SessionCredentialsChangedError("Credentials changed before sign-in finished");
+    }
     let replacedIds: string[] = [];
     if (singleDeviceEnforced) {
       const revoked = await tx
@@ -75,6 +94,7 @@ export async function createSession(user: any, meta: SessionMeta = {}, refreshDa
       ipAddress: meta.ipAddress ?? null,
       deviceId,
       expiresAt,
+      adminMfaVerifiedAt: proof?.adminMfaVerified ? now : null,
     });
     return replacedIds;
   });
@@ -135,6 +155,10 @@ export async function rotateSession(refreshToken: string, meta: SessionMeta = {}
     await revokeSession(session.id, "account_unavailable");
     return null;
   }
+  if (user.role === "admin" && adminMfaPolicy(user.id).required && !session.adminMfaVerifiedAt) {
+    await revokeSession(session.id, "admin_mfa_required");
+    return null;
+  }
   return {
     token: signAccessToken(user, session.id),
     refreshToken: nextRefreshToken,
@@ -143,8 +167,6 @@ export async function rotateSession(refreshToken: string, meta: SessionMeta = {}
     user,
   };
 }
-
-type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 function activeSessionCondition(sessionId: string, userId: string) {
   return and(
@@ -155,11 +177,11 @@ function activeSessionCondition(sessionId: string, userId: string) {
   );
 }
 
-export async function isSessionActive(sessionId: string, userId: string, deviceId?: unknown): Promise<boolean> {
+export async function isSessionActive(sessionId: string, userId: string, deviceId?: unknown, role?: string): Promise<boolean> {
   const row = await db.query.authSessionsTable.findFirst({
     where: activeSessionCondition(sessionId, userId),
   });
-  if (!row) return false;
+  if (!row || (role === "admin" && adminMfaPolicy(userId).required && !row.adminMfaVerifiedAt)) return false;
   if (!row.deviceId) return true;
   return row.deviceId === normalizeSessionDeviceId(deviceId);
 }

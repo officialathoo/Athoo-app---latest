@@ -9,4 +9,4 @@
  *                   20260802_phase19_security_flow_performance.sql
  */
 export const LATEST_DATABASE_MIGRATION =
-  "20261216_z_billing_promotions_and_commission_incentives.sql" as const;
+  "20261217_admin_totp_session_proof.sql" as const;
