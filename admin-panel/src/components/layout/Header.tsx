@@ -30,6 +30,7 @@ const PAGE_TITLES: Record<string, [string, string]> = {
   "/categories": ["Service Categories", "Configure available service types and categories"],
   "/plans": ["Premium Plans", "Define subscription plans for customers and providers"],
   "/emergency-contacts": ["Emergency Contacts", "Manage emergency contact numbers shown in the app"],
+  "/push-notifications": ["Push Notifications", "Send notifications and review recent sends"],
   "/notification-templates": ["Notification Templates", "Edit automated push, SMS, and email message templates"],
   "/email-center": ["Email Delivery Center", "Configure, test, audit, and manage portable email delivery"],
   "/reports": ["Reports & Analytics", "Platform-wide performance metrics and CSV exports"],

@@ -1,13 +1,28 @@
 import { useMemo, useState } from "react";
 import type { LucideIcon } from "lucide-react";
-import {   Accessibility, Activity, Ambulance, Anchor, Apple, Archive, Armchair, Award, Baby, Banknote, Bath, Battery, Bed, Bell, Bike, Book, BookMarked, Briefcase, BriefcaseBusiness, Brush, Bug, Building, Bus, Calculator, Calendar, Camera, Car, Circle, Clipboard, ClipboardList, Clock, Cloud, Code, Coffee, Coins, Command, Compass, Computer, Construction, Contact, Copy, Crop, Crosshair, Crown, Database, Delete, Dessert, Disc, Divide, Dock, Download, Drill, Droplets, Dumbbell, Ear, Egg, Equal, Eraser, Euro, Expand, Eye, Factory, Fan, Feather, Fence, Figma, File, Film, Fish, Flag, Flame, Flashlight, Flower, Flower2, Focus, Folder, Forklift, Forward, Frame, Frown, Fuel, Gamepad, Gauge, Gem, Ghost, Gift, Github, Gitlab, Globe, Grid3x3, Hammer, Hash, Headphones, Headset, Heart, Hexagon, Highlighter, History, Hop, Hospital, Hotel, Hourglass, House, Image, Inbox, Key, Keyboard, Lamp, Landmark, Languages, Laptop, Leaf, Library, Lightbulb, Link, List, Loader, Lock, Luggage, Magnet, Mail, Mailbox, Map, Maximize, Medal, Megaphone, Menu, Mic, Microwave, Milestone, Minimize, Minus, Monitor, Moon, Move, Music, Navigation, Newspaper, Notebook, Nut, Octagon, Option, Orbit, Package, Paintbrush, Palette, Pause, Pencil, Pentagon, Percent, Phone, Pi, Piano, Pickaxe, Pill, Pin, Pizza, Plane, Play, Plug, Plus, Pocket, Pointer, Popcorn, Power, Presentation, Printer, Projector, Proportions, Puzzle, Pyramid, Quote, Radio, Receipt, Recycle, Redo, Refrigerator, Regex, Repeat, Reply, Rewind, Ribbon, Rocket, Route, Rows2, Rss, Ruler, Sailboat, Save, Scale, Scan, School, Scissors, Search, Section, Send, Server, Settings, Settings2, Share, Shield, Ship, Shirt, Shovel, Shrink, Shuffle, Sigma, Signpost, Slash, Slice, SlidersHorizontal, Smartphone, Smile, Snail, Snowflake, Sofa, Space, Sparkle, Sparkles, Speaker, Speech, Square, Star, Stethoscope, Sticker, Store, Strikethrough, Subscript, Sun, Superscript, Sword, Syringe, Table, Tag, Tags, Target, Tent, Terminal, Thermometer, Ticket, Timer, Toilet, Tornado, Touchpad, Tractor, Trash, Trash2, Trees, Trophy, Truck, Turtle, Tv, Type, Umbrella, University, Unlink, Unplug, Upload, User, Users, Utensils, Variable, Vault, Vibrate, Video, View, Voicemail, Volume, Vote, Wallet, Wand, Warehouse, Watch, Waves, Webcam, Webhook, Weight, Wheat, Wifi, Wind, Wine, Wrench, X, Youtube, Zap
+import { AirVent, BatteryCharging, Blinds, Cable, Cctv, ChefHat, CircleParking, CookingPot, DoorOpen, HousePlug, PaintRoller, PlugZap, ShowerHead, WashingMachine, Accessibility, Activity, Ambulance, Anchor, Apple, Archive, Armchair, Award, Baby, Banknote, Bath, Battery, Bed, Bell, Bike, Book, BookMarked, Briefcase, BriefcaseBusiness, Brush, Bug, Building, Bus, Calculator, Calendar, Camera, Car, Circle, Clipboard, ClipboardList, Clock, Cloud, Code, Coffee, Coins, Command, Compass, Computer, Construction, Contact, Copy, Crop, Crosshair, Crown, Database, Delete, Dessert, Disc, Divide, Dock, Download, Drill, Droplets, Dumbbell, Ear, Egg, Equal, Eraser, Euro, Expand, Eye, Factory, Fan, Feather, Fence, Figma, File, Film, Fish, Flag, Flame, Flashlight, Flower, Flower2, Focus, Folder, Forklift, Forward, Frame, Frown, Fuel, Gamepad, Gauge, Gem, Ghost, Gift, Github, Gitlab, Globe, Grid3x3, Hammer, Hash, Headphones, Headset, Heart, Hexagon, Highlighter, History, Hop, Hospital, Hotel, Hourglass, House, Image, Inbox, Key, Keyboard, Lamp, Landmark, Languages, Laptop, Leaf, Library, Lightbulb, Link, List, Loader, Lock, Luggage, Magnet, Mail, Mailbox, Map as MapIcon, Maximize, Medal, Megaphone, Menu, Mic, Microwave, Milestone, Minimize, Minus, Monitor, Moon, Move, Music, Navigation, Newspaper, Notebook, Nut, Octagon, Option, Orbit, Package, Paintbrush, Palette, Pause, Pencil, Pentagon, Percent, Phone, Pi, Piano, Pickaxe, Pill, Pin, Pizza, Plane, Play, Plug, Plus, Pocket, Pointer, Popcorn, Power, Presentation, Printer, Projector, Proportions, Puzzle, Pyramid, Quote, Radio, Receipt, Recycle, Redo, Refrigerator, Regex, Repeat, Reply, Rewind, Ribbon, Rocket, Route, Rows2, Rss, Ruler, Sailboat, Save, Scale, Scan, School, Scissors, Search, Section, Send, Server, Settings, Settings2, Share, Shield, Ship, Shirt, Shovel, Shrink, Shuffle, Sigma, Signpost, Slash, Slice, SlidersHorizontal, Smartphone, Smile, Snail, Snowflake, Sofa, Space, Sparkle, Sparkles, Speaker, Speech, Square, Star, Stethoscope, Sticker, Store, Strikethrough, Subscript, Sun, Superscript, Sword, Syringe, Table, Tag, Tags, Target, Tent, Terminal, Thermometer, Ticket, Timer, Toilet, Tornado, Touchpad, Tractor, Trash, Trash2, Trees, Trophy, Truck, Turtle, Tv, Type, Umbrella, University, Unlink, Unplug, Upload, User, Users, Utensils, Variable, Vault, Vibrate, Video, View, Voicemail, Volume, Vote, Wallet, Wand, Warehouse, Watch, Waves, Webcam, Webhook, Weight, Wheat, Wifi, Wind, Wine, Wrench, X, Youtube, Zap
 } from "lucide-react"
 
 export type IconOption = { name: string; label: string; icon: LucideIcon; keywords: string[] };
 
 const icon = (name: string, label: string, glyph: LucideIcon, keywords: string[] = []): IconOption => ({ name, label, icon: glyph, keywords });
 
-export const ADMIN_ICON_OPTIONS: IconOption[] = [
+const iconEntries: IconOption[] = [
+  icon("air-vent", "Air conditioning", AirVent, ["ac", "cooling", "air", "conditioner", "HVAC"]),
+  icon("battery-charging", "Battery service", BatteryCharging, ["ups", "inverter", "solar", "electrical"]),
+  icon("blinds", "Blinds and curtains", Blinds, ["window", "installation"]),
+  icon("cable", "Network cabling", Cable, ["ethernet", "wiring", "fiber", "internet"]),
+  icon("cctv", "CCTV installation", Cctv, ["camera", "surveillance", "security"]),
+  icon("chef-hat", "Catering", ChefHat, ["chef", "kitchen", "cooking", "food"]),
+  icon("circle-parking", "Parking", CircleParking, ["garage", "valet", "vehicle"]),
+  icon("cooking-pot", "Stove and cookware", CookingPot, ["appliance", "cooker", "kitchen", "gas"]),
+  icon("door-open", "Door fitting", DoorOpen, ["lock", "carpenter", "installation"]),
+  icon("house-plug", "Home wiring", HousePlug, ["electrician", "socket", "wiring", "electrical"]),
+  icon("paint-roller", "Wall painting", PaintRoller, ["painter", "decorating", "wallpaper"]),
+  icon("plug-zap", "Electrical repair", PlugZap, ["electrician", "wiring", "plug", "voltage"]),
+  icon("shower-head", "Bathroom fittings", ShowerHead, ["plumbing", "shower", "bath"]),
+  icon("washing-machine", "Washing machine", WashingMachine, ["laundry", "washer", "appliance", "repair"]),
+
   icon("accessibility", "Accessibility", Accessibility, ["care", "support"]),
   icon("accessibility", "Accessibility", Accessibility, ["disability", "wheelchair", "access"]),
   icon("activity", "Activity", Activity, ["health", "vital", "pulse"]),
@@ -155,7 +170,7 @@ export const ADMIN_ICON_OPTIONS: IconOption[] = [
   icon("mail", "Mail", Mail, ["email", "contact"]),
   icon("mail", "Mail", Mail, ["email", "message", "inbox"]),
   icon("mailbox", "Mailbox", Mailbox, ["mail", "post", "box"]),
-  icon("map", "Map", Map, ["location", "navigate", "guide"]),
+  icon("map", "Map", MapIcon, ["location", "navigate", "guide"]),
   icon("maximize", "Maximize", Maximize, ["enlarge", "bigger", "expand"]),
   icon("medal", "Medal", Medal, ["award", "prize", "winner"]),
   icon("megaphone", "Megaphone", Megaphone, ["announce", "broadcast", "speak"]),
@@ -350,44 +365,58 @@ export const ADMIN_ICON_OPTIONS: IconOption[] = [
   icon("zap", "Electric", Zap, ["electrician", "power"]),
 ];
 
+const iconsByName = new Map<string, IconOption>();
+for (const entry of iconEntries) {
+  const existing = iconsByName.get(entry.name);
+  if (!existing) {
+    iconsByName.set(entry.name, { ...entry, keywords: [...entry.keywords] });
+    continue;
+  }
+  existing.keywords.push(entry.label.toLowerCase(), ...entry.keywords);
+}
+export const ADMIN_ICON_OPTIONS = [...iconsByName.values()];
+const PAGE_SIZE = 60;
+
 export function resolveAdminIcon(name: string | null | undefined): LucideIcon {
   const normalized = String(name || "").trim().toLowerCase();
-  return ADMIN_ICON_OPTIONS.find((option) => option.name === normalized)?.icon ?? Settings;
+  return iconsByName.get(normalized)?.icon ?? Settings;
 }
 
 export function IconPicker({ value, onChange, disabled = false }: { value: string; onChange: (value: string) => void; disabled?: boolean }) {
   const [search, setSearch] = useState("");
+  const [limit, setLimit] = useState(PAGE_SIZE);
   const filtered = useMemo(() => {
-    if (!search.trim()) return ADMIN_ICON_OPTIONS;
-    const q = search.toLowerCase();
-    return ADMIN_ICON_OPTIONS.filter(
-      (opt) => opt.label.toLowerCase().includes(q) || opt.name.toLowerCase().includes(q) || opt.keywords.some((k) => k.includes(q))
-    );
+    const terms = search.trim().toLowerCase().split(/\s+/);
+    return ADMIN_ICON_OPTIONS.filter((option) => {
+      const searchable = [option.label, option.name, ...option.keywords].join(" ").toLowerCase();
+      return terms.every((term) => searchable.includes(term));
+    });
   }, [search]);
-  if (!filtered.length) return null;
   return (
     <div className="relative z-50">
       <input
         autoFocus
+        aria-label="Search category icons"
         className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
         placeholder="Search icon..."
         value={search}
-        onChange={(e) => setSearch(e.target.value)}
+        onChange={(e) => { setSearch(e.target.value); setLimit(PAGE_SIZE); }}
       />
       <div className="grid max-h-72 grid-cols-3 gap-2 overflow-y-auto pr-1 sm:grid-cols-4 md:grid-cols-5">
-        {filtered.map((option) => {
+        {filtered.slice(0, limit).map((option) => {
           const Icon = option.icon;
           const active = value === option.name;
           return (
             <button
+              type="button"
+              disabled={disabled}
+              aria-pressed={active}
               key={option.name}
               title={`${option.label} (${option.name})`}
               className={`flex min-h-16 flex-col items-center justify-center gap-1 rounded-lg border px-2 py-2 text-center text-xs transition-colors disabled:opacity-50 ${
                 active ? "border-blue-600 bg-blue-100 text-blue-800" : "border-slate-200 bg-white text-slate-600 hover:border-blue-300 hover:text-blue-700"
               }`}
-              onClick={() => {
-                if (!disabled) onChange(option.name);
-              }}
+              onClick={() => onChange(option.name)}
             >
               <Icon size={17} />
               <span className="line-clamp-1 text-[10px] leading-tight">{option.label}</span>
@@ -395,6 +424,11 @@ export function IconPicker({ value, onChange, disabled = false }: { value: strin
           );
         })}
       </div>
+      {filtered.length > limit && (
+        <button type="button" className="mt-2 text-sm font-medium text-blue-700" onClick={() => setLimit((count) => count + PAGE_SIZE)}>
+          Show more icons
+        </button>
+      )}
       {!filtered.length ? <p className="py-3 text-center text-sm text-slate-500">No matching icon.</p> : null}
     </div>
   );

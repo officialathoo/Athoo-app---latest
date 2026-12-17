@@ -296,11 +296,11 @@ export default function HomeScreen() {
 
       <View style={[styles.header, { paddingTop: topPad + 10, backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
         <View style={styles.headerTop}>
-          <View>
-            <Text style={[styles.greeting, localizedText, { color: theme.colors.text }]}>{tr("Hello, {{name}} 👋", { name: firstName })}</Text>
+          <View style={styles.headerIdentity}>
+            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={[styles.greeting, localizedText, { color: theme.colors.text }]}>{tr("Hello, {{name}} 👋", { name: firstName })}</Text>
             <View style={styles.locationRow}>
               <Icon name="map-pin" size={13} color={theme.colors.secondary} />
-              <Text style={[styles.location, { color: theme.colors.textSecondary }]}>{locationLabel}</Text>
+              <Text numberOfLines={1} style={[styles.location, { color: theme.colors.textSecondary }]}>{locationLabel}</Text>
             </View>
           </View>
 
@@ -522,7 +522,7 @@ export default function HomeScreen() {
                 <Text style={[styles.statValue, { color: theme.colors.primary }]}>
                   {platformStats.providerCount}+
                 </Text>
-                <Text style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
+                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
                   {t.workers}
                 </Text>
               </View>
@@ -530,7 +530,7 @@ export default function HomeScreen() {
                 <Text style={[styles.statValue, { color: theme.colors.secondary }]}>
                   {platformStats.categoryCount}
                 </Text>
-                <Text style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
+                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
                   {t.services}
                 </Text>
               </View>
@@ -538,7 +538,7 @@ export default function HomeScreen() {
                 <Text style={[styles.statValue, { color: theme.colors.success }]}>
                   {platformStats.avgRating}★
                 </Text>
-                <Text style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
+                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
                   {t.avgRating}
                 </Text>
               </View>
@@ -716,6 +716,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     alignItems: "flex-start",
     marginBottom: 10,
   },
+  headerIdentity: { flex: 1, minWidth: 0 },
   greeting: { ...theme.typography.h2, color: theme.colors.text, letterSpacing: -0.35 },
   locationRow: {
     flexDirection: "row",

@@ -25,7 +25,7 @@ test("sensitive admin mutations use write permissions", () => {
 test("admin panel rotates refresh sessions and performs server logout", () => {
   assert.match(adminApi, /REFRESH_TOKEN_KEY/);
   assert.match(adminApi, /refreshAdminSession/);
-  assert.match(adminApi, /saveSessionTokens\(data\.token, data\.refreshToken\)/);
+  assert.match(adminApi, /writeSessionTokens\(data\.token, data\.refreshToken\)/);
   assert.match(adminHook, /api\("\/api\/auth\/logout", \{ method: "POST" \}\)/);
 });
 

@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import { Bell, Plus, Pencil, Trash2, Loader2, Save, X, Send, Megaphone, ChevronDown } from "lucide-react";
+import { Bell, Plus, Pencil, Trash2, Loader2, Save, X } from "lucide-react";
+import { Link } from "wouter";
 import { useState, type Dispatch, type SetStateAction } from "react";
 import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -134,40 +135,10 @@ export function NotificationTemplatesPage() {
   const [channelFilter, setChannelFilter] = useState("all");
   const [form, setForm] = useState({ key: "", name: "", channel: "push", targetAudience: "all", subject: "", body: "", isActive: true });
 
-  const [showBroadcast, setShowBroadcast] = useState(false);
-  const [broadcastTitle, setBroadcastTitle] = useState("");
-  const [broadcastBody, setBroadcastBody] = useState("");
-  const [broadcastAudience, setBroadcastAudience] = useState<"all" | "customer" | "provider">("all");
-
   const { data, isLoading } = useQuery({
     queryKey: ["notification-templates"],
     queryFn: () => api<{ templates: NotificationTemplate[] }>("/api/admin/notification-templates"),
     staleTime: 60000,
-  });
-
-  const broadcastMutation = useMutation({
-    mutationFn: () => api<{
-      sent: number;
-      audience: string;
-      tokenCount: number;
-      inAppCount: number;
-      onlineCount: number;
-      failedCount: number;
-    }>("/api/admin/broadcast-push", {
-      method: "POST",
-      body: JSON.stringify({ title: broadcastTitle, body: broadcastBody, audience: broadcastAudience }),
-    }),
-    onSuccess: (d) => {
-      toast({
-        title: "Broadcast processed",
-        description: `${d.inAppCount} in-app · ${d.sent} push accepted · ${d.onlineCount} online${d.failedCount ? ` · ${d.failedCount} push failed` : ""}`,
-      });
-      setBroadcastTitle("");
-      setBroadcastBody("");
-      setBroadcastAudience("all");
-      setShowBroadcast(false);
-    },
-    onError: (e: any) => toast({ title: e?.message || "Broadcast failed", variant: "destructive" }),
   });
 
   const createMutation = useMutation({
@@ -237,81 +208,12 @@ export function NotificationTemplatesPage() {
 
   return (
     <div className="space-y-5">
-      {/* Broadcast Push Panel */}
-      <div className="bg-gradient-to-r from-blue-600 to-indigo-600 rounded-xl text-white overflow-hidden shadow-sm">
-        <button
-          onClick={() => setShowBroadcast(!showBroadcast)}
-          className="w-full flex items-center justify-between px-5 py-4 hover:bg-white/5 transition-colors"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-white/20 flex items-center justify-center">
-              <Megaphone size={18} />
-            </div>
-            <div className="text-left">
-              <p className="font-semibold text-sm">Send Broadcast Push Notification</p>
-              <p className="text-blue-100 text-xs mt-0.5">Send a push notification to all users, customers, or providers</p>
-            </div>
-          </div>
-          <ChevronDown size={18} className={`text-blue-200 transition-transform ${showBroadcast ? "rotate-180" : ""}`} />
-        </button>
-
-        {canBroadcast && showBroadcast && (
-          <div className="px-5 pb-5 border-t border-white/20 pt-4 space-y-3">
-            <div className="grid grid-cols-3 gap-3">
-              <div className="col-span-2">
-                <label className="block text-xs font-medium text-blue-100 mb-1">Notification Title *</label>
-                <input
-                  value={broadcastTitle}
-                  onChange={e => setBroadcastTitle(e.target.value)}
-                  className="w-full bg-white/10 border border-white/20 rounded-lg px-3 py-2 text-sm text-white placeholder-blue-200 focus:outline-none focus:ring-2 focus:ring-white/40"
-                  placeholder="e.g. Special Offer This Weekend!"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-blue-100 mb-1">Send To</label>
-                <select
-                  value={broadcastAudience}
-                  onChange={e => setBroadcastAudience(e.target.value as "all" | "customer" | "provider")}
-                  className="w-full bg-white/10 border border-white/20 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-white/40"
-                >
-                  <option value="all" className="text-slate-800">All Users</option>
-                  <option value="customer" className="text-slate-800">Customers Only</option>
-                  <option value="provider" className="text-slate-800">Providers Only</option>
-                </select>
-              </div>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-blue-100 mb-1">Message *</label>
-              <textarea
-                value={broadcastBody}
-                onChange={e => setBroadcastBody(e.target.value)}
-                rows={3}
-                placeholder="Write your broadcast message here…"
-                className="w-full bg-white/10 border border-white/20 rounded-lg px-3 py-2 text-sm text-white placeholder-blue-200 focus:outline-none focus:ring-2 focus:ring-white/40 resize-none"
-              />
-            </div>
-            <div className="flex justify-end gap-3">
-              <button onClick={() => setShowBroadcast(false)} className="px-4 py-2 text-sm text-blue-200 hover:text-white transition-colors">
-                Cancel
-              </button>
-              <button
-                onClick={() => broadcastMutation.mutate()}
-                disabled={!broadcastTitle.trim() || !broadcastBody.trim() || broadcastMutation.isPending}
-                className="flex items-center gap-2 px-5 py-2 bg-white text-blue-700 rounded-lg text-sm font-semibold hover:bg-blue-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {broadcastMutation.isPending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-                {broadcastMutation.isPending ? "Sending…" : "Send Broadcast"}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-xl font-bold text-slate-800">Notification Templates</h1>
           <p className="text-sm text-slate-500 mt-0.5">Manage push, SMS, and email notification content</p>        </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {canBroadcast && <Link href="/push-notifications" className="rounded-lg border bg-white px-4 py-2 text-sm font-medium text-blue-700">Send push notification</Link>}
           {allTemplates.length === 0 && (
             <button onClick={() => seedMutation.mutate()} disabled={seedMutation.isPending}
               className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50">

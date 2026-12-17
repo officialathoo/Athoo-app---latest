@@ -156,7 +156,7 @@ export function ProviderCard({
 
       <View style={styles.content}>
         <View style={styles.titleRow}>
-          <AppText variant="bodyStrong" numberOfLines={1} style={styles.name}>
+          <AppText variant="bodyStrong" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} style={styles.name}>
             {provider.name}
           </AppText>
           {provider.isVerified ? (

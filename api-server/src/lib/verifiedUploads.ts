@@ -51,11 +51,14 @@ export async function validateCleanOwnedUploadObjectPaths(
   return { ok: true, paths };
 }
 
-export async function isUploadReadyForServing(key: string): Promise<boolean> {
+export async function isUploadReadyForServing(
+  key: string,
+  loaded?: { record: Awaited<ReturnType<typeof getUploadSecurityRecord>> },
+): Promise<boolean> {
   const normalizedKey = String(key || "").replace(/^\/+/, "");
   if (isPublicStorageKey(normalizedKey)) return true;
   if (normalizedKey.startsWith("uploads/")) {
-    const record = await getUploadSecurityRecord(`/objects/${normalizedKey}`);
+    const record = loaded ? loaded.record : await getUploadSecurityRecord(`/objects/${normalizedKey}`);
     if (record?.scanStatus === "clean" && record.sha256 && record.detectedContentType) return true;
   }
   // Legacy bypass is deliberately restricted to local/test development.

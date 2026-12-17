@@ -50,6 +50,7 @@ const POSSIBLE_TOKEN_KEYS = [
 ];
 
 const DEFAULT_TIMEOUT_MS = 20000;
+let lastSignInWarmup = 0;
 const RETRYABLE_METHODS = new Set(["GET"]);
 
 let _unauthorizedHandler: (() => void) | null = null;
@@ -375,6 +376,17 @@ export type PublicPolicyDocument = PublicPolicySummary & {
   isPublished?: boolean;
 };
 
+export function warmSignInConnection(): void {
+  const now = Date.now();
+  if (!API_BASE_URL || now - lastSignInWarmup < 90_000) return;
+  lastSignInWarmup = now;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 75_000);
+  void fetch(`${API_BASE_URL}/api/healthz`, { cache: "no-store", signal: controller.signal })
+    .catch(() => {})
+    .finally(() => clearTimeout(timeout));
+}
+
 export const api = {
   async createPurposeToken(purpose: "realtime" | "object-read") {
     const load = () => request<{ token: string; expiresInSeconds: number }>(
@@ -531,8 +543,8 @@ export const api = {
     return request<{ success: boolean; token?: string; refreshToken?: string; expiresInSeconds?: number; user?: any }>("/api/auth/login", {
       method: "POST",
       body: payload,
-      // The free staging server can take up to a minute to wake after inactivity.
-      timeoutMs: Constants.expoConfig?.extra?.RELEASE_IDENTITY?.environment === "staging" ? 90_000 : DEFAULT_TIMEOUT_MS,
+      // Leave time for the API to resume after inactivity without retrying this POST.
+      timeoutMs: 90_000,
     });
   },
 

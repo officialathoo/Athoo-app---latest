@@ -727,7 +727,10 @@ router.get("/directions", requireAuth, async (req: AuthRequest, res: Response) =
 
   const runtimeOverrides = await getRuntimeMapOverrides();
   const config = getMapProviderConfiguration(runtimeOverrides);
-  const cacheKey = `directions:${config.directionsProvider}:${originLat.toFixed(4)},${originLng.toFixed(4)}:${destLat.toFixed(4)},${destLng.toFixed(4)}`;
+  const fallbackProvider = config.fallbackEnabled && config.directionsFallbackProvider !== config.directionsProvider
+    ? config.directionsFallbackProvider
+    : null;
+  const cacheKey = `directions:${config.directionsProvider}:${fallbackProvider ?? "none"}:${originLat.toFixed(4)},${originLng.toFixed(4)}:${destLat.toFixed(4)},${destLng.toFixed(4)}`;
   const cached = getCached<DirectionsResult>(cacheKey);
   if (cached) {
     res.json({ ...cached, source: `${cached.source}-cache` });
@@ -735,28 +738,23 @@ router.get("/directions", requireAuth, async (req: AuthRequest, res: Response) =
   }
 
   const request = { originLat, originLng, destLat, destLng };
-  try {
-    const primary = getMapOperationProvider(config.directionsProvider);
-    let result = primary?.directions ? await primary.directions(request) : null;
-    if (!result && config.fallbackEnabled && config.directionsFallbackProvider !== config.directionsProvider) {
-      const fallback = getMapOperationProvider(config.directionsFallbackProvider);
-      if (fallback?.directions) result = await fallback.directions(request);
+  const providers = fallbackProvider ? [config.directionsProvider, fallbackProvider] : [config.directionsProvider];
+  for (const provider of providers) {
+    try {
+      const result = await getMapOperationProvider(provider)?.directions?.(request);
+      if (result && result.polyline.length >= 2) {
+        setCached(cacheKey, result, 5 * 60 * 1000);
+        res.json(result);
+        return;
+      }
+    } catch (error) {
+      logger.warn({ err: error, provider, operation: "directions" }, "geo directions upstream unavailable");
     }
-    if (result && result.polyline.length >= 2) {
-      setCached(cacheKey, result, 5 * 60 * 1000);
-      res.json(result);
-      return;
-    }
-  } catch (error) {
-    logger.warn({ err: error, provider: config.directionsProvider, operation: "directions" }, "geo directions upstream unavailable");
   }
 
   res.json({
-    polyline: [
-      { latitude: originLat, longitude: originLng },
-      { latitude: destLat, longitude: destLng },
-    ],
-    distanceKm: haversineKm(originLat, originLng, destLat, destLng),
+    polyline: [],
+    distanceKm: null,
     durationMin: null,
     source: "straight_line",
   });

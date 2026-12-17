@@ -44,6 +44,7 @@ const LiveJobsPage = lazy(() => import("@/pages/LiveJobsPage").then((m) => ({ de
 const ReportedIssuesPage = lazy(() => import("@/pages/ReportedIssuesPage").then((m) => ({ default: m.ReportedIssuesPage })));
 const RateRequestsPage = lazy(() => import("@/pages/RateRequestsPage").then((m) => ({ default: m.RateRequestsPage })));
 const EmergencyContactsPage = lazy(() => import("@/pages/EmergencyContactsPage").then((m) => ({ default: m.EmergencyContactsPage })));
+const PushNotificationsPage = lazy(() => import("@/pages/PushNotificationsPage").then((m) => ({ default: m.PushNotificationsPage })));
 const NotificationTemplatesPage = lazy(() => import("@/pages/NotificationTemplatesPage").then((m) => ({ default: m.NotificationTemplatesPage })));
 const LoginHistoryPage = lazy(() => import("@/pages/LoginHistoryPage").then((m) => ({ default: m.LoginHistoryPage })));
 const BlacklistPage = lazy(() => import("@/pages/BlacklistPage").then((m) => ({ default: m.BlacklistPage })));
@@ -123,7 +124,7 @@ function IdlePrefetch({ admin, enabled }: { admin: any; enabled: boolean }) {
 }
 
 function AppShell() {
-  const { token, admin, loading, login, logout } = useAdmin();
+  const { token, admin, loading, login, logout, refresh, sessionError } = useAdmin();
   const [location] = useLocation();
   const search = useSearch();
 
@@ -137,6 +138,21 @@ function AppShell() {
 
   if (!token) {
     return <LoginPage onLogin={login} />;
+  }
+
+  if (!admin && sessionError) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
+        <section className="w-full max-w-sm rounded-xl border bg-white p-6 shadow-sm">
+          <h1 className="text-lg font-semibold">Reconnect to Athoo</h1>
+          <p role="alert" className="mt-2 text-sm text-slate-600">{sessionError}</p>
+          <div className="mt-5 flex items-center gap-4">
+            <button type="button" onClick={() => void refresh()} className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white">Try again</button>
+            <button type="button" onClick={() => void logout()} className="text-sm font-medium text-slate-600">Sign out</button>
+          </div>
+        </section>
+      </main>
+    );
   }
 
   const shell = (
@@ -245,6 +261,7 @@ function AppShell() {
                 <Guard perm="verification.write"><RateRequestsPage /></Guard>
               </Route>
               <Route path="/emergency-contacts"><Guard perm="settings.read"><EmergencyContactsPage /></Guard></Route>
+              <Route path="/push-notifications"><GuardAny perms={["notifications.read", "notifications.write"]}><PushNotificationsPage /></GuardAny></Route>
               <Route path="/notification-templates"><Guard perm="settings.read"><NotificationTemplatesPage /></Guard></Route>
               <Route path="/email-center"><Guard perm="notifications.read"><EmailCenterPage /></Guard></Route>
               <Route path="/login-history">

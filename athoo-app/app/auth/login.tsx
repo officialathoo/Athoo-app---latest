@@ -24,6 +24,7 @@ import { createAuthPalette } from "@/design/authPalette";
 import type { AthooTheme } from "@/design/theme";
 import { redesign } from "@/design/redesign";
 import { isBiometricAvailable, isBiometricEnabled, getBiometricLabel, getBiometricRole, getBiometricType, type BiometricType } from "@/services/biometric";
+import { warmSignInConnection } from "@/services/api";
 import { apiErrorToMessage } from "@/lib/apiError";
 
 type LoginTab = "otp" | "password";
@@ -63,6 +64,10 @@ export default function LoginScreen() {
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricBtnLabel, setBiometricBtnLabel] = useState(() => tr("Sign in with Biometrics"));
   const [biometricType, setBiometricType] = useState<BiometricType>("biometric");
+
+  useEffect(() => {
+    warmSignInConnection();
+  }, []);
 
   useEffect(() => {
     if (otpStep !== "otp") return;

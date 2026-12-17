@@ -6,6 +6,7 @@ interface AdminState {
   token: string;
   admin: AdminUser | null;
   loading: boolean;
+  sessionError?: string;
 }
 
 interface UseAdminReturn extends AdminState {
@@ -27,12 +28,23 @@ export function useAdmin(): UseAdminReturn {
       setState({ token: "", admin: null, loading: false });
       return;
     }
+    setState((previous) => ({ ...previous, loading: !previous.admin, sessionError: undefined }));
     try {
       const data = await api<{ admin: AdminUser }>("/api/admin/me");
       setState({ token: getToken(), admin: data.admin ?? null, loading: false });
-    } catch {
-      clearToken();
-      setState({ token: "", admin: null, loading: false });
+    } catch (error) {
+      const token = getToken();
+      if (!token || (token === t && (error as { status?: number }).status === 403)) {
+        if (token) clearToken();
+        setState({ token: "", admin: null, loading: false });
+        return;
+      }
+      setState((previous) => ({
+        ...previous,
+        token,
+        loading: false,
+        sessionError: "Could not reconnect to the admin server. Try again.",
+      }));
     }
   }, []);
 

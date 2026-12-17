@@ -477,11 +477,11 @@ router.get("/storage/objects/*path", async (req: Request, res: Response) => {
       return;
     }
     const objectPath = `/objects/${wildcardPath}`;
-    if (!(await isUploadReadyForServing(wildcardPath))) {
+    const securityRecord = await getUploadSecurityRecord(objectPath);
+    if (!(await isUploadReadyForServing(wildcardPath, { record: securityRecord }))) {
       res.status(404).json({ error: "Object not found" });
       return;
     }
-    const securityRecord = await getUploadSecurityRecord(objectPath);
     if (wildcardPath.startsWith("uploads/") && !(await canReadStoredUploadObject(objectPath, decoded, securityRecord))) {
       res.status(403).json({ error: "You do not have access to this file" });
       return;

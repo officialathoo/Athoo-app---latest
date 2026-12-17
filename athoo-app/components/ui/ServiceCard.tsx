@@ -73,7 +73,10 @@ export function ServiceCard({
 
       <AppText
         variant="caption"
-        numberOfLines={2}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.82}
+        accessibilityLabel={displayName}
         align="center"
         style={[
           styles.name,
