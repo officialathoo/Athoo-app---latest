@@ -84,6 +84,70 @@ jobs:
           pnpm exec esbuild test/runtime/otp-runtime.ts --bundle --platform=node --format=cjs --outfile="$output"
           node --test "$output"
           node --test test/runtime/otp-http.mjs
+      - name: Verify staged upload, ClamAV and resource permissions
+        env:
+          DATABASE_URL: postgresql://athoo:athoo-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/athoo_otp_ci
+          JWT_SECRET: isolated-ci-only-storage-signing-secret
+          REFRESH_TOKEN_SECRET: isolated-ci-only-storage-refresh-secret
+          RATE_LIMIT_STORE: redis
+          RATE_LIMIT_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}
+          RATE_LIMIT_REDIS_NAMESPACE: athoo-storage-ci
+        run: |
+          set -euo pipefail
+          export ATHOO_STORAGE_FIXTURES="$(mktemp -d)"
+          cleanup() {
+            docker rm -f athoo-audit-object-store athoo-audit-antivirus >/dev/null 2>&1 || true
+            rm -rf "$ATHOO_STORAGE_FIXTURES"
+          }
+          trap cleanup EXIT
+          python3 - <<'PYTHON'
+          from hashlib import md5
+          import os
+          from pathlib import Path
+          from struct import pack
+          from zlib import compress, crc32
+
+          path = Path(os.environ["ATHOO_STORAGE_FIXTURES"])
+
+          def chunk(kind, data):
+              return pack(">I", len(data)) + kind + data + pack(">I", crc32(kind + data))
+
+          def png(rgb):
+              return bytes.fromhex("89504e470d0a1a0a") + (
+                  chunk(b"IHDR", pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+                  + chunk(b"IDAT", compress(bytes((0, *rgb))))
+                  + chunk(b"IEND", b"")
+              )
+
+          clean = png((20, 60, 100))
+          flagged = png((100, 60, 20))
+          (path / "clean.png").write_bytes(clean)
+          (path / "flagged.png").write_bytes(flagged)
+          # Add a hash signature for a benign image to exercise the real engine.
+          (path / "ci.hdb").write_text(f"{md5(flagged, usedforsecurity=False).hexdigest()}:{len(flagged)}:Athoo.Isolated.TestImage\n")
+          PYTHON
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+            -addext subjectAltName=IP:127.0.0.1 -keyout "$ATHOO_STORAGE_FIXTURES/scanner.key" \
+            -out "$ATHOO_STORAGE_FIXTURES/scanner.crt" >/dev/null 2>&1
+          docker run -d --name athoo-audit-object-store -p 127.0.0.1:18333:8333 \
+            -e AWS_ACCESS_KEY_ID=athoo-ci-store -e AWS_SECRET_ACCESS_KEY=athoo-ci-store-secret-only \
+            chrislusf/seaweedfs:4.13 mini -dir=/data
+          docker build --file Dockerfile.scanner --tag athoo-upload-stage-ci .
+          docker run -d --name athoo-audit-antivirus -p 127.0.0.1:18081:8080 \
+            -e SCANNER_TOKEN=isolated-ci-antivirus-scan-token-only \
+            -v "$ATHOO_STORAGE_FIXTURES/ci.hdb:/var/lib/clamav/ci.hdb:ro" \
+            --entrypoint /bin/bash athoo-upload-stage-ci \
+            -ec 'clamd --config-file=/etc/clamav/clamd.conf & exec node server.mjs'
+          for attempt in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:18081/healthz >/dev/null; then break; fi
+            sleep 2
+          done
+          if ! curl -fsS http://127.0.0.1:18081/healthz; then
+            docker logs athoo-audit-antivirus
+            exit 1
+          fi
+          cd api-server
+          node --test test/runtime/storage-staging.mjs
       - name: Verify Redis quotas across API processes
         if: always()
         env:
