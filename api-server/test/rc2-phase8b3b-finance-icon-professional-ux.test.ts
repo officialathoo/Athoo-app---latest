@@ -107,7 +107,7 @@ test("technical errors are converted to customer-safe messages", () => {
   ]) {
     assert.match(source.toLowerCase(), new RegExp(protectedPattern));
   }
-  assert.match(source, /No internet connection\. Please check your network and try again\./);
+  assert.match(source, /We couldn't connect to Athoo\. Please try again shortly\./);
   assert.match(source, /Athoo is temporarily unavailable\. Please try again shortly\./);
 });
 
