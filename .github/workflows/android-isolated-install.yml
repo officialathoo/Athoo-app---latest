@@ -1,4 +1,4 @@
-name: Android isolated install test
+name: Android staging APK
 
 on:
   push:
@@ -18,8 +18,8 @@ jobs:
       APP_DISPLAY_NAME: Athoo Android Test
       APP_SCHEME: athoo-android-test
       ANDROID_PACKAGE: com.athoo26436.athooapp.test
-      EXPO_PUBLIC_API_BASE_URL: https://athoo-audit.invalid
-      API_BASE_URL: https://athoo-audit.invalid
+      EXPO_PUBLIC_API_BASE_URL: https://athoo-android-verification.onrender.com
+      API_BASE_URL: https://athoo-android-verification.onrender.com
       EXPO_PUBLIC_RELEASE_COMMIT_SHA: ${{ github.sha }}
       EXPO_NO_TELEMETRY: "1"
     steps:
@@ -44,9 +44,14 @@ jobs:
           const assert = require('node:assert/strict');
           const config = require('./athoo-app/app.config.js').expo;
           assert.equal(config.android.package, 'com.athoo26436.athooapp.test');
-          assert.equal(config.extra.API_BASE_URL, 'https://athoo-audit.invalid');
+          assert.equal(config.extra.API_BASE_URL, 'https://athoo-android-verification.onrender.com');
           assert.equal(config.updates?.url, undefined);
           NODE
+      - name: Verify staging API is reachable
+        timeout-minutes: 6
+        run: |
+          curl --fail --silent --show-error --max-time 90 --retry 3 --retry-all-errors "$EXPO_PUBLIC_API_BASE_URL/api/health" -o "$RUNNER_TEMP/athoo-health.json"
+          node -e 'const h = require(process.argv[1]); if (h.status !== "ok" || h.service !== "athoo-api" || h.release?.environment !== "audit-staging") process.exit(1);' "$RUNNER_TEMP/athoo-health.json"
       - name: Generate Android project
         working-directory: athoo-app
         run: |
@@ -80,9 +85,9 @@ jobs:
           apk="athoo-app/android/app/build/outputs/apk/release/app-release.apk"
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           "$apksigner" verify --print-certs "$apk"
-          cp "$apk" Athoo-Android-Install-Test.apk
+          cp "$apk" Athoo-Android-Staging-Test.apk
       - uses: actions/upload-artifact@v6
         with:
-          name: Athoo-Android-Install-Test
-          path: Athoo-Android-Install-Test.apk
+          name: Athoo-Android-Staging-Test
+          path: Athoo-Android-Staging-Test.apk
           if-no-files-found: error

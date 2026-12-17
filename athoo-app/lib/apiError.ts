@@ -34,6 +34,10 @@ export function apiErrorToMessage(
       ? String((err as { code: string }).code).trim().toUpperCase()
       : "";
 
+  if (errorCode === "ATHOO_API_NOT_CONFIGURED" || lower.startsWith("athoo_api_not_configured:")) {
+    return "This build is missing its Athoo server configuration. Please update the app.";
+  }
+
   if (
     lower.includes("network request failed") ||
     lower.includes("failed to fetch") ||
@@ -44,7 +48,7 @@ export function apiErrorToMessage(
     lower.includes("enotfound") ||
     lower.includes("socket hang up")
   ) {
-    return "No internet connection. Please check your network and try again.";
+    return "We couldn't connect to Athoo. Please try again shortly.";
   }
 
   if (lower.includes("timed out") || lower.includes("timeout") || lower.includes("aborted")) {

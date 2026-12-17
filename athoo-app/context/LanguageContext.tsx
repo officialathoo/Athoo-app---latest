@@ -763,7 +763,8 @@ const UR_MESSAGES: Record<string, string> = {
   "Your withdrawal request has been submitted for review.": "آپ کی رقم نکلوانے کی درخواست جائزے کے لیے جمع ہو گئی ہے۔",
   "Yearly": "سالانہ",
   "Something went wrong. Please try again.": "کچھ غلط ہو گیا۔ دوبارہ کوشش کریں۔",
-  "No internet connection. Please check your network and try again.": "انٹرنیٹ کنکشن نہیں ہے۔ نیٹ ورک چیک کر کے دوبارہ کوشش کریں۔",
+  "We couldn't connect to Athoo. Please try again shortly.": "اتھو سے رابطہ نہیں ہو سکا۔ تھوڑی دیر بعد دوبارہ کوشش کریں۔",
+  "This build is missing its Athoo server configuration. Please update the app.": "اس ایپ میں اتھو سرور کی ترتیبات موجود نہیں ہیں۔ براہ کرم ایپ اپ ڈیٹ کریں۔",
   "The request took too long. Please check your connection and try again.": "درخواست میں زیادہ وقت لگا۔ کنکشن چیک کر کے دوبارہ کوشش کریں۔",
   "Athoo is temporarily unavailable. Please try again shortly.": "Athoo عارضی طور پر دستیاب نہیں۔ تھوڑی دیر بعد کوشش کریں۔",
 
