@@ -49,7 +49,24 @@ jobs:
           NODE
       - name: Generate Android project
         working-directory: athoo-app
-        run: pnpm exec expo prebuild --platform android --no-install
+        run: |
+          set -euo pipefail
+          # Expo SDK 54's CLI expects tar 7's writable stream. Keep the patched tar 8 locked.
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { createRequire } = require('node:module');
+          const cli = createRequire(require.resolve('expo/package.json')).resolve('@expo/cli/package.json');
+          const target = path.join(path.dirname(cli), 'build/src/utils/npm.js');
+          const source = fs.readFileSync(target, 'utf8');
+          const original = 'await pipeline(stream, transformStream, (0, _tar().extract)({';
+          assert.ok(source.includes(original) && source.includes('}, fileList));'));
+          fs.writeFileSync(target, source
+            .replace(original, 'await (0, _tar().extract)({\n        input: stream.pipe(transformStream),')
+            .replace('}, fileList));', '}, fileList);'));
+          NODE
+          pnpm exec expo prebuild --platform android --no-install
       - name: Assemble standalone install-test APK
         working-directory: athoo-app/android
         run: ./gradlew --no-daemon :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
