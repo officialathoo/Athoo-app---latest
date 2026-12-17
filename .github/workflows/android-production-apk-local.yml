@@ -12,6 +12,7 @@ permissions:
 jobs:
   signed-apk:
     runs-on: ubuntu-latest
+    environment: production
     timeout-minutes: 45
     env:
       APP_ENV: production
@@ -54,8 +55,8 @@ jobs:
       - name: Verify existing Expo project access
         working-directory: athoo-app
         env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EAS_TOKEN }}
-          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EAS_TOKEN || secrets.EXPO_ACCESS_TOKEN }}
+          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID || secrets.EXPO_PROJECT_ID || vars.EXPO_PROJECT_ID }}
         run: |
           set -euo pipefail
           test -n "$EXPO_TOKEN" || { echo "Existing Expo access token is missing."; exit 1; }
@@ -65,8 +66,8 @@ jobs:
       - name: Compile and sign on the GitHub runner
         working-directory: athoo-app
         env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EAS_TOKEN }}
-          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EAS_TOKEN || secrets.EXPO_ACCESS_TOKEN }}
+          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID || secrets.EXPO_PROJECT_ID || vars.EXPO_PROJECT_ID }}
           EAS_LOCAL_BUILD_WORKINGDIR: ${{ runner.temp }}/athoo-eas-local
         run: |
           set -euo pipefail
