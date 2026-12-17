@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect } from "react";
+import { createContext, lazy, Suspense, useContext, useEffect } from "react";
 import { hasAdminUiPermission } from "@/lib/permissions";
 import { api } from "@/lib/api";
 import { Switch, Route, Router as WouterRouter, useLocation, useSearch } from "wouter";
@@ -81,12 +81,28 @@ function AccessDenied() {
   );
 }
 
+const AdminPermissionContext = createContext<ReturnType<typeof useAdmin>["admin"]>(null);
+
+function Guard({ perm, children }: { perm: string; children: React.ReactNode }) {
+  const admin = useContext(AdminPermissionContext);
+  return hasAdminUiPermission(admin, perm) ? children : <AccessDenied />;
+}
+
+function GuardAny({ perms, children }: { perms: string[]; children: React.ReactNode }) {
+  const admin = useContext(AdminPermissionContext);
+  return perms.some((perm) => hasAdminUiPermission(admin, perm)) ? children : <AccessDenied />;
+}
+
+function SuperAdminGuard({ children }: { children: React.ReactNode }) {
+  const admin = useContext(AdminPermissionContext);
+  return admin?.adminRole === "super_admin" ? children : <AccessDenied />;
+}
+
 // Warm the react-query cache for the heaviest landing queries while the
 // browser is idle, so first navigation into each area renders instantly.
 const IDLE_PREFETCH: { key: unknown[]; perm: string; load: () => Promise<unknown> }[] = [
   { key: ["admin", "dashboard"], perm: "dashboard.read", load: () => api<{ dashboard: unknown }>("/api/admin/dashboard") },
   { key: ["sidebar-counts"], perm: "dashboard.read", load: () => api<{ counts: unknown }>("/api/admin/sidebar-counts") },
-  { key: ["admin-customers"], perm: "users.read", load: () => api<{ customers: unknown }>("/api/admin/customers?page=1&limit=25") },
   { key: ["support-tickets", "all", "all", "", "", "", "", 1], perm: "support.read", load: () => api<{ tickets: unknown }>("/api/admin/support", { params: { status: "all", priority: "all", page: 1, limit: 25 } }) },
   { key: ["reported-issues"], perm: "support.read", load: () => api<{ reports: unknown }>("/api/admin/report-issues") },
 ];
@@ -123,26 +139,7 @@ function AppShell() {
     return <LoginPage onLogin={login} />;
   }
 
-  function can(perm: string) {
-    return hasAdminUiPermission(admin, perm);
-  }
-
-  function Guard({ perm, children }: { perm: string; children: React.ReactNode }) {
-    if (!can(perm)) return <AccessDenied />;
-    return <>{children}</>;
-  }
-
-  function GuardAny({ perms, children }: { perms: string[]; children: React.ReactNode }) {
-    if (!perms.some(can)) return <AccessDenied />;
-    return <>{children}</>;
-  }
-
-  function SuperAdminGuard({ children }: { children: React.ReactNode }) {
-    if (admin?.adminRole !== "super_admin") return <AccessDenied />;
-    return <>{children}</>;
-  }
-
-  return (
+  const shell = (
     <div className="flex h-screen bg-slate-50 overflow-hidden">
       <a href="#admin-main-content" className="skip-link">Skip to main content</a>
       <IdlePrefetch admin={admin} enabled={Boolean(token)} />
@@ -152,7 +149,7 @@ function AppShell() {
         <main id="admin-main-content" tabIndex={-1} className="flex-1 overflow-y-auto p-4 sm:p-6">
           <Suspense fallback={<PageFallback />}>
             <Switch>
-              <Route path="/" component={DashboardPage} />
+              <Route path="/"><Guard perm="dashboard.read"><DashboardPage /></Guard></Route>
               <Route path="/operations-inbox">
                 <Guard perm="dashboard.read"><OperationsInboxPage /></Guard>
               </Route>
@@ -271,6 +268,7 @@ function AppShell() {
       </div>
     </div>
   );
+  return <AdminPermissionContext.Provider value={admin}>{shell}</AdminPermissionContext.Provider>;
 }
 
 function App() {

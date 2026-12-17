@@ -154,6 +154,9 @@ function staleAcceptedBooking(now: Date) {
   return and(eq(bookingsTable.status, "accepted"), lte(bookingsTable.updatedAt, new Date(now.getTime() - 2 * 60 * 60 * 1000)));
 }
 
+const completedJobValue = sql`coalesce(${bookingsTable.price}, 0) + coalesce(${bookingsTable.visitCharge}, 0)`;
+const pendingProviderDues = and(eq(usersTable.role, "provider"), sql`${usersTable.pendingCommission} > 0`);
+
 router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) => {
   try {
     const now = new Date();
@@ -188,7 +191,7 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
         blockedProviders: sql<number>`count(*) filter (where ${usersTable.role} = 'provider' and ${usersTable.isBlocked} = true)::int`,
         premiumUsers: sql<number>`count(*) filter (where ${usersTable.isPremium} = true)::int`,
         totalCommission: sql<number>`coalesce(sum(${usersTable.totalCommission}) filter (where ${usersTable.role} = 'provider'), 0)`,
-        pendingCommission: sql<number>`coalesce(sum(${usersTable.pendingCommission}) filter (where ${usersTable.role} = 'provider'), 0)`,
+        pendingCommission: sql<number>`coalesce(sum(${usersTable.pendingCommission}) filter (where ${pendingProviderDues}), 0)`,
       }).from(usersTable),
       db.select({
         pendingBookings: sql<number>`count(*) filter (where ${bookingsTable.status} = 'pending')::int`,
@@ -197,7 +200,7 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
         completedBookings: sql<number>`count(*) filter (where ${bookingsTable.status} = 'completed')::int`,
         cancelledBookings: sql<number>`count(*) filter (where ${bookingsTable.status} = 'cancelled')::int`,
         staleAcceptedBookings: sql<number>`count(*) filter (where ${staleAcceptedBooking(now)})::int`,
-        completedJobValue: sql<number>`coalesce(sum(${bookingsTable.price}) filter (where ${bookingsTable.status} = 'completed'), 0)`,
+        completedJobValue: sql<number>`coalesce(sum(${completedJobValue}) filter (where ${bookingsTable.status} = 'completed'), 0)`,
         earnedCommission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}) filter (where ${bookingsTable.status} = 'completed'), 0)`,
       }).from(bookingsTable),
       db.$count(supportTicketsTable, unresolvedSupportTicket),
@@ -225,7 +228,7 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
     const { pendingVerification, approvedVerification, onlineProviders, blockedProviders } = users;
     const { staleAcceptedBookings } = bookings;
     const alerts = [
-      { key: "verification", label: "Provider verifications waiting", count: Number(pendingVerification), severity: Number(pendingVerification) >= 10 ? "high" : "medium", to: "/verification" },
+      { key: "verification", label: "Provider verifications waiting", count: Number(pendingVerification), severity: Number(pendingVerification) >= 10 ? "high" : "medium", to: "/verification?status=pending" },
       { key: "withdrawals", label: "Withdrawal requests waiting", count: Number(pendingWithdrawals), severity: Number(pendingWithdrawals) >= 10 ? "high" : "medium", to: "/withdrawals?status=pending" },
       { key: "refunds", label: "Refund requests waiting", count: Number(pendingRefunds), severity: Number(pendingRefunds) >= 5 ? "high" : "medium", to: "/refunds?status=pending" },
       { key: "negotiations", label: "Overdue negotiations", count: Number(overdueNegotiations), severity: "high", to: "/negotiations?status=overdue" },
@@ -2848,6 +2851,7 @@ router.get("/finance/summary", requirePermission("finance.read"), async (_req, r
     const settings = await getPlatformSettings();
     const [
       providerDues,
+      [dueTotals],
       completedTotals,
       ledgerTotals,
       pendingCommissionProofs,
@@ -2862,10 +2866,14 @@ router.get("/finance/summary", requirePermission("finance.read"), async (_req, r
         pendingCommission: usersTable.pendingCommission, totalCommission: usersTable.totalCommission,
         commissionLimit: usersTable.commissionLimit, isBlocked: usersTable.isBlocked,
       }).from(usersTable)
-        .where(and(eq(usersTable.role, "provider"), sql`${usersTable.pendingCommission} > 0`))
+        .where(pendingProviderDues)
         .orderBy(desc(usersTable.pendingCommission)).limit(500),
       db.select({
-        completedJobValue: sql<number>`coalesce(sum(coalesce(${bookingsTable.price},0) + coalesce(${bookingsTable.visitCharge},0)),0)::int`,
+        pendingCommissionDues: sql<number>`coalesce(sum(${usersTable.pendingCommission}), 0)`,
+        blockedProviders: sql<number>`count(*) filter (where ${usersTable.isBlocked} = true)::int`,
+      }).from(usersTable).where(pendingProviderDues),
+      db.select({
+        completedJobValue: sql<number>`coalesce(sum(${completedJobValue}),0)::int`,
         commissionEarned: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::int`,
         providerEarnings: sql<number>`coalesce(sum(${bookingsTable.providerAmount}),0)::int`,
         completedBookings: sql<number>`count(*)::int`,
@@ -2891,8 +2899,8 @@ router.get("/finance/summary", requirePermission("finance.read"), async (_req, r
         refundsPaid: Number(ledger.customer_refund || 0),
         promoReimbursementsPaid: Number(ledger.customer_promo_reimbursement || 0),
         subscriptionRevenue: Number(ledger.subscription_received || 0),
-        pendingCommissionDues: providerDues.reduce((sum, row) => sum + Number(row.pendingCommission || 0), 0),
-        blockedProviders: providerDues.filter((row) => row.isBlocked).length,
+        pendingCommissionDues: Number(dueTotals?.pendingCommissionDues ?? 0),
+        blockedProviders: Number(dueTotals?.blockedProviders ?? 0),
       },
       queues: {
         pendingCommissionProofs: Number(pendingCommissionProofs),
@@ -2925,6 +2933,21 @@ router.get("/reports", requirePermission("reports.read"), async (req, res) => {
     }
     const completionTs = sql`coalesce(${bookingsTable.jobCompletedAt}, ${bookingsTable.updatedAt})`;
 
+    const revenueTrend = () => db.select({
+      day: sql<string>`to_char(${completionTs}, 'YYYY-MM-DD')`,
+      completedBookings: sql<number>`count(*)::int`,
+      jobValue: sql<number>`coalesce(sum(${completedJobValue}),0)::int`,
+      commission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::int`,
+      providerEarnings: sql<number>`coalesce(sum(${bookingsTable.providerAmount}),0)::int`,
+      }).from(bookingsTable)
+      .where(and(eq(bookingsTable.status, "completed"), gte(completionTs, from), lte(completionTs, to)))
+      .groupBy(sql`to_char(${completionTs}, 'YYYY-MM-DD')`)
+      .orderBy(sql`to_char(${completionTs}, 'YYYY-MM-DD')`);
+
+    if (req.query.view === "trend") {
+      return res.json({ revenueByDay: await revenueTrend() });
+    }
+
     const [
       bookingsByStatus,
       bookingsByService,
@@ -2943,7 +2966,7 @@ router.get("/reports", requirePermission("reports.read"), async (req, res) => {
       db.select({
         service: bookingsTable.service,
         count: sql<number>`count(*)::int`,
-        jobValue: sql<number>`coalesce(sum(coalesce(${bookingsTable.price},0) + coalesce(${bookingsTable.visitCharge},0)),0)::int`,
+        jobValue: sql<number>`coalesce(sum(${completedJobValue}),0)::int`,
         commission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::int`,
       }).from(bookingsTable)
         .where(and(eq(bookingsTable.status, "completed"), gte(completionTs, from), lte(completionTs, to)))
@@ -2951,16 +2974,7 @@ router.get("/reports", requirePermission("reports.read"), async (req, res) => {
         .orderBy(sql`count(*) desc`)
         .limit(10),
 
-      db.select({
-        day: sql<string>`to_char(${completionTs}, 'YYYY-MM-DD')`,
-        completedBookings: sql<number>`count(*)::int`,
-        jobValue: sql<number>`coalesce(sum(coalesce(${bookingsTable.price},0) + coalesce(${bookingsTable.visitCharge},0)),0)::int`,
-        commission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::int`,
-        providerEarnings: sql<number>`coalesce(sum(${bookingsTable.providerAmount}),0)::int`,
-      }).from(bookingsTable)
-        .where(and(eq(bookingsTable.status, "completed"), gte(completionTs, from), lte(completionTs, to)))
-        .groupBy(sql`to_char(${completionTs}, 'YYYY-MM-DD')`)
-        .orderBy(sql`to_char(${completionTs}, 'YYYY-MM-DD')`),
+      revenueTrend(),
 
       db.select({
         day: sql<string>`to_char(${usersTable.joinedAt}, 'YYYY-MM-DD')`,

@@ -275,6 +275,50 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
 
   });
 
+  await t.test("dashboard figures match destination filters and include completed visit charges", async () => {
+    const device = "isolated-admin-device";
+    const admin = await apiRequest("/auth/admin-login", {
+      device, body: { identifier: "03000000007", password: fixturePassword },
+    });
+    assert.equal(admin.status, 200);
+    const options = { device, token: admin.payload.token };
+    const get = async (path) => {
+      const result = await apiRequest(path, options);
+      assert.equal(result.status, 200, JSON.stringify({ path, result: result.payload }));
+      return result.payload;
+    };
+
+    await database.query("UPDATE bookings SET visit_charge = 125 WHERE id = 'incentive-history-1'");
+    const { rows: [totals] } = await database.query(
+      "SELECT coalesce(sum(price), 0)::int AS labor, coalesce(sum(visit_charge), 0)::int AS visits FROM bookings WHERE status = 'completed'",
+    );
+    assert.ok(totals.visits >= 125);
+
+    const { dashboard } = await get("/admin/dashboard");
+    assert.equal(dashboard.completedJobValue, totals.labor + totals.visits);
+    const [finance, bookings, available, blocked, verification, customers, complaints] = await Promise.all([
+      get("/admin/finance/summary"),
+      get("/admin/bookings?status=active"),
+      get("/admin/providers?status=available"),
+      get("/admin/providers?status=blocked"),
+      get("/admin/verification/providers?status=pending"),
+      get("/admin/customers"),
+      get("/admin/support?status=unresolved"),
+    ]);
+    assert.equal(finance.totals.completedJobValue, dashboard.completedJobValue);
+    assert.equal(finance.totals.pendingCommissionDues, dashboard.pendingCommission);
+    assert.equal(bookings.total, dashboard.activeBookings);
+    assert.equal(available.total, dashboard.onlineProviders);
+    assert.equal(blocked.total, dashboard.blockedProviders);
+    assert.equal(verification.total, dashboard.pendingVerification);
+    assert.equal(customers.total, dashboard.customers);
+    assert.equal(complaints.total, dashboard.openSupportTickets);
+    const day = new Date().toISOString().slice(0, 10);
+    const full = await get(`/admin/reports?from=${day}&to=${day}`);
+    const trend = await get(`/admin/reports?view=trend&from=${day}&to=${day}`);
+    assert.deepEqual(trend, { revenueByDay: full.revenueByDay });
+  });
+
   await t.test("push registrations follow the active login and are cleared by logout", async () => {
     const userId = "isolated-push-customer";
     const phone = "03000000233";
