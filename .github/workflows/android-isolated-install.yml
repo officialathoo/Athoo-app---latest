@@ -3,7 +3,7 @@ name: Android staging APK
 on:
   push:
     branches: [integration/android-verification-2026-12-17]
-    paths: [".github/workflows/android-isolated-install.yml"]
+    paths: [".github/workflows/android-isolated-install.yml", "athoo-app/services/api.ts"]
   workflow_dispatch:
 
 permissions:

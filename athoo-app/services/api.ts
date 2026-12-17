@@ -522,6 +522,8 @@ export const api = {
     return request<{ success: boolean; token?: string; refreshToken?: string; expiresInSeconds?: number; user?: any }>("/api/auth/login", {
       method: "POST",
       body: payload,
+      // The free staging server can take up to a minute to wake after inactivity.
+      timeoutMs: Constants.expoConfig?.extra?.RELEASE_IDENTITY?.environment === "staging" ? 90_000 : DEFAULT_TIMEOUT_MS,
     });
   },
 
