@@ -114,11 +114,11 @@ test("admin login history exposes device identity for investigations", () => {
 });
 
 
-test("server logout clears push ownership before revoking the session", () => {
+test("server logout revokes the session and clears push ownership atomically", () => {
   const auth = read("api-server/src/routes/auth.ts");
-  const logoutStart = auth.indexOf('router.post("/logout"');
-  const logoutEnd = auth.indexOf('router.post("/logout-all"');
-  const block = auth.slice(logoutStart, logoutEnd);
-  assert.match(block, /expoPushToken: null/);
-  assert.ok(block.indexOf("expoPushToken: null") < block.indexOf("revokeSession"));
+  const sessions = read("api-server/src/lib/session.ts");
+  assert.match(auth, /await logoutSession\(req\.user!\.sessionId!, req\.user!\.userId, deviceId, false\)/);
+  assert.match(auth, /await logoutSession\(req\.user!\.sessionId!, req\.user!\.userId, null, true\)/);
+  const logout = sessions.slice(sessions.indexOf("export async function logoutSession"), sessions.indexOf("export async function revokeSession"));
+  assert.match(logout, /db\.transaction[\s\S]*lockActiveSession[\s\S]*update\(authSessionsTable\)[\s\S]*delete\(pushTokensTable\)[\s\S]*expoPushToken/);
 });

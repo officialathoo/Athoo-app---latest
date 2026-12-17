@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import { isCommissionRestricted } from "../domain/commissionDeadline";
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { db } from "@workspace/db";
-import { authSessionsTable, usersTable } from "@workspace/db/schema";
+import { authSessionsTable, pushTokensTable, usersTable } from "@workspace/db/schema";
 import { signAccessToken } from "../middlewares/auth";
 import { disconnectSessions, disconnectUserSessions } from "./sessionConnections";
 
@@ -60,6 +60,7 @@ export async function createSession(user: any, meta: SessionMeta = {}, refreshDa
 
       // Until the newly signed-in app instance registers its own Expo token,
       // never keep delivering private notifications to the previous device.
+      await tx.delete(pushTokensTable).where(eq(pushTokensTable.userId, user.id));
       await tx
         .update(usersTable)
         .set({ expoPushToken: null, updatedAt: now })
@@ -143,18 +144,76 @@ export async function rotateSession(refreshToken: string, meta: SessionMeta = {}
   };
 }
 
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+function activeSessionCondition(sessionId: string, userId: string) {
+  return and(
+    eq(authSessionsTable.id, sessionId),
+    eq(authSessionsTable.userId, userId),
+    isNull(authSessionsTable.revokedAt),
+    gt(authSessionsTable.expiresAt, new Date()),
+  );
+}
+
 export async function isSessionActive(sessionId: string, userId: string, deviceId?: unknown): Promise<boolean> {
   const row = await db.query.authSessionsTable.findFirst({
-    where: and(
-      eq(authSessionsTable.id, sessionId),
-      eq(authSessionsTable.userId, userId),
-      isNull(authSessionsTable.revokedAt),
-      gt(authSessionsTable.expiresAt, new Date()),
-    ),
+    where: activeSessionCondition(sessionId, userId),
   });
   if (!row) return false;
   if (!row.deviceId) return true;
   return row.deviceId === normalizeSessionDeviceId(deviceId);
+}
+
+export async function lockActiveSession(tx: Transaction, sessionId: string, userId: string): Promise<boolean> {
+  const [session] = await tx
+    .select({ id: authSessionsTable.id })
+    .from(authSessionsTable)
+    .where(activeSessionCondition(sessionId, userId))
+    .for("update");
+  return Boolean(session);
+}
+
+export async function logoutSession(
+  sessionId: string,
+  userId: string,
+  deviceId: string | null,
+  allDevices: boolean,
+) {
+  const reason = allDevices ? "logout_all" : "logout";
+  const revokedIds = await db.transaction(async (tx) => {
+    // Token registration and session replacement acquire this row before they
+    // touch push ownership. A request that already passed middleware must
+    // still acquire a live session here before it can mutate anything.
+    if (!await lockActiveSession(tx, sessionId, userId)) return [];
+
+    const revoked = await tx
+      .update(authSessionsTable)
+      .set({ revokedAt: new Date(), revokeReason: reason })
+      .where(and(
+        eq(authSessionsTable.userId, userId),
+        isNull(authSessionsTable.revokedAt),
+        allDevices ? undefined : eq(authSessionsTable.id, sessionId),
+      ))
+      .returning({ id: authSessionsTable.id });
+
+    const owner = eq(pushTokensTable.userId, userId);
+    const deviceFilter = !allDevices && deviceId ? eq(pushTokensTable.deviceId, deviceId) : undefined;
+    await tx.delete(pushTokensTable).where(and(owner, deviceFilter));
+
+    const [remaining] = await tx
+      .select({ token: pushTokensTable.token })
+      .from(pushTokensTable)
+      .where(owner)
+      .orderBy(desc(pushTokensTable.updatedAt))
+      .limit(1);
+    await tx.update(usersTable)
+      .set({ expoPushToken: remaining?.token ?? null, biometricEnabled: false, updatedAt: new Date() })
+      .where(eq(usersTable.id, userId));
+
+    return revoked.map((session) => session.id);
+  });
+
+  if (revokedIds.length) disconnectSessions(revokedIds, reason);
 }
 
 export async function revokeSession(sessionId: string, reason = "logout") {

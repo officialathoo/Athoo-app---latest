@@ -5,7 +5,7 @@ import { usersTable, otpsTable, loginHistoryTable, adminBlacklistTable, emailPre
 import { eq, and, or, desc, sql, ne, isNull, lte } from "drizzle-orm";
 import { isCommissionRestricted } from "../domain/commissionDeadline";
 import { signAccessToken, signPurposeToken, verifyToken, requireAuth, requireAuthAllowCommissionRecovery, type AuthRequest } from "../middlewares/auth";
-import { createSession, rotateSession, revokeSession, revokeAllUserSessions, normalizeSessionDeviceId } from "../lib/session";
+import { createSession, rotateSession, lockActiveSession, logoutSession, revokeAllUserSessions, normalizeSessionDeviceId } from "../lib/session";
 import { getPlatformSettings, toPublicProvider } from "../lib/admin";
 import { LEGAL_VERSION } from "../lib/legal";
 import { normalizeStoredObjectPath } from "../lib/storageSecurity";
@@ -1038,7 +1038,9 @@ router.patch("/push-token", requireAuth, async (req: AuthRequest, res: Response)
     // An Expo token represents one installed app instance. Transfer token
     // ownership atomically so a reused device cannot remain attached to a
     // previous account and receive that account's private notifications.
-    await db.transaction(async (tx) => {
+    const saved = await db.transaction(async (tx) => {
+      if (!await lockActiveSession(tx, req.user!.sessionId!, req.user!.userId)) return false;
+
       if (expoPushToken) {
         await tx
           .update(usersTable)
@@ -1081,8 +1083,13 @@ router.patch("/push-token", requireAuth, async (req: AuthRequest, res: Response)
         .update(usersTable)
         .set({ expoPushToken: remaining[0]?.token ?? null, updatedAt: new Date() })
         .where(eq(usersTable.id, req.user!.userId));
+      return true;
     });
 
+    if (!saved) {
+      res.status(401).json({ error: "Session expired or replaced by a newer login", code: "SESSION_REVOKED" });
+      return;
+    }
     res.json({ success: true, registered: Boolean(expoPushToken) });
   } catch (e) {
     logger.error({ err: e }, "save push token error");
@@ -1845,47 +1852,13 @@ router.post("/refresh", async (req, res) => {
 });
 
 router.post("/logout", requireAuthAllowCommissionRecovery, async (req: AuthRequest, res: Response) => {
-  // Remove this installation's notification ownership before invalidating the
-  // session, so a signed-out phone cannot continue receiving private alerts.
-  // Other devices the user is signed into keep their push registrations.
   const deviceId = normalizeSessionDeviceId(firstHeaderValue(req.headers["x-athoo-device-id"]));
-  await db.transaction(async (tx) => {
-    if (deviceId) {
-      await tx
-        .delete(pushTokensTable)
-        .where(and(eq(pushTokensTable.userId, req.user!.userId), eq(pushTokensTable.deviceId, deviceId)));
-    } else {
-      await tx.delete(pushTokensTable).where(eq(pushTokensTable.userId, req.user!.userId));
-    }
-    const remaining = await tx
-      .select({ token: pushTokensTable.token })
-      .from(pushTokensTable)
-      .where(eq(pushTokensTable.userId, req.user!.userId))
-      .orderBy(desc(pushTokensTable.updatedAt))
-      .limit(1);
-    if (!remaining[0]) {
-      // No other device holds a registration, so clear the legacy mirror too.
-      await tx
-        .update(usersTable)
-        .set({ expoPushToken: null, biometricEnabled: false, updatedAt: new Date() })
-        .where(eq(usersTable.id, req.user!.userId));
-    } else {
-      await tx
-        .update(usersTable)
-        .set({ expoPushToken: remaining[0].token, biometricEnabled: false, updatedAt: new Date() })
-        .where(eq(usersTable.id, req.user!.userId));
-    }
-  });
-  await revokeSession(req.user!.sessionId!, "logout");
+  await logoutSession(req.user!.sessionId!, req.user!.userId, deviceId, false);
   return res.json({ success: true });
 });
 
 router.post("/logout-all", requireAuth, async (req: AuthRequest, res: Response) => {
-  await db.transaction(async (tx) => {
-    await tx.delete(pushTokensTable).where(eq(pushTokensTable.userId, req.user!.userId));
-    await tx.update(usersTable).set({ expoPushToken: null, biometricEnabled: false, updatedAt: new Date() }).where(eq(usersTable.id, req.user!.userId));
-  });
-  await revokeAllUserSessions(req.user!.userId, "logout_all");
+  await logoutSession(req.user!.sessionId!, req.user!.userId, null, true);
   return res.json({ success: true });
 });
 

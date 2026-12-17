@@ -275,6 +275,53 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
 
   });
 
+  await t.test("push registrations follow the active login and are cleared by logout", async () => {
+    const userId = "isolated-push-customer";
+    const phone = "03000000233";
+    await database.query(
+      "INSERT INTO users (id, name, phone, role, public_id, password) VALUES ($1, 'CI customer', $2, 'customer', 'C00043', $3)",
+      [userId, phone, passwordHash],
+    );
+    const signIn = async (device) => {
+      const signed = await apiRequest("/auth/login", {
+        device, body: { identifier: phone, role: "customer", password: fixturePassword },
+      });
+      assert.equal(signed.status, 200, JSON.stringify(signed.payload));
+      return { device, token: signed.payload.token };
+    };
+    const register = (session, name) => apiRequest("/auth/push-token", {
+      ...session, method: "PATCH", body: { expoPushToken: `ExpoPushToken[${name}]`, platform: "android" },
+    });
+    const checkOwnership = async (expected) => {
+      const { rows } = await database.query("SELECT token FROM push_tokens WHERE user_id = $1", [userId]);
+      assert.deepEqual(rows.map(row => row.token), expected ? [expected] : []);
+      const { rows: [user] } = await database.query("SELECT expo_push_token FROM users WHERE id = $1", [userId]);
+      assert.equal(user.expo_push_token, expected);
+    };
+
+    const first = await signIn("isolated-push-first-device");
+    assert.equal((await register(first, "isolated_first")).status, 200);
+    await checkOwnership("ExpoPushToken[isolated_first]");
+
+    const second = await signIn("isolated-push-second-device");
+    await checkOwnership(null);
+    assert.equal((await register(second, "isolated_second")).status, 200);
+    await checkOwnership("ExpoPushToken[isolated_second]");
+
+    const [registered, logout] = await Promise.all([
+      register(second, "isolated_second"),
+      apiRequest("/auth/logout", { ...second, method: "POST" }),
+    ]);
+    assert.ok([200, 401].includes(registered.status));
+    assert.equal(logout.status, 200);
+    await checkOwnership(null);
+
+    const third = await signIn("isolated-push-third-device");
+    assert.equal((await register(third, "isolated_third")).status, 200);
+    assert.equal((await apiRequest("/auth/logout-all", { ...third, method: "POST" })).status, 200);
+    await checkOwnership(null);
+  });
+
   await t.test("concurrent failed admin sign-ins trigger the account lock", async () => {
     const results = await Promise.all(Array.from({ length: 5 }, () => apiRequest("/auth/admin-login", {
       device: "isolated-lockout-device",
