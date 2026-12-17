@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { db, pool } from "@workspace/db";
-import { bookingsTable, broadcastRequestsTable, promotionsTable, usersTable } from "@workspace/db/schema";
+import { bookingsTable, broadcastRequestsTable, commissionPaymentsTable, promotionsTable, providerDocumentsTable, supportTicketsTable, usersTable, type UploadSecurityRecord } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
+import { canReadStoredUploadObject } from "../../src/lib/storageObjectAuthorization";
+import { isUploadReadyForServing } from "../../src/lib/verifiedUploads";
 import { getProviderActiveWorkBlock, lockActiveWorkSubjects } from "../../src/lib/businessRules";
 import { withBookingSweepLock } from "../../src/lib/bookingSweepLock";
 import { sweepCommissionDeadlines } from "../../src/lib/commissionDeadline";
@@ -359,4 +361,40 @@ test("broadcast promo conversion reserves the last slot exactly once and preserv
   assert.equal(successful[0].value?.promoMinBookingValue, 500);
   assert.equal(successful[0].value?.promoMaxDiscountAmount, 80);
   assert.equal((await db.query.promotionsTable.findFirst({ where: eq(promotionsTable.id, "broadcast-cap") }))?.usedCount, 1);
+});
+
+test("private uploads follow verified ownership and the admin permission of the referencing workflow", async () => {
+  const owner = "audit-file-provider";
+  const document = `/objects/uploads/private/${owner}/document.png`;
+  const receipt = `/objects/uploads/private/${owner}/receipt.png`;
+  const attachment = `/objects/uploads/private/${owner}/ticket.png`;
+  const orphan = `/objects/uploads/private/${owner}/unattached.png`;
+  const admin = (adminRole: string) => ({ userId: "audit-file-admin", role: "admin", adminRole });
+  const record = (objectPath: string) => ({
+    objectPath, ownerId: owner, scope: "private", scanStatus: "clean", sha256: "a".repeat(64), detectedContentType: "image/png",
+  } as UploadSecurityRecord);
+  await db.insert(usersTable).values({ id: owner, name: "CI file owner", phone: "03000000235", role: "provider" });
+  await db.insert(providerDocumentsTable).values({ id: "audit-file-doc", providerId: owner, type: "cnic_front", url: document });
+  await db.insert(commissionPaymentsTable).values({ id: "audit-file-receipt", providerId: owner, amount: 100, screenshotUrl: receipt, status: "rejected" });
+  await db.insert(supportTicketsTable).values({
+    id: "audit-file-ticket", userId: owner, userName: "CI file owner", userPhone: "03000000235",
+    userRole: "provider", subject: "CI fixture", message: "Private attachment fixture.", mediaUrls: [attachment], status: "closed",
+  });
+
+  const read = (objectPath: string, reader: Parameters<typeof canReadStoredUploadObject>[1]) =>
+    canReadStoredUploadObject(objectPath, reader, record(objectPath));
+  assert.equal(await read(document, admin("ops")), true);
+  assert.equal(await read(document, admin("finance")), false);
+  assert.equal(await read(document, admin("support")), false);
+  assert.equal(await read(receipt, admin("finance")), true);
+  assert.equal(await read(receipt, admin("ops")), false);
+  assert.equal(await read(attachment, admin("support")), true);
+  assert.equal(await read(attachment, admin("finance")), false);
+  assert.equal(await read(orphan, admin("ops")), false);
+  assert.equal(await read(orphan, admin("super_admin")), true);
+  assert.equal(await read(document, { userId: owner, role: "provider" }), true);
+  assert.equal(await read(document, { userId: "audit-unrelated-customer", role: "customer" }), false);
+  assert.equal(await read(document, { ...admin("support"), adminPermissions: ["verification.read"] }), true);
+  assert.equal(await canReadStoredUploadObject(document, admin("super_admin"), { ...record(document), scanStatus: "pending" }), false);
+  assert.equal(await isUploadReadyForServing("unclassified/old-record.pdf"), false);
 });

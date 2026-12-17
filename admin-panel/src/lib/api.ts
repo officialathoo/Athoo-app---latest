@@ -115,23 +115,46 @@ export function clearToken(): void {
   invalidateClientCache();
 }
 
+export function resolveFileDestination(pathOrUrl: string, apiBase: string): { url: string; authenticated: boolean } {
+  const base = new URL(apiBase);
+  const path = pathOrUrl.startsWith("/objects/") ? `/api/storage${pathOrUrl}` : pathOrUrl;
+  const apiPath = base.pathname.replace(/\/+$/, "");
+  const url = path.startsWith("/api/storage/objects/")
+    ? new URL(`${base.origin}${apiPath}${path}`)
+    : new URL(path);
+  if (url.username || url.password) throw new Error("Invalid file URL");
+  const authenticated = url.origin === base.origin && url.pathname.startsWith(`${apiPath}/api/storage/objects/`);
+  if (!authenticated && url.protocol !== "https:") throw new Error("Invalid file URL");
+  return { url: url.toString(), authenticated };
+}
+
 export async function openAuthenticatedFile(pathOrUrl: string): Promise<void> {
-  const normalizedPath = pathOrUrl.startsWith("/objects/")
-    ? `/api/storage${pathOrUrl}`
-    : pathOrUrl;
-  const url = /^https?:\/\//i.test(normalizedPath)
-    ? normalizedPath
-    : `${getApiBase()}${normalizedPath.startsWith("/") ? normalizedPath : `/${normalizedPath}`}`;
+  const { url, authenticated } = resolveFileDestination(pathOrUrl, getApiBase());
+  if (!authenticated) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  const token = getToken();
   const response = await fetchWithTimeout(url, {
     method: "GET",
+    redirect: "error",
     headers: {
-      ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       "X-Athoo-Device-Id": getAdminDeviceId(),
     },
   });
   if (!response.ok) throw new Error(`Unable to open protected file (${response.status})`);
-  const blobUrl = URL.createObjectURL(await response.blob());
-  window.open(blobUrl, "_blank", "noopener,noreferrer");
+  const file = await response.blob();
+  const inline = /^(?:image\/(?:jpeg|png|webp|gif|avif)|video\/(?:mp4|quicktime|webm))$/.test(file.type);
+  const blobUrl = URL.createObjectURL(inline ? file : new Blob([file], { type: "application/octet-stream" }));
+  if (inline) {
+    window.open(blobUrl, "_blank", "noopener,noreferrer");
+  } else {
+    const download = document.createElement("a");
+    download.href = blobUrl;
+    download.download = new URL(url).pathname.split("/").pop() || "athoo-file";
+    download.click();
+  }
   window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
 }
 

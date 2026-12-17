@@ -40,7 +40,7 @@ import {
   reportIssuesTable,
   adminWorkItemViewsTable,
 } from "@workspace/db/schema";
-import { and, between, desc, eq, gte, ilike, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, between, desc, eq, gte, ilike, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import {
   requireAdmin,
   requireAuth,
@@ -795,7 +795,7 @@ router.get("/customers/:id/activity", requirePermission("users.read"), async (re
   } catch (error) { logger.error({ err: error }, "admin customer activity error"); return res.status(500).json({ error: "Failed to load customer activity" }); }
 });
 
-router.get("/users", requirePermission("users.read"), async (req, res) => {
+router.get("/users", requirePermission("users.read"), async (req: AuthRequest, res) => {
   try {
     const role =
       typeof req.query.role === "string" && req.query.role.trim()
@@ -807,6 +807,7 @@ router.get("/users", requirePermission("users.read"), async (req, res) => {
         : undefined;
 
     const conditions = [] as any[];
+    if (req.user!.adminRole !== "super_admin") conditions.push(ne(usersTable.role, "admin"));
     if (role) conditions.push(eq(usersTable.role, role));
     if (search) {
       conditions.push(
@@ -838,10 +839,13 @@ router.get("/users", requirePermission("users.read"), async (req, res) => {
   }
 });
 
-router.get("/users/:id", requirePermission("users.read"), async (req, res) => {
+router.get("/users/:id", requirePermission("users.read"), async (req: AuthRequest, res) => {
   try {
     const user = await db.query.usersTable.findFirst({
-      where: eq(usersTable.id, String(req.params.id)),
+      where: and(
+        eq(usersTable.id, String(req.params.id)),
+        req.user!.adminRole === "super_admin" ? undefined : ne(usersTable.role, "admin"),
+      ),
     });
 
     if (!user) {
@@ -3653,7 +3657,7 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
     const PER = 8;
 
     const [users, bookings, negs, invs, notes, complaints, broadcasts] = await Promise.all([
-      // Users (customers + providers + admins)
+      // Administrators are visible only to super admins.
       db.select({
         id: usersTable.id, publicId: usersTable.publicId, name: usersTable.name, phone: usersTable.phone,
         email: usersTable.email, role: usersTable.role,
@@ -3661,13 +3665,16 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
         verificationStatus: usersTable.verificationStatus,
       })
         .from(usersTable)
-        .where(or(
-          eq(usersTable.id, q),
-          ilike(usersTable.publicId, like),
-          ilike(usersTable.name, like),
-          ilike(usersTable.phone, like),
-          ilike(usersTable.email, like),
-          ilike(usersTable.referralCode ?? sql`''`, like),
+        .where(and(
+          req.user!.adminRole === "super_admin" ? undefined : ne(usersTable.role, "admin"),
+          or(
+            eq(usersTable.id, q),
+            ilike(usersTable.publicId, like),
+            ilike(usersTable.name, like),
+            ilike(usersTable.phone, like),
+            ilike(usersTable.email, like),
+            ilike(usersTable.referralCode, like),
+          ),
         ))
         .limit(PER),
 
@@ -3796,7 +3803,12 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
 router.get("/users/:id/activity", requirePermission("users.read"), async (req: AuthRequest, res) => {
   try {
     const userId = req.params.id;
-    const user = await db.query.usersTable.findFirst({ where: eq(usersTable.id, userId) });
+    const user = await db.query.usersTable.findFirst({
+      where: and(
+        eq(usersTable.id, userId),
+        req.user!.adminRole === "super_admin" ? undefined : ne(usersTable.role, "admin"),
+      ),
+    });
     if (!user) return res.status(404).json({ error: "User not found" });
 
     const isProvider = user.role === "provider";

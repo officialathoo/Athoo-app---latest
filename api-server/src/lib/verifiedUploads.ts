@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { db, uploadSecurityRecordsTable } from "@workspace/db";
 import {
   isOwnedUploadObjectPath,
+  isPublicStorageKey,
   normalizeStoredObjectPath,
   type UploadScope,
 } from "./storageSecurity";
@@ -52,9 +53,11 @@ export async function validateCleanOwnedUploadObjectPaths(
 
 export async function isUploadReadyForServing(key: string): Promise<boolean> {
   const normalizedKey = String(key || "").replace(/^\/+/, "");
-  if (!normalizedKey.startsWith("uploads/")) return true;
-  const record = await getUploadSecurityRecord(`/objects/${normalizedKey}`);
-  if (record?.scanStatus === "clean" && record.sha256 && record.detectedContentType) return true;
+  if (isPublicStorageKey(normalizedKey)) return true;
+  if (normalizedKey.startsWith("uploads/")) {
+    const record = await getUploadSecurityRecord(`/objects/${normalizedKey}`);
+    if (record?.scanStatus === "clean" && record.sha256 && record.detectedContentType) return true;
+  }
   // Legacy bypass is deliberately restricted to local/test development.
   const runtime = String(process.env.NODE_ENV || "development").trim().toLowerCase();
   return !["production", "staging"].includes(runtime) && process.env.UPLOAD_LEGACY_READ_POLICY === "allow";

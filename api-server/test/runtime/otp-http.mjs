@@ -191,6 +191,15 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
       assert.deepEqual(restrictedActivity.payload[collection], [], collection);
     }
     assert.equal(restrictedActivity.payload.user.id, providerId);
+    const supportSession = { token: support.payload.token, device: supportDevice };
+    assert.equal((await apiRequest(`/storage${proof}`, supportSession)).status, 403);
+    assert.equal((await apiRequest("/storage/objects/unclassified/archived.pdf", supportSession)).status, 404);
+    const adminAccount = "/admin/users/isolated-payment-admin";
+    assert.equal((await apiRequest(adminAccount, supportSession)).status, 404);
+    assert.equal((await apiRequest(`${adminAccount}/activity`, supportSession)).status, 404);
+    assert.deepEqual((await apiRequest("/admin/users?role=admin", supportSession)).payload.users, []);
+    assert.deepEqual((await apiRequest("/admin/search?q=isolated-payment-admin", supportSession)).payload.results.users, []);
+    assert.equal((await apiRequest(adminAccount, { token: admin.payload.token, device })).status, 200);
     const supportBooking = await apiRequest("/bookings/permission-test-booking/status", {
       method: "PATCH", token: support.payload.token, device: supportDevice, body: { status: "cancelled" },
     });
@@ -258,6 +267,13 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
     assert.equal(confirmed.length, 1, JSON.stringify(attempts));
     assert.equal(confirmed[0].payload.booking.customerDiscountAmount, 100);
     assert.equal(confirmed[0].payload.booking.providerAmount, 455);
+    const bookingPath = "/bookings/incentive-billing-job";
+    const invoicePath = "/invoices/booking/incentive-billing-job";
+    assert.equal((await apiRequest(bookingPath, { device: authDevice, token: signed.payload.token })).status, 200);
+    assert.equal((await apiRequest(invoicePath, { device: authDevice, token: signed.payload.token })).status, 200);
+    const fixtureCustomer = { token: registration.token, device: "isolated-registration-client" };
+    assert.equal((await apiRequest(bookingPath, fixtureCustomer)).status, 403);
+    assert.equal((await apiRequest(invoicePath, fixtureCustomer)).status, 403);
     const { rows: invoices } = await database.query(
       "SELECT total_amount, discount_amount, commission_amount, commission_discount_amount FROM invoices WHERE booking_id = 'incentive-billing-job'",
     );

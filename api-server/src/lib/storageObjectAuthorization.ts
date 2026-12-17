@@ -1,14 +1,22 @@
-import { and, eq, or } from "drizzle-orm";
+import { and, eq, or, sql, type SQL } from "drizzle-orm";
+import { hasAdminPermission } from "./adminPermissions";
 import { getPlatformSettings } from "./admin";
 import {
   bookingsTable,
   broadcastRequestsTable,
   broadcastResponsesTable,
   chatsTable,
+  commissionPaymentsTable,
   db,
   messagesTable,
   negotiationsTable,
   paymentAccountsTable,
+  providerDocumentsTable,
+  providerDocumentUpdateRequestsTable,
+  refundRequestsTable,
+  serviceAddRequestsTable,
+  supportTicketsTable,
+  userSubscriptionsTable,
   usersTable,
   type UploadSecurityRecord,
 } from "@workspace/db";
@@ -16,6 +24,8 @@ import {
 interface StorageReader {
   userId: string;
   role: string;
+  adminRole?: string;
+  adminPermissions?: string[];
 }
 
 function normalizeServiceKey(value: unknown): string {
@@ -101,11 +111,68 @@ function negotiationMessagesContainPath(messages: unknown, objectPath: string): 
   });
 }
 
+async function canAdminReadUpload(
+  objectPath: string,
+  admin: StorageReader,
+  record: UploadSecurityRecord,
+): Promise<boolean> {
+  const owner = record.ownerId;
+  const checks: SQL[] = [];
+  if (hasAdminPermission(admin, "verification.read")) {
+    checks.push(
+      sql`exists (select 1 from ${providerDocumentsTable}
+        where ${providerDocumentsTable.providerId} = ${owner} and ${providerDocumentsTable.url} = ${objectPath})`,
+      sql`exists (select 1 from ${providerDocumentUpdateRequestsTable}
+        where ${providerDocumentUpdateRequestsTable.providerId} = ${owner} and ${providerDocumentUpdateRequestsTable.url} = ${objectPath})`,
+      sql`exists (select 1 from ${serviceAddRequestsTable}
+        where ${serviceAddRequestsTable.providerId} = ${owner}
+          and ${serviceAddRequestsTable.documents} @> ${JSON.stringify([{ url: objectPath }])}::jsonb)`,
+    );
+  }
+  if (hasAdminPermission(admin, "finance.read")) {
+    checks.push(
+      sql`exists (select 1 from ${commissionPaymentsTable}
+        where ${commissionPaymentsTable.providerId} = ${owner} and ${commissionPaymentsTable.screenshotUrl} = ${objectPath})`,
+      sql`exists (select 1 from ${refundRequestsTable}
+        where ${refundRequestsTable.customerId} = ${owner} and ${refundRequestsTable.evidenceUrl} = ${objectPath})`,
+      sql`exists (select 1 from ${userSubscriptionsTable}
+        where ${userSubscriptionsTable.userId} = ${owner} and ${userSubscriptionsTable.screenshotUrl} = ${objectPath})`,
+    );
+  }
+  if (hasAdminPermission(admin, "complaints.read")) {
+    checks.push(sql`exists (select 1 from ${supportTicketsTable}
+      where ${supportTicketsTable.userId} = ${owner}
+        and ${supportTicketsTable.mediaUrls} @> ${JSON.stringify([objectPath])}::jsonb)`);
+  }
+  if (record.scope === "shared") {
+    if (hasAdminPermission(admin, "users.read") || hasAdminPermission(admin, "verification.read")) {
+      checks.push(sql`exists (select 1 from ${usersTable}
+        where ${usersTable.id} = ${owner} and ${usersTable.profileImage} = ${objectPath})`);
+    }
+    if (hasAdminPermission(admin, "finance.read")) {
+      checks.push(sql`exists (select 1 from ${paymentAccountsTable}
+        where ${paymentAccountsTable.qrCodeUrl} = ${objectPath})`);
+    }
+    if (hasAdminPermission(admin, "bookings.read")) {
+      checks.push(sql`exists (select 1 from ${bookingsTable}
+        where ${bookingsTable.customerId} = ${owner}
+          and (${bookingsTable.attachment} = ${objectPath} or ${bookingsTable.videoUrl} = ${objectPath}))`);
+    }
+    if (hasAdminPermission(admin, "complaints.read")) {
+      checks.push(sql`exists (select 1 from ${messagesTable}
+        where ${messagesTable.senderId} = ${owner} and ${messagesTable.mediaUrl} = ${objectPath})`);
+    }
+  }
+  if (!checks.length) return false;
+  const result = await db.execute<{ allowed: boolean }>(sql`select (${sql.join(checks, sql` or `)}) as allowed`);
+  return result.rows[0]?.allowed === true;
+}
+
 /**
  * Entity-aware authorization for scanned user uploads.
  *
- * An opaque URL is never treated as permission. Owners and administrators can
- * read their records; every other shared read must be proven through the
+ * Owners may read their scanned uploads. Scoped admins need permission for
+ * the referencing workflow. Every other shared read must be proven through the
  * booking, chat, negotiation, broadcast, or public-profile entity that exposed
  * the file to that user. Unknown shared upload references fail closed.
  */
@@ -116,9 +183,11 @@ export async function canReadStoredUploadObject(
 ): Promise<boolean> {
   const normalized = String(objectPath || "").trim();
   if (!normalized.startsWith("/objects/uploads/") || normalized.includes("/quarantine/")) return false;
-  if (user.role === "admin") return true;
-  if (!securityRecord || securityRecord.scanStatus !== "clean") return false;
+  if (!securityRecord || securityRecord.scanStatus !== "clean" || !securityRecord.sha256 || !securityRecord.detectedContentType) return false;
   if (securityRecord.ownerId === user.userId) return true;
+  if (user.role === "admin") {
+    return user.adminRole === "super_admin" || canAdminReadUpload(normalized, user, securityRecord);
+  }
   if (securityRecord.scope !== "shared") return false;
 
   const profile = await db.select({ id: usersTable.id })

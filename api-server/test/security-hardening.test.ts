@@ -1,3 +1,4 @@
+import { resolveFileDestination } from "../../admin-panel/src/lib/api.ts";
 import { escapeHtml, parsePlainText } from "../src/lib/contentSecurity.ts";
 import { boundedWholeAmount } from "../src/domain/bookingAmounts.ts";
 import test from "node:test";
@@ -84,4 +85,16 @@ test("upload validation requires integral bytes, supported MIME and canonical ob
   assert.deepEqual(validateOwnedUploadObjectPaths(["uploads/shared/user1/photo.jpg"], "user1"), {
     ok: true, paths: ["/objects/uploads/shared/user1/photo.jpg"],
   });
+});
+
+test("admin file authorization is limited to the configured storage API", () => {
+  const base = "https://api.example.test";
+  assert.deepEqual(resolveFileDestination("/objects/uploads/private/owner/doc.png", base), {
+    url: "https://api.example.test/api/storage/objects/uploads/private/owner/doc.png", authenticated: true,
+  });
+  assert.deepEqual(resolveFileDestination("https://media.example.test/document.png", base), {
+    url: "https://media.example.test/document.png", authenticated: false,
+  });
+  assert.equal(resolveFileDestination("https://api.example.test/help", base).authenticated, false);
+  assert.throws(() => resolveFileDestination("http://media.example.test/document.png", base));
 });
