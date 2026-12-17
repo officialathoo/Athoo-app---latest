@@ -21,10 +21,13 @@ function escapeHtml(value: unknown): string {
     .replace(/'/g, "&#039;");
 }
 
-function serializeInvoice<T extends { invoiceNumber: string }>(invoice: T): T & {
-  verification: { verificationUrl: string; qrCodeDataUri: string };
-} {
-  return { ...invoice, verification: invoiceVerificationPayload(invoice.invoiceNumber) };
+function serializeInvoice(invoice: typeof invoicesTable.$inferSelect, viewerId: string) {
+  const { commissionDiscountAmount, athooPromoSubsidy, ...record } = invoice;
+  return {
+    ...record,
+    ...(invoice.providerId === viewerId ? { commissionDiscountAmount, athooPromoSubsidy } : {}),
+    verification: invoiceVerificationPayload(invoice.invoiceNumber),
+  };
 }
 
 function publicVerificationHtml(invoice: typeof invoicesTable.$inferSelect): string {
@@ -82,7 +85,7 @@ router.get("/", requireAuth, async (req: AuthRequest, res) => {
       .from(invoicesTable)
       .where(or(eq(invoicesTable.customerId, userId), eq(invoicesTable.providerId, userId)))
       .orderBy(desc(invoicesTable.createdAt));
-    return res.json({ invoices: invoices.map(serializeInvoice) });
+    return res.json({ invoices: invoices.map(invoice => serializeInvoice(invoice, userId)) });
   } catch (err) {
     logger.error({ err }, "invoices list error");
     return res.status(500).json({ error: "Failed to load invoices" });
@@ -99,7 +102,7 @@ router.get("/booking/:bookingId", requireAuth, async (req: AuthRequest, res) => 
     if (invoice.customerId !== userId && invoice.providerId !== userId) {
       return res.status(403).json({ error: "Access denied" });
     }
-    return res.json({ invoice: serializeInvoice(invoice) });
+    return res.json({ invoice: serializeInvoice(invoice, userId) });
   } catch (err) {
     logger.error({ err }, "invoice by booking error");
     return res.status(500).json({ error: "Failed to load invoice" });
@@ -116,7 +119,7 @@ router.get("/:id", requireAuth, async (req: AuthRequest, res) => {
     if (invoice.customerId !== userId && invoice.providerId !== userId) {
       return res.status(403).json({ error: "Access denied" });
     }
-    return res.json({ invoice: serializeInvoice(invoice) });
+    return res.json({ invoice: serializeInvoice(invoice, userId) });
   } catch (err) {
     logger.error({ err }, "invoice get error");
     return res.status(500).json({ error: "Failed to load invoice" });

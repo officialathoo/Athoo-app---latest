@@ -284,6 +284,7 @@ async function sendEvolutionWhatsApp(args: AuthenticationOtpDeliveryArgs): Promi
           number: normalizePakistanPhone(args.phone),
           text: renderEvolutionWhatsAppMessage(args),
         }),
+        redirect: "error",
         signal: controller.signal,
       },
     );
@@ -342,6 +343,7 @@ async function sendWhatsApp(args: AuthenticationOtpDeliveryArgs): Promise<OtpCha
           components: [{ type: "body", parameters: [{ type: "text", text: args.code }] }],
         },
       }),
+      redirect: "error",
       signal: controller.signal,
     });
     if (!response.ok) {
@@ -430,6 +432,7 @@ async function sendHttpSms(args: AuthenticationOtpDeliveryArgs): Promise<OtpChan
       method: config.method,
       headers,
       body: JSON.stringify(body),
+      redirect: "error",
       signal: controller.signal,
     });
     if (!response.ok) {
@@ -471,7 +474,12 @@ export async function deliverAuthenticationOtp(
     if (!hasExplicitChannels && args.purpose === "login") return channel !== "email";
     return true;
   };
-  const channels = requested.filter(channelAllowedForPurpose);
+  const auditStaging = env("DEPLOYMENT_ENVIRONMENT") === "audit-staging";
+  const testRecipient = env("OTP_TEST_RECIPIENT");
+  const recipientAllowed = /^\+923\d{9}$/.test(testRecipient)
+    && normalizePakistanPhone(args.phone) === testRecipient.slice(1);
+  const channels = requested.filter(channelAllowedForPurpose)
+    .filter((channel) => !auditStaging || (channel === "evolution_whatsapp" && recipientAllowed));
   const results: OtpChannelResult[] = [];
 
   for (const channel of channels) {

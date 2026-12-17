@@ -1,3 +1,4 @@
+import { CommissionIncentivesSection } from "./CommissionIncentivesSection";
 import { useState } from "react";
 import { api } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
@@ -12,12 +13,15 @@ interface Promotion {
   discountType: "percentage" | "fixed";
   discountValue: number;
   minBookingValue?: number | null;
+  maxDiscountAmount?: number | null;
   maxUses?: number | null;
   usedCount: number;
   validFrom?: string | null;
   validUntil?: string | null;
   serviceTypes?: string[] | null;
   isActive: boolean;
+  audience: "customer" | "provider" | "both";
+  oneUsePerUser: boolean;
   createdAt: string;
 }
 
@@ -27,16 +31,19 @@ interface FormData {
   discountType: "percentage" | "fixed";
   discountValue: string;
   minBookingValue: string;
+  maxDiscountAmount: string;
   maxUses: string;
   validFrom: string;
   validUntil: string;
   isActive: boolean;
+  audience: "customer" | "provider" | "both";
+  oneUsePerUser: boolean;
 }
 
 const EMPTY: FormData = {
   code: "", description: "", discountType: "percentage",
-  discountValue: "", minBookingValue: "", maxUses: "",
-  validFrom: "", validUntil: "", isActive: true,
+  discountValue: "", minBookingValue: "", maxDiscountAmount: "", maxUses: "",
+  validFrom: "", validUntil: "", isActive: true, audience: "customer", oneUsePerUser: true,
 };
 
 function toForm(p: Promotion): FormData {
@@ -46,10 +53,13 @@ function toForm(p: Promotion): FormData {
     discountType: p.discountType,
     discountValue: String(p.discountValue),
     minBookingValue: p.minBookingValue != null ? String(p.minBookingValue) : "",
+    maxDiscountAmount: p.maxDiscountAmount != null ? String(p.maxDiscountAmount) : "",
     maxUses: p.maxUses != null ? String(p.maxUses) : "",
     validFrom: p.validFrom ? p.validFrom.split("T")[0] : "",
     validUntil: p.validUntil ? p.validUntil.split("T")[0] : "",
     isActive: p.isActive,
+    audience: p.audience || "both",
+    oneUsePerUser: p.oneUsePerUser === true,
   };
 }
 
@@ -151,6 +161,14 @@ function PromotionModal({ mode, initial, onClose, onSave, saving }: {
             </div>
           </div>
 
+          <label className="block text-sm font-medium text-slate-700">
+            Maximum discount (Rs.)
+            <input type="number" min="1" step="1"
+              className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2"
+              placeholder="Leave blank for no cap"
+              value={form.maxDiscountAmount} onChange={e => set("maxDiscountAmount", e.target.value)} />
+          </label>
+
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="text-xs font-medium text-slate-700 mb-1 block">Valid From</label>
@@ -170,10 +188,29 @@ function PromotionModal({ mode, initial, onClose, onSave, saving }: {
             </div>
           </div>
 
+          <label className="block text-sm font-medium text-slate-700">
+            Eligible accounts
+            <select className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2"
+              value={form.audience} onChange={e => set("audience", e.target.value)}>
+              <option value="both">Customers and providers</option>
+              <option value="customer">Customers only</option>
+              <option value="provider">Providers only</option>
+            </select>
+            {form.audience === "provider" && (
+              <span className="mt-1 block text-xs font-normal text-slate-500">
+                Provider-only codes cannot be redeemed in customer booking checkout.
+              </span>
+            )}
+          </label>
+          <label className="flex items-center gap-2 text-sm text-slate-700">
+            <input type="checkbox" checked={form.oneUsePerUser} onChange={e => set("oneUsePerUser", e.target.checked)} />
+            One redemption per account
+          </label>
+
           <div className="flex items-center justify-between bg-slate-50 rounded-xl px-4 py-3">
             <div>
               <p className="text-sm font-medium text-slate-700">Active Status</p>
-              <p className="text-xs text-slate-500">Customers can use this code when active</p>
+              <p className="text-xs text-slate-500">Eligible accounts can use this code until its limit is reached</p>
             </div>
             <button onClick={() => set("isActive", !form.isActive)} className="text-blue-600">
               {form.isActive ? <ToggleRight size={28} /> : <ToggleLeft size={28} className="text-slate-400" />}
@@ -207,13 +244,16 @@ export function PromotionsPage() {
   const [error, setError] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  const [activeOnly, setActiveOnly] = useState(new URLSearchParams(window.location.search).get("status") === "active");
   const { data, isLoading } = useQuery({
-    queryKey: ["promotions"],
-    queryFn: () => api<{ promotions: Promotion[] }>("/api/admin/promotions"),
+    queryKey: ["promotions", activeOnly],
+    queryFn: () => api<{ promotions: Promotion[] }>("/api/admin/promotions", {
+      params: { status: activeOnly ? "active" : undefined },
+    }),
   });
 
   const createMut = useMutation({
-    mutationFn: (d: FormData) => api("/api/admin/promotions", { method: "POST", body: JSON.stringify({ ...d, discountValue: Number(d.discountValue), minBookingValue: d.minBookingValue ? Number(d.minBookingValue) : undefined, maxUses: d.maxUses ? Number(d.maxUses) : undefined }) }),
+    mutationFn: (d: FormData) => api("/api/admin/promotions", { method: "POST", body: JSON.stringify({ ...d, discountValue: Number(d.discountValue), minBookingValue: d.minBookingValue ? Number(d.minBookingValue) : null, maxDiscountAmount: d.maxDiscountAmount ? Number(d.maxDiscountAmount) : null, maxUses: d.maxUses ? Number(d.maxUses) : null }) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["promotions"] });
       setModal(null);
@@ -225,7 +265,7 @@ export function PromotionsPage() {
 
   const updateMut = useMutation({
     mutationFn: ({ id, d }: { id: string; d: FormData }) =>
-      api(`/api/admin/promotions/${id}`, { method: "PATCH", body: JSON.stringify({ ...d, discountValue: Number(d.discountValue), minBookingValue: d.minBookingValue ? Number(d.minBookingValue) : undefined, maxUses: d.maxUses ? Number(d.maxUses) : undefined }) }),
+      api(`/api/admin/promotions/${id}`, { method: "PATCH", body: JSON.stringify({ ...d, discountValue: Number(d.discountValue), minBookingValue: d.minBookingValue ? Number(d.minBookingValue) : null, maxDiscountAmount: d.maxDiscountAmount ? Number(d.maxDiscountAmount) : null, maxUses: d.maxUses ? Number(d.maxUses) : null }) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["promotions"] });
       setModal(null);
@@ -275,7 +315,7 @@ export function PromotionsPage() {
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">Promotions & Promo Codes</h2>
-          <p className="text-sm text-slate-500 mt-0.5">Create and manage discount codes for customers</p>
+          <p className="text-sm text-slate-500 mt-0.5">Manage final booking discounts and provider commission incentives</p>
         </div>
         {canWrite ? (
           <button
@@ -293,6 +333,12 @@ export function PromotionsPage() {
         <div className="bg-red-50 border border-red-200 rounded-xl p-4 text-red-700 text-sm">{error}</div>
       )}
 
+      <CommissionIncentivesSection />
+
+      <label className="inline-flex items-center gap-2 text-sm text-slate-600">
+        <input type="checkbox" checked={activeOnly} onChange={(event) => setActiveOnly(event.target.checked)} />
+        Active promotions only
+      </label>
       {isLoading ? (
         <div className="flex items-center justify-center h-48 text-slate-400">
           <Loader2 size={24} className="animate-spin mr-2" /> Loading promotions…
@@ -342,6 +388,7 @@ export function PromotionsPage() {
                     <span className="text-slate-500">Discount</span>
                     <span className="font-semibold text-slate-900">
                       {promo.discountType === "percentage" ? `${promo.discountValue}%` : `Rs. ${promo.discountValue}`} off
+                    {promo.maxDiscountAmount != null ? ` · up to Rs. ${promo.maxDiscountAmount.toLocaleString()}` : ""}
                     </span>
                   </div>
                   {promo.minBookingValue && (

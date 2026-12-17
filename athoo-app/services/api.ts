@@ -1,3 +1,4 @@
+import { recordBookingServerTime } from "@/services/bookingClock";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getSecureItem, removeSecureItem, setSecureItem } from "@/services/secureSessionStorage";
 import { getDeviceId } from "@/services/deviceIdentity";
@@ -521,6 +522,8 @@ export const api = {
     return request<{ success: boolean; token?: string; refreshToken?: string; expiresInSeconds?: number; user?: any }>("/api/auth/login", {
       method: "POST",
       body: payload,
+      // The free staging server can take up to a minute to wake after inactivity.
+      timeoutMs: Constants.expoConfig?.extra?.RELEASE_IDENTITY?.environment === "staging" ? 90_000 : DEFAULT_TIMEOUT_MS,
     });
   },
 
@@ -868,8 +871,9 @@ export const api = {
   },
 
   // Bookings
-  getBookings(params?: { limit?: number; cursor?: string | null; updatedSince?: string | null }) {
-    return request<{ bookings: any[]; hasMore: boolean; nextCursor: string | null; serverTime: string }>("/api/bookings", {
+  async getBookings(params?: { limit?: number; cursor?: string | null; updatedSince?: string | null }) {
+    const startedAt = performance.now();
+    const result = await request<{ bookings: any[]; hasMore: boolean; nextCursor: string | null; serverTime: string }>("/api/bookings", {
       method: "GET",
       auth: true,
       params: {
@@ -878,6 +882,8 @@ export const api = {
         ...(params?.updatedSince ? { updatedSince: params.updatedSince } : {}),
       },
     });
+    recordBookingServerTime(result.serverTime, startedAt);
+    return result;
   },
 
   createBooking(payload: any) {
@@ -890,10 +896,13 @@ export const api = {
 
   async getBooking(id: string) {
     try {
-      return await request<{ booking: any }>(`/api/bookings/${id}`, {
+      const startedAt = performance.now();
+      const result = await request<{ booking: any; serverTime?: string }>(`/api/bookings/${id}`, {
         method: "GET",
         auth: true,
       });
+      recordBookingServerTime(result.serverTime, startedAt);
+      return result;
     } catch (error: any) {
       const message = String(error?.message || "");
       const looksLikeMissingRoute =
@@ -903,10 +912,7 @@ export const api = {
         throw error;
       }
 
-      const fallback = await request<{ bookings: any[] }>("/api/bookings", {
-        method: "GET",
-        auth: true,
-      });
+      const fallback = await api.getBookings();
 
       const booking = (fallback.bookings || []).find(
         (item: any) => String(item?.id) === String(id)
@@ -1426,6 +1432,11 @@ export const api = {
       auth: true,
     });
   },
+  getPromoReimbursements() {
+    return request<{ promoReimbursements: Partial<Record<"awaiting_receipt" | "payable" | "settled", number>> }>(
+      "/api/payments/promo-reimbursements", { method: "GET", auth: true },
+    );
+  },
   submitCommissionPayment(payload: {
     amount: number;
     accountId?: string | null;
@@ -1627,6 +1638,7 @@ export const api = {
     customerOffer?: number;
     travellingCharge?: number;
     clientRequestId: string;
+    promoCode?: string;
   }) {
     return request<{
       request: any;
@@ -1671,6 +1683,10 @@ export const api = {
       method: "GET",
       auth: true,
     });
+  },
+
+  removeBroadcastPromotion(id: string) {
+    return request<{ hasPromotion: false }>(`/api/broadcast/${id}/promotion`, { method: "DELETE", auth: true });
   },
 
   respondToBroadcast(requestId: string, payload: {
@@ -1774,7 +1790,7 @@ export const api = {
 
   // Promotions
   validatePromo(code: string, bookingValue?: number) {
-    return request<{ promo?: { id: string; code: string; description: string | null; discountType: "fixed" | "percentage"; discountValue: number }; discount?: number; finalAmount?: number; valid?: boolean; promotion?: any; error?: string }>("/api/promotions/validate", {
+    return request<{ promo?: { id: string; code: string; description: string | null; discountType: "fixed" | "percentage"; discountValue: number; minBookingValue?: number | null; maxDiscountAmount?: number | null }; discount?: number; finalAmount?: number; valid?: boolean; promotion?: any; error?: string }>("/api/promotions/validate", {
       method: "POST",
       auth: true,
       body: { code, bookingValue: bookingValue ?? 0 },
@@ -1935,6 +1951,8 @@ export const api = {
         discountAmount: number;
         totalAmount: number;
         commissionAmount: number;
+        commissionDiscountAmount?: number;
+        athooPromoSubsidy?: number;
         providerAmount: number;
         status: string;
         createdAt: string;
@@ -1963,6 +1981,8 @@ export const api = {
         discountAmount: number;
         totalAmount: number;
         commissionAmount: number;
+        commissionDiscountAmount?: number;
+        athooPromoSubsidy?: number;
         providerAmount: number;
         status: string;
         createdAt: string;

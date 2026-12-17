@@ -1,3 +1,5 @@
+import { parsePlainText } from "../lib/contentSecurity";
+import { boundedWholeAmount } from "../domain/bookingAmounts";
 import { Router, type Response } from "express";
 import { db } from "@workspace/db";
 import {
@@ -29,11 +31,11 @@ providerRouter.post("/", requireAuth, async (req: AuthRequest, res: Response) =>
       return res.status(403).json({ error: "Only active, approved providers can request rate changes" });
     }
 
-    const service = String(req.body?.service || "").trim();
-    const requestedRate = Number(req.body?.requestedRate);
-    const reason = String(req.body?.reason || "").trim();
-    if (!service || !Number.isInteger(requestedRate)) return res.status(400).json({ error: "Rate type and a whole-number requested rate are required" });
-    if (reason.length > 500) return res.status(400).json({ error: "Reason must be 500 characters or fewer" });
+    const service = parsePlainText(req.body?.service, { min: 1, max: 120 });
+    const requestedRate = boundedWholeAmount(req.body?.requestedRate, { min: 1, max: 2_147_483_647 });
+    const reason = parsePlainText(req.body?.reason ?? "", { max: 500, multiline: true });
+    if (!service || requestedRate === null) return res.status(400).json({ error: "Rate type and a whole-number requested rate are required" });
+    if (reason === null) return res.status(400).json({ error: "Reason must be 500 characters or fewer" });
 
     const isGeneralRate = service.toLowerCase() === "general";
     if (!isGeneralRate && !(provider.services || []).includes(service)) {

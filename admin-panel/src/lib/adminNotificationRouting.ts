@@ -15,7 +15,15 @@ function cleanInternalLink(value: unknown): string | null {
   if (!raw || /[\r\n]/.test(raw)) return null;
   if (/^(?:https?:)?\/\//i.test(raw)) return null;
   if (/^(?:javascript|data):/i.test(raw)) return null;
-  return raw.startsWith("/") ? raw : `/${raw}`;
+  const normalized = raw.startsWith("/") ? raw : `/${raw}`;
+  try {
+    const path = normalized.split(/[?#]/, 1)[0];
+    const decoded = decodeURIComponent(path);
+    if (/[\\\x00-\x1f\x7f]/.test(decoded) || decoded.startsWith("//") || decoded.split("/").some(part => part === "." || part === "..")) return null;
+    const parsed = new URL(normalized, "https://admin.invalid");
+    if (parsed.origin !== "https://admin.invalid") return null;
+  } catch { return null; }
+  return normalized;
 }
 
 function decodeId(value: string | undefined): string | undefined {
@@ -73,15 +81,15 @@ export function resolveAdminNotificationLink(notification: AdminNotificationLike
   if (type.includes("subscription") || type.includes("premium")) return withQuery("/plans", { tab: "subs", status: "pending" });
   if (type.includes("payment") || type.includes("commission")) return withQuery("/commission", { status: "pending" });
   if (type.includes("support") || type.includes("complaint") || type.includes("ticket")) return "/complaints";
+  if (type.includes("refund")) return "/refunds";
+  if (type.includes("withdraw")) return "/withdrawals";
+  if (type.includes("negotiation")) return "/negotiations";
+  if (type.includes("booking")) return "/bookings";
+  if (type.includes("broadcast")) return "/broadcasts";
   if (type.includes("service") || type.includes("deletion") || type.includes("request")) return withQuery("/requests", { status: "pending" });
   if (type.includes("inactivity") || type.includes("inactive")) return "/inactive-accounts";
   if (type.includes("policy")) return "/policies";
   if (type.includes("lead")) return "/leads";
-  if (type.includes("broadcast")) return "/broadcasts";
-  if (type.includes("booking")) return "/bookings";
-  if (type.includes("negotiation")) return "/negotiations";
   if (type.includes("provider") || type.includes("verification")) return "/providers";
-  if (type.includes("refund")) return "/refunds";
-  if (type.includes("withdraw")) return "/withdrawals";
   return null;
 }

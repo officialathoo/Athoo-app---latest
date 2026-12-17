@@ -49,6 +49,7 @@ export async function sweepExpiredUploadQuarantine(): Promise<number> {
         updatedAt: now,
       }).where(and(
         inArray(uploadSecurityRecordsTable.objectPath, paths),
+        lt(uploadSecurityRecordsTable.expiresAt, now),
         or(
           inArray(uploadSecurityRecordsTable.scanStatus, ["pending", "error"]),
           and(

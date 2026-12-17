@@ -37,7 +37,10 @@ export function WithdrawalsPage() {
   const { toast } = useToast();
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState(() => {
+    const status = new URLSearchParams(window.location.search).get("status");
+    return status && ["pending", "approved", "rejected", "paid"].includes(status) ? status : "all";
+  });
   const [page, setPage] = useState(1);
   const limit = 25;
   const [selected, setSelected] = useState<Withdrawal | null>(null);

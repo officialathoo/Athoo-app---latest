@@ -5,7 +5,7 @@ import { addSubscriber, removeSubscriber, setSubscriberViewingChat } from "./lib
 import { registerSessionConnection, unregisterSessionConnection } from "./lib/sessionConnections";
 import { isSessionActive } from "./lib/session";
 import { db } from "@workspace/db";
-import { callsTable } from "@workspace/db/schema";
+import { callsTable, usersTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
 
 const jwtSecret = process.env["JWT_SECRET"];
@@ -20,6 +20,7 @@ if (!Number.isInteger(WS_MAX_PAYLOAD_BYTES) || WS_MAX_PAYLOAD_BYTES < 1024 || WS
   throw new Error("WS_MAX_PAYLOAD_BYTES must be an integer between 1024 and 1048576");
 }
 
+const MAX_CALL_BUFFER_BYTES = 1024 * 1024;
 const ACTIVE_CALL_STATUSES = new Set(["ringing", "active"]);
 
 type DecodedToken = { userId: string; role: string; sessionId: string; deviceId?: string; tokenType?: string; purpose?: string };
@@ -27,7 +28,7 @@ type DecodedToken = { userId: string; role: string; sessionId: string; deviceId?
 function decodeToken(token: string | null): DecodedToken | null {
   if (!token) return null;
   try {
-    const decoded = jwt.verify(token, JWT_SECRET, { issuer: JWT_ISSUER, audience: JWT_AUDIENCE }) as unknown as DecodedToken;
+    const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"], issuer: JWT_ISSUER, audience: JWT_AUDIENCE }) as unknown as DecodedToken;
     if (decoded.tokenType !== "purpose" || decoded.purpose !== "realtime") return null;
     if (!decoded?.userId || !decoded?.role || !decoded?.sessionId) return null;
     return { userId: decoded.userId, role: decoded.role, sessionId: decoded.sessionId, deviceId: decoded.deviceId };
@@ -52,18 +53,29 @@ async function getActiveCallForParticipant(callId: string, userId: string) {
   return call;
 }
 
+async function isRealtimeAccountActive(decoded: DecodedToken): Promise<boolean> {
+  const user = await db.query.usersTable.findFirst({
+    where: eq(usersTable.id, decoded.userId),
+    columns: { role: true, isBlocked: true, isDeactivated: true, accountStatus: true },
+  });
+  return Boolean(user && user.role === decoded.role && !user.isBlocked && !user.isDeactivated && user.accountStatus !== "deleted");
+}
+
 function startSessionHeartbeat(
   ws: WebSocket,
   decoded: DecodedToken,
   additionalValidation?: () => Promise<boolean>,
 ): ReturnType<typeof setInterval> {
   let validating = false;
+  let awaitingPong = false;
+  ws.on("pong", () => { awaitingPong = false; });
   return setInterval(async () => {
     if (validating || ws.readyState !== WebSocket.OPEN) return;
+    if (awaitingPong) { ws.terminate(); return; }
     validating = true;
     try {
-      const active = await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId);
-      if (!active) {
+      const active = await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId, decoded.role);
+      if (!active || !(await isRealtimeAccountActive(decoded))) {
         sendAuthError(ws, "session_revoked", 4401);
         return;
       }
@@ -71,15 +83,38 @@ function startSessionHeartbeat(
         sendAuthError(ws, "call_inactive", 4404);
         return;
       }
+      awaitingPong = true;
       ws.ping();
     } catch {
       // Do not disconnect on a single transient database failure. The next
       // heartbeat retries, while the connection remains bounded by session caps.
-      try { ws.ping(); } catch { /* ignore */ }
+      try { awaitingPong = true; ws.ping(); } catch { /* ignore */ }
     } finally {
       validating = false;
     }
   }, 25_000);
+}
+
+// Bound incoming work independently of the maximum individual frame size.
+function incomingMessageBudget(ws: WebSocket, maxMessages: number, maxBytes: number) {
+  let windowStart = Date.now();
+  let messages = 0;
+  let bytes = 0;
+  return (size: number): boolean => {
+    const now = Date.now();
+    if (now - windowStart >= 10_000) {
+      windowStart = now;
+      messages = 0;
+      bytes = 0;
+    }
+    messages += 1;
+    bytes += size;
+    if (messages > maxMessages || bytes > maxBytes) {
+      sendAuthError(ws, "realtime_rate_limited", 4429);
+      return false;
+    }
+    return true;
+  };
 }
 
 function makeCleanup(cleanup: () => void): () => void {
@@ -94,6 +129,22 @@ function makeCleanup(cleanup: () => void): () => void {
 export function setupWebSocket(server: Server) {
   const callsWss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD_BYTES });
   const eventsWss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD_BYTES });
+
+  let pendingAuthentications = 0;
+  const configuredPendingLimit = Number(process.env.WS_MAX_PENDING_AUTH || 128);
+  const pendingLimit = Number.isSafeInteger(configuredPendingLimit) && configuredPendingLimit >= 1 && configuredPendingLimit <= 4096 ? configuredPendingLimit : 128;
+  function reserveAuthentication(ws: WebSocket): (() => void) | null {
+    if (pendingAuthentications >= pendingLimit) {
+      sendAuthError(ws, "realtime_busy", 4429);
+      return null;
+    }
+    pendingAuthentications += 1;
+    const timeout = setTimeout(() => { ws.terminate(); }, 15_000);
+    return makeCleanup(() => {
+      clearTimeout(timeout);
+      pendingAuthentications -= 1;
+    });
+  }
 
   server.on("upgrade", (req: IncomingMessage, socket, head) => {
     const url = req.url || "";
@@ -112,6 +163,8 @@ export function setupWebSocket(server: Server) {
   });
 
   callsWss.on("connection", async (ws: WebSocket, req: IncomingMessage) => {
+    const releaseAuthentication = reserveAuthentication(ws);
+    if (!releaseAuthentication) return;
     try {
       const url = req.url || "";
       const match = url.match(/^(?:\/api)?\/ws\/calls\/([^/?]+)/);
@@ -119,7 +172,7 @@ export function setupWebSocket(server: Server) {
 
       const parsedUrl = new URL(url, "http://localhost");
       const decoded = decodeToken(parsedUrl.searchParams.get("token"));
-      if (!decoded || !(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId))) {
+      if (!decoded || !(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId, decoded.role)) || !(await isRealtimeAccountActive(decoded))) {
         sendAuthError(ws, "invalid_or_revoked_session", 4401);
         return;
       }
@@ -131,6 +184,7 @@ export function setupWebSocket(server: Server) {
         return;
       }
 
+      if (ws.readyState !== WebSocket.OPEN) return;
       const sessionConnection = registerSessionConnection(ws, decoded.userId, decoded.sessionId);
       if (!sessionConnection) {
         sendAuthError(ws, "too_many_realtime_connections", 4429);
@@ -147,10 +201,12 @@ export function setupWebSocket(server: Server) {
         async () => Boolean(await getActiveCallForParticipant(callId, decoded.userId)),
       );
 
+      const acceptMessage = incomingMessageBudget(ws, 300, 2 * 1024 * 1024);
       ws.on("message", (data: Buffer, isBinary: boolean) => {
-        if (isBinary || ws.readyState !== WebSocket.OPEN) return;
+        if (ws.readyState !== WebSocket.OPEN || !acceptMessage(data.length) || isBinary) return;
         for (const client of room) {
           if (client !== ws && client.readyState === WebSocket.OPEN) {
+            if (client.bufferedAmount + data.length > MAX_CALL_BUFFER_BYTES) { client.terminate(); continue; }
             try { client.send(data, { binary: false }); } catch { /* peer cleanup handles failure */ }
           }
         }
@@ -166,18 +222,23 @@ export function setupWebSocket(server: Server) {
       ws.on("error", cleanup);
     } catch {
       sendAuthError(ws, "realtime_auth_unavailable", 1011);
+    } finally {
+      releaseAuthentication();
     }
   });
 
   eventsWss.on("connection", async (ws: WebSocket, req: IncomingMessage) => {
+    const releaseAuthentication = reserveAuthentication(ws);
+    if (!releaseAuthentication) return;
     try {
       const url = new URL(req.url || "", "http://localhost");
       const decoded = decodeToken(url.searchParams.get("token"));
-      if (!decoded || !(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId))) {
+      if (!decoded || !(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId, decoded.role)) || !(await isRealtimeAccountActive(decoded))) {
         sendAuthError(ws, "invalid_or_revoked_session", 4401);
         return;
       }
 
+      if (ws.readyState !== WebSocket.OPEN) return;
       const sessionConnection = registerSessionConnection(ws, decoded.userId, decoded.sessionId);
       if (!sessionConnection) {
         sendAuthError(ws, "too_many_realtime_connections", 4429);
@@ -191,8 +252,9 @@ export function setupWebSocket(server: Server) {
       // Lightweight client signal: {"type":"chat:view","payload":{"chatId":"..."}} when a
       // chat room is on screen, chatId null (or "chat:view-end") when leaving. Used only
       // to suppress native push for the conversation the user is actively reading.
+      const acceptMessage = incomingMessageBudget(ws, 120, 128 * 1024);
       ws.on("message", (data: Buffer, isBinary: boolean) => {
-        if (isBinary || ws.readyState !== WebSocket.OPEN) return;
+        if (ws.readyState !== WebSocket.OPEN || !acceptMessage(data.length) || isBinary) return;
         try {
           const text = data.toString("utf8").slice(0, 512);
           const parsed = JSON.parse(text) as { type?: unknown; payload?: { chatId?: unknown } };
@@ -214,6 +276,8 @@ export function setupWebSocket(server: Server) {
       ws.on("error", cleanup);
     } catch {
       sendAuthError(ws, "realtime_auth_unavailable", 1011);
+    } finally {
+      releaseAuthentication();
     }
   });
 }

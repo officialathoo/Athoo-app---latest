@@ -37,7 +37,10 @@ export function RefundsPage() {
   const { toast } = useToast();
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState(() => {
+    const status = new URLSearchParams(window.location.search).get("status");
+    return status && ["pending", "approved", "rejected", "paid"].includes(status) ? status : "all";
+  });
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [page, setPage] = useState(1);

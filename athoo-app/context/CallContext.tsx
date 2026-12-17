@@ -1466,6 +1466,50 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     });
   }, [user, presentIncomingCall]);
 
+  const ringingCallId = activeCall?.state === "incoming" ? activeCall.callId : null;
+  useEffect(() => {
+    if (!ringingCallId) return;
+    let checking = false;
+    let disposed = false;
+
+    function dismissRingingCall() {
+      const current = activeCallRef.current;
+      if (disposed || current?.callId !== ringingCallId || current.state !== "incoming") return;
+      activeCallRef.current = null;
+      soundService.stopRingtone().catch(() => undefined);
+      resetCallUiState();
+      setActiveCall(null);
+      setCallDuration(0);
+      setMediaState("idle");
+    }
+
+    async function reconcileRingingCall() {
+      if (checking || appStateRef.current !== "active" || !ringingCallId) return;
+      checking = true;
+      try {
+        const { call } = await api.getCallStatus(ringingCallId);
+        if (call?.status === "ended" || call?.status === "rejected") dismissRingingCall();
+      } catch {
+        // The local ringing deadline still closes the UI if connectivity is lost.
+      } finally {
+        checking = false;
+      }
+    }
+
+    void reconcileRingingCall();
+    const poll = setInterval(reconcileRingingCall, 2500);
+    const deadline = setTimeout(dismissRingingCall, OUTGOING_CALL_TIMEOUT_MS);
+    const foreground = AppState.addEventListener("change", next => {
+      if (next === "active") void reconcileRingingCall();
+    });
+    return () => {
+      disposed = true;
+      clearInterval(poll);
+      clearTimeout(deadline);
+      foreground.remove();
+    };
+  }, [ringingCallId, resetCallUiState]);
+
   // A conservative foreground-only poll remains as recovery for sleeping mobile
   // sockets. It runs immediately on login/foreground and then every 30 seconds,
   // rather than every two seconds.

@@ -1,12 +1,16 @@
+import { releaseBookingPromotion } from "./promotionEligibility";
+import { sweepCommissionLimits } from "./commissionLimits";
 import { db } from "@workspace/db";
-import { bookingsTable, usersTable, negotiationsTable, userSubscriptionsTable } from "@workspace/db/schema";
-import { and, asc, eq, isNull, isNotNull, lt, ne, sql } from "drizzle-orm";
+import { bookingsTable, usersTable, userSubscriptionsTable } from "@workspace/db/schema";
+import { and, asc, eq, isNull, isNotNull, lt, sql } from "drizzle-orm";
 import { emitToUser } from "./eventBus";
+import { withBookingSweepLock } from "./bookingSweepLock";
+import { claimExpiredNegotiations } from "./negotiationExpiry";
 import { notifyUser } from "./notifications";
 import { logger } from "./logger";
+import { sweepCommissionDeadlines } from "./commissionDeadline";
 import { sweepInactiveAccounts } from "./inactivityLifecycle";
 import {
-  restoreProviderAvailabilityIfCompliant,
   sweepProviderDocumentCompliance,
 } from "./documentCompliance";
 import { getBookingTimeZone, getNoShowEligibleAt, parseScheduledDateTime } from "../domain/booking-schedule";
@@ -41,7 +45,6 @@ const RATING_REMINDER_MS = 30 * 60 * 1000;
 const NOSHOW_COOLDOWN_THRESHOLD = 2;
 const NOSHOW_COOLDOWN_MS = 60 * 60 * 1000;
 const SWEEP_INTERVAL_MS = Number(process.env.BOOKING_SWEEP_INTERVAL_MS || 60 * 1000);
-const SWEEPER_LOCK_ID = 842_026_071;
 let sweeperHandle: NodeJS.Timeout | null = null;
 let sweepRunning = false;
 let lastStartedAt: Date | null = null;
@@ -126,22 +129,25 @@ async function sweepStuckAcceptedBookings(): Promise<number> {
 
       // Re-check status, arrival and activity in the write itself. An arrival or
       // any concurrent booking update wins instead of being overwritten.
-      const [cancelled] = await db
-        .update(bookingsTable)
-        .set({ status: "cancelled", updatedAt: now })
-        .where(and(
-          eq(bookingsTable.id, booking.id),
-          eq(bookingsTable.status, "accepted"),
-          isNull(bookingsTable.providerArrivedAt),
-          lt(bookingsTable.updatedAt, cutoff),
-        ))
-        .returning();
+      const cancelled = await db.transaction(async tx => {
+        const [row] = await tx
+          .update(bookingsTable)
+          .set({ status: "cancelled", updatedAt: now })
+          .where(and(
+            eq(bookingsTable.id, booking.id),
+            eq(bookingsTable.status, "accepted"),
+            isNull(bookingsTable.providerArrivedAt),
+            lt(bookingsTable.updatedAt, cutoff),
+          ))
+          .returning();
+        if (row) await releaseBookingPromotion(tx, row.id, new Date());
+        return row;
+      });
       if (!cancelled) continue;
 
       cancelledCount += 1;
 
       if (cancelled.providerId) {
-        await restoreProviderAvailabilityIfCompliant(cancelled.providerId, "auto_cancelled");
         await applyNoShowPenalty(cancelled.providerId);
       }
 
@@ -212,11 +218,15 @@ async function sweepStalePendingBookings(): Promise<number> {
       // minutes even though the provider still had time to accept.
       if (expiryAtMs > Date.now()) continue;
 
-      const [cancelled] = await db
-        .update(bookingsTable)
-        .set({ status: "cancelled", updatedAt: new Date() })
-        .where(and(eq(bookingsTable.id, booking.id), eq(bookingsTable.status, "pending")))
-        .returning({ id: bookingsTable.id });
+      const cancelled = await db.transaction(async tx => {
+        const [row] = await tx
+          .update(bookingsTable)
+          .set({ status: "cancelled", updatedAt: new Date() })
+          .where(and(eq(bookingsTable.id, booking.id), eq(bookingsTable.status, "pending")))
+          .returning({ id: bookingsTable.id });
+        if (row) await releaseBookingPromotion(tx, row.id, new Date());
+        return row;
+      });
       if (!cancelled) continue;
       expiredCount += 1;
       const payload = { bookingId: booking.id, reason: "no_provider" };
@@ -527,20 +537,7 @@ async function sweepPremiumExpiryReminders(): Promise<number> {
 
 // ─── Negotiation expiry notifications ────────────────────────────────────────
 async function sweepExpiredNegotiations(): Promise<number> {
-  const now = new Date();
-  // Find open negotiations that have passed their expiresAt without being concluded.
-  const expired = await db
-    .select()
-    .from(negotiationsTable)
-    .where(
-      and(
-        ne(negotiationsTable.status, "accepted"),
-        ne(negotiationsTable.status, "rejected"),
-        isNotNull(negotiationsTable.expiresAt),
-        lt(negotiationsTable.expiresAt, now)
-      )
-    );
-
+  const expired = await claimExpiredNegotiations();
   if (expired.length === 0) return 0;
 
   let notified = 0;
@@ -565,11 +562,6 @@ async function sweepExpiredNegotiations(): Promise<number> {
           data: { negotiationId: neg.id },
         }).catch(() => undefined);
       }
-      // Mark as rejected so we don't re-notify on the next sweep.
-      await db
-        .update(negotiationsTable)
-        .set({ status: "rejected" })
-        .where(eq(negotiationsTable.id, neg.id));
       notified++;
     } catch (e) {
       logger.error({ err: e, negotiationId: neg.id }, "sweepExpiredNegotiations: failed");
@@ -588,38 +580,32 @@ async function runAllSweeps(): Promise<void> {
   sweepRunning = true;
   lastStartedAt = new Date();
   const started = Date.now();
-  let lockAcquired = false;
   try {
-    const lockResult = await db.execute(sql`SELECT pg_try_advisory_lock(${SWEEPER_LOCK_ID}) AS acquired`);
-    lockAcquired = Boolean((lockResult.rows?.[0] as { acquired?: boolean } | undefined)?.acquired);
-    if (!lockAcquired) {
-      logger.info("bookingSweeper: another instance owns the sweep lock");
-      return;
-    }
-    const results = await Promise.allSettled([
-    sweepStuckAcceptedBookings(),
-    sweepStalePendingBookings(),
-    sweepRatingReminders(),
-    sweepScheduledDayReminders(),
-    sweepPreJobReminders(),
-    clearExpiredCooldowns(),
-    sweepExpiredPremiumPlans(),
-    sweepPremiumExpiryReminders(),
-    sweepExpiredNegotiations(),
-    sweepInactiveAccounts(),
-    sweepProviderDocumentCompliance(),
-    ]);
-    const rejected = results.filter((result) => result.status === "rejected");
-    lastError = rejected.length ? `${rejected.length} sweep task(s) failed` : null;
-    if (rejected.length) logger.error({ rejected }, "bookingSweeper: one or more sweep tasks failed");
+    const lockAcquired = await withBookingSweepLock(async () => {
+      const results = await Promise.allSettled([
+        sweepStuckAcceptedBookings(),
+        sweepStalePendingBookings(),
+        sweepRatingReminders(),
+        sweepScheduledDayReminders(),
+        sweepPreJobReminders(),
+        clearExpiredCooldowns(),
+        sweepExpiredPremiumPlans(),
+        sweepPremiumExpiryReminders(),
+        sweepExpiredNegotiations(),
+        sweepInactiveAccounts(),
+        sweepCommissionDeadlines(),
+        sweepCommissionLimits(),
+        sweepProviderDocumentCompliance(),
+      ]);
+      const rejected = results.filter((result) => result.status === "rejected");
+      lastError = rejected.length ? `${rejected.length} sweep task(s) failed` : null;
+      if (rejected.length) logger.error({ rejected }, "bookingSweeper: one or more sweep tasks failed");
+    });
+    if (!lockAcquired) logger.info("bookingSweeper: another instance owns the sweep lock");
   } catch (error) {
     lastError = error instanceof Error ? error.message : String(error);
     throw error;
   } finally {
-    if (lockAcquired) {
-      try { await db.execute(sql`SELECT pg_advisory_unlock(${SWEEPER_LOCK_ID})`); }
-      catch (error) { logger.error({ err: error }, "bookingSweeper: failed to release advisory lock"); }
-    }
     lastCompletedAt = new Date();
     lastDurationMs = Date.now() - started;
     sweepRunning = false;

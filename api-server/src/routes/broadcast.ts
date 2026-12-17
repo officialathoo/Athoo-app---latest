@@ -1,9 +1,17 @@
+import { parsePlainText } from "../lib/contentSecurity";
+import { UPLOADED_VIDEO_TYPES } from "../lib/uploadContentPolicy";
+import { BroadcastPromotionError, claimBroadcastPromo, prepareBroadcastPromo } from "../lib/promotionEligibility";
+import { providerCommissionLimit } from "../domain/commissionDeadline";
+import { getProviderSchedule, scheduleAllowsSlot } from "../lib/providerAvailability";
+import { bookingBlocksTime, bookingWindowError, parseScheduledDateTime, type BookingSlot } from "../domain/booking-schedule";
+import { boundedWholeAmount, MAX_HOURLY_OFFER_PKR, MAX_TRAVEL_CHARGE_PKR } from "../domain/bookingAmounts";
 import crypto from "crypto";
 import { logger } from "../lib/logger";
 import { Router, type Response } from "express";
 import { db } from "@workspace/db";
 import {
   broadcastRequestsTable,
+  broadcastPromotionIntentsTable,
   broadcastResponsesTable,
   broadcastOfferEventsTable,
   bookingsTable,
@@ -22,6 +30,7 @@ import { isCleanOwnedUploadObjectPath } from "../lib/verifiedUploads";
 import { assertLocationInActiveServiceArea, LocationIntegrityError, parseCanonicalLocation } from "../lib/locationIntegrity";
 import {
   ACTIVE_BOOKING_STATUSES,
+  CONFIRMED_BOOKING_STATUSES,
   ACTIVE_NEGOTIATION_STATUSES,
   activeWorkHttpPayload,
   getBusyProviderIds,
@@ -64,21 +73,6 @@ function generatePublicId(): string {
   return `ATH-${y}${m}${d}-${rand}`;
 }
 
-function toNumber(v: unknown): number | null {
-  if (typeof v === "number" && Number.isFinite(v)) return Math.round(v);
-  if (typeof v === "string" && v.trim() !== "") {
-    const n = Number(v);
-    return Number.isFinite(n) ? Math.round(n) : null;
-  }
-  return null;
-}
-
-function boundedWholeAmount(value: unknown, options: { min: number; max: number }): number | null {
-  const raw = typeof value === "number" ? value : typeof value === "string" && /^\d{1,9}$/.test(value.trim()) ? Number(value.trim()) : NaN;
-  if (!Number.isSafeInteger(raw) || raw < options.min || raw > options.max) return null;
-  return raw;
-}
-
 function cleanResponseRequestId(value: unknown, requestId: string, providerId: string): string {
   const supplied = String(value || "").trim();
   if (/^[A-Za-z0-9._:-]{8,120}$/.test(supplied)) return supplied;
@@ -104,7 +98,7 @@ function responsePayloadMatches(
     && response.clientRequestId === input.clientRequestId;
 }
 
-// Coordinate parser that PRESERVES decimal precision. Never use toNumber() for
+// Coordinate parser that PRESERVES decimal precision. Do not round
 // lat/lng — rounding a coordinate to the nearest integer degree shifts it by up
 // to ~55 km, which silently breaks broadcast radius matching for nearby users.
 function toCoord(v: unknown): number | null {
@@ -351,6 +345,7 @@ async function assertBroadcastPartiesAvailable(
   tx: BroadcastTransaction,
   customerId: string,
   providerId: string,
+  slot: BookingSlot,
 ): Promise<{
   customer: typeof usersTable.$inferSelect;
   provider: typeof usersTable.$inferSelect;
@@ -372,29 +367,21 @@ async function assertBroadcastPartiesAvailable(
     throw new BroadcastFlowError(403, "PROVIDER_NOT_VERIFIED", "This provider is not verified for new jobs");
   }
 
-  const [customerBooking, providerBooking, customerNegotiation, providerNegotiation] = await Promise.all([
+  const [customerBooking, providerBlock, customerNegotiation] = await Promise.all([
     tx.select({ id: bookingsTable.id }).from(bookingsTable).where(and(
       eq(bookingsTable.customerId, customerId),
       inArray(bookingsTable.status, [...ACTIVE_BOOKING_STATUSES]),
     )).limit(1),
-    tx.select({ id: bookingsTable.id }).from(bookingsTable).where(and(
-      eq(bookingsTable.providerId, providerId),
-      inArray(bookingsTable.status, [...ACTIVE_BOOKING_STATUSES]),
-    )).limit(1),
+    getProviderActiveWorkBlock(providerId, { slot }, tx),
     tx.select({ id: negotiationsTable.id }).from(negotiationsTable).where(and(
       eq(negotiationsTable.customerId, customerId),
-      inArray(negotiationsTable.status, [...ACTIVE_NEGOTIATION_STATUSES]),
-    )).limit(1),
-    tx.select({ id: negotiationsTable.id }).from(negotiationsTable).where(and(
-      eq(negotiationsTable.providerId, providerId),
       inArray(negotiationsTable.status, [...ACTIVE_NEGOTIATION_STATUSES]),
     )).limit(1),
   ]);
 
   if (customerBooking[0]) throw new BroadcastFlowError(409, "ACTIVE_BOOKING", "You already have an active booking");
-  if (providerBooking[0]) throw new BroadcastFlowError(409, "PROVIDER_BUSY", "This provider accepted another job first");
+  if (providerBlock.blocked) throw new BroadcastFlowError(409, providerBlock.code || "PROVIDER_BUSY", providerBlock.message || "Provider is unavailable for this time");
   if (customerNegotiation[0]) throw new BroadcastFlowError(409, "ACTIVE_NEGOTIATION", "You already have an active negotiation");
-  if (providerNegotiation[0]) throw new BroadcastFlowError(409, "PROVIDER_BUSY", "This provider is completing another offer");
   return { customer, provider };
 }
 
@@ -405,7 +392,7 @@ async function finalizeAcceptedBroadcast(
   acceptedBy: "customer" | "provider",
 ): Promise<AcceptedBroadcastOutcome> {
   await lockActiveWorkSubjects(tx, request.customerId, response.providerId);
-  const { customer, provider } = await assertBroadcastPartiesAvailable(tx, request.customerId, response.providerId);
+  const { customer, provider } = await assertBroadcastPartiesAvailable(tx, request.customerId, response.providerId, request);
 
   const agreedPrice = response.responseType === "accept"
     ? request.customerOffer
@@ -419,10 +406,13 @@ async function finalizeAcceptedBroadcast(
       : response.providerTravellingCharge ?? request.travellingCharge ?? 0,
   ));
 
+  const bookingPromo = await claimBroadcastPromo(tx, request.id, request.customerId);
+
   const [booking] = await tx.insert(bookingsTable).values({
     id: generateId(),
     publicId: generatePublicId(),
     clientRequestId: `broadcast:${request.id}`,
+    ...bookingPromo,
     customerId: request.customerId,
     customerName: customer.name,
     customerPhone: customer.phone,
@@ -496,8 +486,6 @@ async function finalizeAcceptedBroadcast(
     eq(broadcastResponsesTable.status, "pending"),
   )).returning({ providerId: broadcastResponsesTable.providerId });
 
-  await tx.update(usersTable).set({ isAvailable: false, updatedAt: new Date() })
-    .where(eq(usersTable.id, provider.id));
   await tx.insert(broadcastOfferEventsTable).values({
     id: generateId(),
     requestId: request.id,
@@ -536,11 +524,10 @@ async function deliverAcceptedBroadcast(
     serviceLabel: request.serviceLabel,
     customerName: booking.customerName,
   });
-  emitToUser(booking.providerId, "provider:availability" as EventName, { isAvailable: false, reason: "accepted" });
   // Every connected provider receives only the opaque request id and refreshes
   // their feed. Offline devices reconcile on their next foreground GET.
   emitToRole("provider", "broadcast:accepted" as EventName, { requestId: request.id });
-  emitToRole("admin", "admin:event" as EventName, { type: "booking:new", booking });
+  emitToRole("admin", "admin:event" as EventName, { type: "booking:new" });
 
   notifyUser({
     userId: booking.customerId,
@@ -572,6 +559,7 @@ async function deliverAcceptedBroadcast(
       title: "Request filled",
       body: `${booking.customerName}'s ${request.serviceLabel} request was filled by another provider.`,
       type: "broadcast",
+      pushExpiresAt: new Date(request.expiresAt),
       link: "/broadcast",
       data: { broadcastRequestId: request.id, role: "provider", type: "broadcast" },
     });
@@ -591,7 +579,7 @@ async function deliverExpandedBroadcast(requestId: string): Promise<void> {
   // initial-vs-expanded match logic below is unchanged.
   const { candidates } = await fetchBroadcastCandidates(request, settings.broadcastExpansionRadiusKm);
 
-  const busyProviderIds = await getBusyProviderIds(candidates.map((provider) => provider.id));
+  const busyProviderIds = await getBusyProviderIds(candidates.map((provider) => provider.id), request, settings);
   const expandedOnly = candidates.filter((provider) => {
     const initial = matchProviderToBroadcast(provider, request, settings.broadcastInitialRadiusKm, busyProviderIds);
     const expanded = matchProviderToBroadcast(provider, request, settings.broadcastExpansionRadiusKm, busyProviderIds);
@@ -641,26 +629,41 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     }
 
     const {
-      service,
-      serviceLabel,
-      serviceIcon,
-      description,
+      service: incomingService,
+      serviceLabel: rawServiceLabel,
+      serviceIcon: rawServiceIcon,
+      description: rawDescription,
       videoUrl,
-      address,
+      address: rawAddress,
       latitude,
       longitude,
-      scheduledDate,
-      scheduledTime,
+      scheduledDate: rawScheduledDate,
+      scheduledTime: rawScheduledTime,
       customerOffer,
       travellingCharge,
-      clientRequestId,
+      clientRequestId: rawClientRequestId,
+      promoCode,
     } = req.body;
 
-    if (!service || !serviceLabel || !address || !scheduledDate || !scheduledTime || !clientRequestId) {
+    const rawService = parsePlainText(incomingService, { min: 1, max: 160 });
+    const serviceLabel = parsePlainText(rawServiceLabel, { min: 1, max: 160 });
+    const address = parsePlainText(rawAddress, { min: 1, max: 500 });
+    const scheduledDate = parsePlainText(rawScheduledDate, { min: 1, max: 10 });
+    const scheduledTime = parsePlainText(rawScheduledTime, { min: 1, max: 8 });
+    const clientRequestId = parsePlainText(rawClientRequestId, { min: 1, max: 120 });
+    const description = parsePlainText(rawDescription ?? "", { max: 4000, multiline: true });
+    const serviceIcon = parsePlainText(rawServiceIcon ?? "", { max: 40 });
+
+    if (!rawService || !serviceLabel || !address || !scheduledDate || !scheduledTime
+        || !clientRequestId || !/^[A-Za-z0-9._:-]+$/.test(clientRequestId)) {
       res.status(400).json({
         error: "service, serviceLabel, address, scheduledDate, scheduledTime, and clientRequestId are required",
       });
       return;
+    }
+
+    if (description === null || serviceIcon === null || (serviceIcon && !/^[a-z0-9_-]+$/i.test(serviceIcon))) {
+      return void res.status(400).json({ error: "Check the broadcast description and service icon" });
     }
 
     // Idempotency check MUST run before the active-work-block check below.
@@ -679,16 +682,30 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       return;
     }
 
+    const parsedOffer = boundedWholeAmount(customerOffer, { min: 0, max: MAX_HOURLY_OFFER_PKR });
+    const travelCharge = boundedWholeAmount(travellingCharge, { min: 0, max: MAX_TRAVEL_CHARGE_PKR });
+    if (customerOffer != null && customerOffer !== "" && parsedOffer === null) {
+      res.status(400).json({ error: "Enter a valid whole-rupee hourly offer", code: "INVALID_HOURLY_OFFER" });
+      return;
+    }
+    if (travellingCharge != null && travellingCharge !== "" && travelCharge === null) {
+      res.status(400).json({ error: "Enter a valid whole-rupee travel charge", code: "INVALID_TRAVEL_CHARGE" });
+      return;
+    }
+    const parsedTravellingCharge = travelCharge ?? 0;
+
     const normalizedVideoUrl = normalizeStoredObjectPath(videoUrl) || null;
-    if (videoUrl && (!normalizedVideoUrl || !(await isCleanOwnedUploadObjectPath(normalizedVideoUrl, userId, ["shared"])))) {
+    if (videoUrl != null && videoUrl !== "" && (!normalizedVideoUrl || !(await isCleanOwnedUploadObjectPath(normalizedVideoUrl, userId, ["shared"], UPLOADED_VIDEO_TYPES)))) {
       res.status(400).json({ error: "Broadcast video must pass Athoo security scanning before use" });
       return;
     }
 
     const [customer, settings] = await Promise.all([
       db.query.usersTable.findFirst({ where: eq(usersTable.id, userId) }),
-      getPlatformSettings(),
+      getPlatformSettings({ fresh: true }),
     ]);
+    const scheduleError = bookingWindowError({ scheduledDate: String(scheduledDate), scheduledTime: String(scheduledTime) }, settings);
+    if (scheduleError) return void res.status(400).json({ error: scheduleError, code: "INVALID_BOOKING_TIME" });
 
     const activeBlock = await getCustomerActiveWorkBlock(userId);
     if (activeBlock.blocked) {
@@ -701,7 +718,6 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    const rawService = String(service).trim();
     const category = await db.query.serviceCategoriesTable.findFirst({
       where: or(
         eq(serviceCategoriesTable.id, rawService),
@@ -717,8 +733,6 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     await assertLocationInActiveServiceArea(canonicalLocation);
     const parsedLat = canonicalLocation.latitude;
     const parsedLng = canonicalLocation.longitude;
-    const parsedOffer = toNumber(customerOffer);
-    const parsedTravellingCharge = Math.max(0, toNumber(travellingCharge) ?? 0);
 
     const request = {
       id: generateId(),
@@ -751,7 +765,15 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       expiresAt: broadcastExpiry(settings.broadcastTTLMinutes),
     };
 
-    await db.insert(broadcastRequestsTable).values(request);
+    const creation = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`active-work:${userId}`}, 0))`);
+      const block = await getCustomerActiveWorkBlock(userId, tx);
+      if (block.blocked) return { block };
+      await tx.insert(broadcastRequestsTable).values(request);
+      const hasPromotion = await prepareBroadcastPromo(tx, request.id, userId, promoCode);
+      return { hasPromotion };
+    });
+    if (creation.block) { res.status(409).json(activeWorkHttpPayload(creation.block)); return; }
 
     const deliverySummary = {
       candidateCount: 0,
@@ -796,7 +818,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       }
       const candidateProviders: ProviderRecord[] = candidates;
 
-      const busyProviderIds = await getBusyProviderIds(candidateProviders.map((provider) => provider.id));
+      const busyProviderIds = await getBusyProviderIds(candidateProviders.map((provider) => provider.id), request, settings);
       const matchedProviders: typeof candidateProviders = [];
       const skipped: { id: string; reason: string; distanceKm?: number; effectiveRadiusKm?: number }[] = [];
 
@@ -840,7 +862,6 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
         async (provider) => {
           const sent = emitToUser(provider.id, "broadcast:new" as EventName, { request });
           if (sent > 0) socketEmitCount += 1;
-          if (provider.expoPushToken) pushTokenCount += 1;
 
           try {
             const result = await notifyUser({
@@ -848,6 +869,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
               title: "New Job Request",
               body: `${customer.name} needs ${request.serviceLabel} — ${priceText}`,
               type: "broadcast",
+              pushExpiresAt: new Date(request.expiresAt),
               link: `/broadcasts/${request.id}`,
               data: { broadcastRequestId: request.id, role: "provider", type: "broadcast" },
             });
@@ -856,6 +878,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
             if (result.onlineConnections > 0) deliverySummary.onlineRecipients += 1;
             if (result.fallbackSignaled) fallbackSignaledCount += 1;
             if (result.hasToken) {
+              pushTokenCount += 1;
               if (result.pushSent) pushSuccessCount += 1;
               else pushFailureCount += 1;
             }
@@ -897,7 +920,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
         );
       }
 
-      emitToRole("admin", "admin:event" as EventName, { type: "broadcast:new", request });
+      emitToRole("admin", "admin:event" as EventName, { type: "broadcast:new" });
 
     } catch (deliveryError) {
       logger.warn(
@@ -906,9 +929,9 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       );
     }
 
-    res.json({ request, delivery: deliverySummary });
+    res.json({ request: { ...request, hasPromotion: creation.hasPromotion }, delivery: deliverySummary });
   } catch (e: any) {
-    if (e instanceof LocationIntegrityError) {
+    if (e instanceof LocationIntegrityError || e instanceof BroadcastPromotionError) {
       res.status(e.status).json({ error: e.message, code: e.code });
       return;
     }
@@ -1007,12 +1030,6 @@ router.get("/", requireAuth, async (req: AuthRequest, res: Response) => {
         return;
       }
 
-      const busyProviderIds = await getBusyProviderIds([userId]);
-      if (busyProviderIds.has(userId)) {
-        res.json({ requests: [], eligibility: { eligible: false, reason: "busy" }, limit: 100, hasMore: false });
-        return;
-      }
-
       // Get all open broadcasts, then apply the same service, account, location
       // and radius policy used by initial push delivery. Keeping list and push
       // eligibility identical prevents jobs from appearing only after a manual
@@ -1023,11 +1040,26 @@ router.get("/", requireAuth, async (req: AuthRequest, res: Response) => {
         .where(eq(broadcastRequestsTable.status, "open"))
         .orderBy(desc(broadcastRequestsTable.createdAt));
 
-      const settings = await getPlatformSettings();
+      const [settings, schedule, confirmed, activeNegotiation] = await Promise.all([
+        getPlatformSettings({ fresh: true }),
+        getProviderSchedule(userId),
+        db.select({ scheduledDate: bookingsTable.scheduledDate, scheduledTime: bookingsTable.scheduledTime, status: bookingsTable.status })
+          .from(bookingsTable).where(and(eq(bookingsTable.providerId, userId), inArray(bookingsTable.status, [...CONFIRMED_BOOKING_STATUSES]))),
+        db.query.negotiationsTable.findFirst({ columns: { id: true },
+          where: and(eq(negotiationsTable.providerId, userId), inArray(negotiationsTable.status, [...ACTIVE_NEGOTIATION_STATUSES])) }),
+      ]);
+      if (activeNegotiation || Number(provider.pendingCommission) >= providerCommissionLimit(provider, settings)) {
+        res.json({ requests: [], eligibility: { eligible: false, reason: "busy" }, limit: 100, hasMore: false });
+        return;
+      }
+      const busyProviderIds = new Set<string>();
       const expandAfterMs = settings.broadcastExpandAfterMinutes * 60 * 1000;
       const now = Date.now();
       const filtered = rows.filter((request) => {
         if (new Date(request.expiresAt).getTime() <= now) return false;
+        if (!scheduleAllowsSlot(schedule, request.scheduledDate, request.scheduledTime)) return false;
+        const requestedAt = parseScheduledDateTime(request.scheduledDate, request.scheduledTime)?.getTime();
+        if (requestedAt === undefined || confirmed.some(booking => bookingBlocksTime(booking, requestedAt, settings, now))) return false;
         const createdMs = request.createdAt ? new Date(request.createdAt).getTime() : now;
         const platformRadius = now - createdMs >= expandAfterMs
           ? settings.broadcastExpansionRadiusKm
@@ -1174,7 +1206,7 @@ router.get("/:id", requireAuth, async (req: AuthRequest, res: Response) => {
         const radius = ageMs >= settings.broadcastExpandAfterMinutes * 60 * 1000
           ? settings.broadcastExpansionRadiusKm
           : settings.broadcastInitialRadiusKm;
-        const busyProviderIds = await getBusyProviderIds([userId]);
+        const busyProviderIds = await getBusyProviderIds([userId], request, settings);
         const match = matchProviderToBroadcast(provider, request, radius, busyProviderIds);
         if (!match.eligible) {
           res.status(403).json({
@@ -1234,7 +1266,11 @@ router.get("/:id", requireAuth, async (req: AuthRequest, res: Response) => {
       };
     });
 
-    res.json({ request: { ...request, responses: enrichedResponses } });
+    const hasPromotion = role === "customer" && request.status === "open"
+      ? Boolean(await db.query.broadcastPromotionIntentsTable.findFirst({
+          columns: { broadcastId: true }, where: eq(broadcastPromotionIntentsTable.broadcastId, request.id),
+        })) : false;
+    res.json({ request: { ...request, responses: enrichedResponses, hasPromotion } });
   } catch (e) {
     logger.error({ err: e }, "broadcast get error");
     res.status(500).json({ error: "Failed to load broadcast request" });
@@ -1273,7 +1309,7 @@ router.post("/:id/respond", requireAuth, async (req: AuthRequest, res: Response)
       return;
     }
 
-    const providerBlock = await getProviderActiveWorkBlock(userId);
+    const providerBlock = await getProviderActiveWorkBlock(userId, { slot: request });
     if (providerBlock.blocked) {
       res.status(409).json(activeWorkHttpPayload(providerBlock));
       return;
@@ -1299,11 +1335,11 @@ router.post("/:id/respond", requireAuth, async (req: AuthRequest, res: Response)
       res.status(400).json({ error: "action must be accept or counter", code: "INVALID_RESPONSE_ACTION" });
       return;
     }
-    const parsedOffer = boundedWholeAmount(req.body?.providerOffer, { min: 50, max: 10_000_000 });
+    const parsedOffer = boundedWholeAmount(req.body?.providerOffer, { min: 50, max: MAX_HOURLY_OFFER_PKR });
     const requestedTravel = req.body?.providerTravellingCharge;
     const parsedTravel = requestedTravel === undefined
       ? Math.max(0, Number(request.travellingCharge || 0))
-      : boundedWholeAmount(requestedTravel, { min: 0, max: 1_000_000 });
+      : boundedWholeAmount(requestedTravel, { min: 0, max: MAX_TRAVEL_CHARGE_PKR });
     if (parsedTravel === null) {
       res.status(400).json({ error: "Enter a valid whole-rupee travel charge", code: "INVALID_TRAVEL_CHARGE" });
       return;
@@ -1333,14 +1369,14 @@ router.post("/:id/respond", requireAuth, async (req: AuthRequest, res: Response)
       res.status(400).json({ error: "message must be text", code: "INVALID_RESPONSE_MESSAGE" });
       return;
     }
-    const rawMessage = String(req.body?.message || "").trim();
-    if (rawMessage.length > 300) {
+    const rawMessage = parsePlainText(req.body?.message ?? "", { max: 300, multiline: true });
+    if (rawMessage === null) {
       res.status(400).json({ error: "message must be 300 characters or fewer", code: "INVALID_RESPONSE_MESSAGE" });
       return;
     }
     const suppliedClientRequestId = req.body?.clientRequestId;
     if (suppliedClientRequestId !== undefined
-      && !/^[A-Za-z0-9._:-]{8,120}$/.test(String(suppliedClientRequestId).trim())) {
+      && (typeof suppliedClientRequestId !== "string" || !/^[A-Za-z0-9._:-]{8,120}$/.test(suppliedClientRequestId.trim()))) {
       res.status(400).json({ error: "clientRequestId format is invalid", code: "INVALID_CLIENT_REQUEST_ID" });
       return;
     }
@@ -1499,12 +1535,35 @@ router.post("/:id/respond", requireAuth, async (req: AuthRequest, res: Response)
     }
     res.status(result.duplicate ? 200 : 201).json({ response: result.response, accepted: false, duplicate: result.duplicate });
   } catch (e) {
-    if (e instanceof BroadcastFlowError) {
+    if (e instanceof BroadcastFlowError || e instanceof BroadcastPromotionError) {
       res.status(e.status).json({ error: e.message, code: e.code });
       return;
     }
     logger.error({ err: e }, "broadcast respond error");
     res.status(500).json({ error: "Failed to respond to broadcast request" });
+  }
+});
+
+router.delete("/:id/promotion", requireAuth, async (req: AuthRequest, res: Response) => {
+  if (req.user!.role !== "customer") return void res.status(403).json({ error: "Customer account required" });
+  try {
+    const requestId = String(req.params.id);
+    await db.transaction(async tx => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`broadcast:${requestId}`}, 0))`);
+      const request = await tx.query.broadcastRequestsTable.findFirst({
+        where: and(eq(broadcastRequestsTable.id, requestId), eq(broadcastRequestsTable.customerId, req.user!.userId)),
+      });
+      if (!request) throw new BroadcastFlowError(404, "BROADCAST_NOT_FOUND", "Broadcast request not found");
+      if (request.status !== "open" || isExpiredBroadcast(request)) {
+        throw new BroadcastFlowError(409, "BROADCAST_NOT_AVAILABLE", "Only an open request can be changed");
+      }
+      await tx.delete(broadcastPromotionIntentsTable).where(eq(broadcastPromotionIntentsTable.broadcastId, requestId));
+    });
+    res.json({ hasPromotion: false });
+  } catch (error) {
+    if (error instanceof BroadcastFlowError) return void res.status(error.status).json({ error: error.message, code: error.code });
+    logger.error({ err: error }, "broadcast promotion removal failed");
+    res.status(500).json({ error: "Failed to remove the promo" });
   }
 });
 
@@ -1557,7 +1616,7 @@ router.post("/:id/select/:responseId", requireAuth, async (req: AuthRequest, res
       duplicate: outcome.duplicate,
     });
   } catch (e) {
-    if (e instanceof BroadcastFlowError) {
+    if (e instanceof BroadcastFlowError || e instanceof BroadcastPromotionError) {
       res.status(e.status).json({ error: e.message, code: e.code });
       return;
     }

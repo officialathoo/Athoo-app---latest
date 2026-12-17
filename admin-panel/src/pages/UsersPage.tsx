@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "wouter";
-import { Search, RefreshCw, Edit2, X, AlertTriangle, LogOut, ChevronLeft, ChevronRight } from "lucide-react";
+import { Link, useSearch } from "wouter";
+import { useQuery } from "@tanstack/react-query";
+import { Search, RefreshCw, Edit2, X, AlertTriangle, LogOut, ChevronLeft, ChevronRight, Users, UserCog, ShieldCheck } from "lucide-react";
 import { api, formatDate } from "@/lib/api";
-import type { User } from "@/lib/types";
+import type { DashboardData, User } from "@/lib/types";
 import { DataTable } from "@/components/ui/DataTable";
+import { StatCard } from "@/components/ui/StatCard";
+import { AdminPageHeader } from "@/components/ui/AdminPageHeader";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -13,6 +16,39 @@ type SortKey = "name" | "joinedAt" | "totalJobs";
 type ActionKind = "deactivate" | "reactivate" | "logout";
 
 export function UsersPage() {
+  const search = useSearch();
+  return new URLSearchParams(search).get("view") === "all" ? <AccountOverview /> : <CustomerAccounts key={search} />;
+}
+
+function AccountOverview() {
+  const { isSuperAdmin } = usePermissions();
+  const { data, isPending, refetch } = useQuery({
+    queryKey: ["admin", "dashboard"],
+    queryFn: () => api<{ dashboard: DashboardData }>("/api/admin/dashboard"),
+    staleTime: 15_000,
+  });
+  const counts = data?.dashboard;
+  return (
+    <div className="space-y-5">
+      <AdminPageHeader title="All accounts" description={counts ? `${counts.users.toLocaleString()} accounts` : undefined} />
+      {isPending && <p role="status" className="text-sm text-slate-500">Loading account counts…</p>}
+      {!counts && !isPending && (
+        <button type="button" onClick={() => void refetch()} className="text-sm font-medium text-blue-700">
+          Could not load accounts. Try again
+        </button>
+      )}
+      {counts && (
+        <div className="grid gap-4 sm:grid-cols-3">
+          <StatCard label="Customers" value={counts.customers} icon={Users} to="/users" />
+          <StatCard label="Providers" value={counts.providers} icon={UserCog} to="/providers" />
+          <StatCard label="Administrators" value={counts.admins} icon={ShieldCheck} to={isSuperAdmin() ? "/admin-users" : undefined} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CustomerAccounts() {
   const { toast } = useToast();
   const { hasPermission } = usePermissions();
   const canWrite = hasPermission("users.write");

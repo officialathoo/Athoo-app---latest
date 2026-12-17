@@ -1,3 +1,4 @@
+import { currentCommissionLimit } from "../domain/commissionDeadline";
 import { Router, type IRouter } from "express";
 import { getPlatformSettings } from "../lib/admin";
 import { logger } from "../lib/logger";
@@ -122,7 +123,10 @@ router.get("/settings/public", async (_req, res) => {
         supportEmail: s.supportEmail,
         maintenanceMode: s.maintenanceMode,
         defaultVisitCharge: s.defaultVisitCharge,
-        defaultCommissionLimit: s.defaultCommissionLimit,
+        defaultCommissionLimit: currentCommissionLimit(s),
+        minBookingNoticeHours: s.minBookingNoticeHours,
+        bookingMaxAdvanceDays: s.bookingMaxAdvanceDays,
+        bookingSameDayEnabled: s.bookingSameDayEnabled,
         defaultServiceRadiusKm: s.defaultServiceRadiusKm,
         broadcastTTLMinutes: s.broadcastTTLMinutes,
         maxNegotiationRounds: s.maxNegotiationRounds,

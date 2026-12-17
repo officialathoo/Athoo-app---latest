@@ -1,3 +1,4 @@
+import { formatBookingElapsed } from "@/services/bookingClock";
 import { Icon } from "@/components/ui/Icon";
 import { BookingProgress, ProviderJobChecklist, ProviderCompletionSummary } from "@/components/design";
 import { VideoPlayer } from "@/components/ui/VideoPlayer";
@@ -46,27 +47,6 @@ type LiveCoords = {
   accuracy?: number | null;
   updatedAt?: string;
 };
-
-function formatElapsed(startedAt?: string) {
-  if (!startedAt) return "00:00";
-
-  const diffSec = Math.max(
-    0,
-    Math.floor((Date.now() - new Date(startedAt).getTime()) / 1000)
-  );
-
-  const h = Math.floor(diffSec / 3600);
-  const m = Math.floor((diffSec % 3600) / 60);
-  const s = diffSec % 60;
-
-  if (h > 0) {
-    return `${h}h ${m.toString().padStart(2, "0")}m ${s
-      .toString()
-      .padStart(2, "0")}s`;
-  }
-
-  return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
-}
 
 function isValidLatLng(latitude?: number | null, longitude?: number | null) {
   return (
@@ -218,6 +198,7 @@ export default function JobDetailScreen() {
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
 
+  const [expandedDescriptionId, setExpandedDescriptionId] = useState<string | null>(null);
   const [booking, setBooking] = useState<Booking | null>(null);
   const [sharingPdf, setSharingPdf] = useState(false);
   const [showArriveOtp, setShowArriveOtp] = useState(false);
@@ -313,6 +294,7 @@ export default function JobDetailScreen() {
       }
     };
 
+    if (booking?.status === "in_progress") tick();
     pollRef.current = setInterval(tick, 60_000);
 
     return () => {
@@ -346,11 +328,11 @@ export default function JobDetailScreen() {
 
   useEffect(() => {
     if (booking?.status === "in_progress" && booking.jobStartedAt) {
-      setElapsed(formatElapsed(booking.jobStartedAt));
+      setElapsed(formatBookingElapsed(booking.jobStartedAt!));
 
       timerRef.current = setInterval(() => {
-        setElapsed(formatElapsed(booking.jobStartedAt));
-      }, 1000);
+        setElapsed(formatBookingElapsed(booking.jobStartedAt!));
+      }, 250);
     } else {
       if (timerRef.current) {
         clearInterval(timerRef.current);
@@ -1163,12 +1145,24 @@ export default function JobDetailScreen() {
                 </View>
               ) : null}
 
-              <View style={styles.infoRow}>
-                <Icon name="file-text" size={15} color={theme.colors.secondary} />
-                <Text style={styles.infoLabel}>Details</Text>
-                <Text style={[styles.infoVal, !booking.description && { color: theme.colors.textMuted, fontStyle: "italic" }]}>
+              <View style={{ gap: 8, paddingVertical: 8 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <Icon name="file-text" size={15} color={theme.colors.secondary} />
+                  <Text style={styles.infoLabel}>Job description</Text>
+                </View>
+                <Text selectable numberOfLines={expandedDescriptionId === booking.id ? undefined : 4}
+                  style={{ color: theme.colors.text, fontSize: 14, lineHeight: 21 }}>
                   {booking.description || "No additional details provided."}
                 </Text>
+                {booking.description && (
+                  <Pressable accessibilityRole="button" accessibilityState={{ expanded: expandedDescriptionId === booking.id }}
+                    style={{ minHeight: 44, alignSelf: "flex-start", justifyContent: "center" }}
+                    onPress={() => setExpandedDescriptionId(previous => previous === booking.id ? null : booking.id)}>
+                    <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>
+                      {expandedDescriptionId === booking.id ? "Show less" : "Read full description"}
+                    </Text>
+                  </Pressable>
+                )}
               </View>
             </View>
 
@@ -1449,20 +1443,34 @@ export default function JobDetailScreen() {
                   <Text style={styles.invoiceModalLabel}>Visit Charge</Text>
                   <Text style={styles.invoiceModalValue}>Rs. {VISIT_CHARGE}</Text>
                 </View>
+                {Number(booking?.customerDiscountAmount || 0) > 0 && (
+                  <View style={styles.invoiceModalRow}>
+                    <Text style={styles.invoiceModalLabel}>Customer promo</Text>
+                    <Text style={styles.invoiceModalValue}>− Rs. {booking?.customerDiscountAmount?.toLocaleString()}</Text>
+                  </View>
+                )}
                 <View style={[styles.invoiceModalRow, { borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 8, marginTop: 4 }]}>
-                  <Text style={[styles.invoiceModalLabel, { fontWeight: "800", fontSize: 15 }]}>Total Amount</Text>
+                  <Text style={[styles.invoiceModalLabel, { fontWeight: "800", fontSize: 15 }]}>Customer Bill</Text>
                   <Text style={[styles.invoiceModalValue, { fontWeight: "900", fontSize: 17, color: theme.colors.primary }]}>
-                    Rs. {((booking?.price || 0) + VISIT_CHARGE).toLocaleString()}
+                    Rs. {Math.max(0, (booking?.price || 0) + VISIT_CHARGE - (booking?.customerDiscountAmount || 0)).toLocaleString()}
                   </Text>
                 </View>
                 <View style={styles.invoiceModalRow}>
-                  <Text style={styles.invoiceModalLabel}>Platform Commission</Text>
+                  <Text style={styles.invoiceModalLabel}>{booking?.commissionDiscountAmount ? "Athoo Commission After Discount" : "Athoo Commission"}</Text>
                   <Text style={[styles.invoiceModalValue, { color: theme.colors.danger }]}>- Rs. {booking?.commissionAmount || 0}</Text>
                 </View>
+                {Number(booking?.commissionDiscountAmount || 0) > 0 && (
+                  <View style={styles.invoiceModalRow}>
+                    <Text style={styles.invoiceModalLabel}>Commission savings · کمیشن میں بچت</Text>
+                    <Text style={[styles.invoiceModalValue, { color: theme.colors.success }]}>
+                      Rs. {booking?.commissionDiscountAmount?.toLocaleString()}
+                    </Text>
+                  </View>
+                )}
                 <View style={styles.invoiceModalRow}>
                   <Text style={[styles.invoiceModalLabel, { fontWeight: "700" }]}>Your Earnings</Text>
                   <Text style={[styles.invoiceModalValue, { fontWeight: "800", color: theme.colors.success }]}>
-                    Rs. {((booking?.price || 0) + VISIT_CHARGE - (booking?.commissionAmount || 0)).toLocaleString()}
+                    Rs. {(booking?.providerAmount ?? ((booking?.price || 0) + VISIT_CHARGE - (booking?.commissionAmount || 0))).toLocaleString()}
                   </Text>
                 </View>
               </View>

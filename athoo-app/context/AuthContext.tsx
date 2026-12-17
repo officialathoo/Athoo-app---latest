@@ -15,6 +15,7 @@ import {
   isBiometricEnabled,
 } from "@/services/biometric";
 import { apiErrorToMessage } from "@/lib/apiError";
+import { resolveSignInProfile } from "@/lib/signInProfile";
 import { getDeviceId } from "@/services/deviceIdentity";
 import { getSecureItem, removeSecureItem, setSecureItem } from "@/services/secureSessionStorage";
 import { getFastForegroundLocation } from "@/services/location";
@@ -58,6 +59,8 @@ export interface User {
   totalCommission?: number;
   commissionLimit?: number;
   isBlocked?: boolean;
+  commissionRestricted?: boolean;
+  commissionOutstandingSince?: string | null;
   blockedReason?: string;
   legalVersion?: string | null;
   termsAcceptedAt?: string | null;
@@ -179,6 +182,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const attachSavedProviders = useCallback(async (u: User | null) => {
     if (!u) return null;
+    if (u.commissionRestricted) return u;
     const storageKey = `${SAVED_KEY}_${u.id}`;
     let cachedIds: string[] = [];
     try {
@@ -300,17 +304,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      if (!user || requiresBiometric) {
+      if (!user || requiresBiometric || user.commissionRestricted) {
         realtime.stop();
         return;
       }
       const token = await getToken();
       if (!mounted || !token) return;
-      await notificationService.syncPushToken(api.baseUrl, token);
       realtime.start();
+      void notificationService.syncPushToken(api.baseUrl, token);
     })();
     return () => { mounted = false; };
-  }, [requiresBiometric, user]);
+  }, [requiresBiometric, user?.id, user?.commissionRestricted]);
 
   useEffect(() => {
     return () => { realtime.stop(); };
@@ -345,7 +349,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const syncProviderLocation = useCallback(async (force = false) => {
-    if (!user?.id || user.role !== "provider" || requiresBiometric) return;
+    if (!user?.id || user.role !== "provider" || user.commissionRestricted || requiresBiometric) return;
     if (providerLocationSyncPromiseRef.current) return providerLocationSyncPromiseRef.current;
     const now = Date.now();
     if (!force && now - lastProviderLocationSyncAtRef.current < runtimeConfig.location.providerForegroundSyncIntervalMs) return;
@@ -505,8 +509,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await setRefreshToken(res.refreshToken || null, remember);
       const savedToken = await getToken();
       if (!savedToken) return { success: false, isNewUser: false, error: "Token was not saved on device" };
-      const me = await api.getMe();
-      const rawUser = (me?.user as any) || (res.user as any) || null;
+      const rawUser = await resolveSignInProfile(res.user, role, api.getMe);
       if (!rawUser) return { success: false, isNewUser: false, error: "User profile could not be loaded" };
       const hydrated = await attachSavedProviders(sanitizeUser(rawUser));
       await setSecureItem(SESSION_USER_CACHE_KEY, JSON.stringify(hydrated)).catch(() => undefined);
@@ -557,8 +560,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await setRefreshToken(res.refreshToken || null, remember);
       const savedToken = await getToken();
       if (!savedToken) return { success: false, error: "Token was not saved on device" };
-      const me = await api.getMe();
-      const rawUser = (me?.user as any) || (res.user as any) || null;
+      const rawUser = await resolveSignInProfile(res.user, role, api.getMe);
       if (!rawUser) return { success: false, error: "User profile could not be loaded" };
       const hydrated = await attachSavedProviders(sanitizeUser(rawUser));
       await setSecureItem(SESSION_USER_CACHE_KEY, JSON.stringify(hydrated)).catch(() => undefined);
@@ -578,8 +580,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await setRefreshToken(res.refreshToken || null, remember);
       const savedToken = await getToken();
       if (!savedToken) return { success: false, error: "Token was not saved on device" };
-      const me = await api.getMe();
-      const rawUser = (me?.user as any) || (res.user as any) || null;
+      const rawUser = await resolveSignInProfile(res.user, role, api.getMe);
       if (!rawUser) return { success: false, error: "User profile could not be loaded" };
       const hydrated = await attachSavedProviders(sanitizeUser(rawUser));
       await setSecureItem(SESSION_USER_CACHE_KEY, JSON.stringify(hydrated)).catch(() => undefined);

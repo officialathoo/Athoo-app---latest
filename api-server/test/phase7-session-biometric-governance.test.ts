@@ -36,6 +36,11 @@ test("mobile and admin clients attach stable device identity to authentication r
   const adminApi = read("admin-panel/src/lib/api.ts");
   assert.match(deviceIdentity, /athoo_device_id/);
   assert.match(deviceIdentity, /setSecureItem/);
+  assert.match(deviceIdentity, /getRandomValues\(new Uint8Array\(16\)\)/);
+  assert.doesNotMatch(deviceIdentity, /Math\.random/);
+  const deviceIdSource = adminApi.slice(adminApi.indexOf("export function getAdminDeviceId"), adminApi.indexOf("function sanitizeBaseUrl"));
+  assert.match(deviceIdSource, /crypto\.getRandomValues/);
+  assert.doesNotMatch(deviceIdSource, /Math\.random/);
   assert.match(mobileApi, /"X-Athoo-Device-Id": deviceId/);
   assert.match(adminApi, /athoo_admin_device_id/);
   assert.match(adminApi, /"X-Athoo-Device-Id": getAdminDeviceId\(\)/);
@@ -56,7 +61,7 @@ test("purpose tokens preserve device binding for realtime and protected objects"
   const ws = read("api-server/src/ws.ts");
   const storage = read("api-server/src/routes/storage.ts");
   assert.match(auth, /deviceId: normalizeSessionDeviceId/);
-  assert.match(middleware, /isSessionActive\(decoded\.sessionId, decoded\.userId, decoded\.deviceId\)/);
+  assert.match(middleware, /isSessionActive\(decoded\.sessionId, decoded\.userId, decoded\.deviceId, decoded\.role\)/);
   assert.match(ws, /decoded\.deviceId/);
   assert.match(storage, /verifyActiveAccessToken\(token, req\.headers\["x-athoo-device-id"\]\)/);
 });
@@ -109,11 +114,11 @@ test("admin login history exposes device identity for investigations", () => {
 });
 
 
-test("server logout clears push ownership before revoking the session", () => {
+test("server logout revokes the session and clears push ownership atomically", () => {
   const auth = read("api-server/src/routes/auth.ts");
-  const logoutStart = auth.indexOf('router.post("/logout"');
-  const logoutEnd = auth.indexOf('router.post("/logout-all"');
-  const block = auth.slice(logoutStart, logoutEnd);
-  assert.match(block, /expoPushToken: null/);
-  assert.ok(block.indexOf("expoPushToken: null") < block.indexOf("revokeSession"));
+  const sessions = read("api-server/src/lib/session.ts");
+  assert.match(auth, /await logoutSession\(req\.user!\.sessionId!, req\.user!\.userId, deviceId, false\)/);
+  assert.match(auth, /await logoutSession\(req\.user!\.sessionId!, req\.user!\.userId, null, true\)/);
+  const logout = sessions.slice(sessions.indexOf("export async function logoutSession"), sessions.indexOf("export async function revokeSession"));
+  assert.match(logout, /db\.transaction[\s\S]*lockActiveSession[\s\S]*update\(authSessionsTable\)[\s\S]*delete\(pushTokensTable\)[\s\S]*expoPushToken/);
 });

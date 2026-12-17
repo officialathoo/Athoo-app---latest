@@ -1,3 +1,4 @@
+import { useSettings } from "@/context/SettingsContext";
 import { AthooMapFallback } from "@/components/maps/AthooMapFallback";
 import { BookingPriceSummary, BookingProgress } from "@/components/design";
 import { Icon } from "@/components/ui/Icon";
@@ -9,6 +10,7 @@ import * as Location from "expo-location";
 import React, { useEffect, useRef, useState , useMemo} from "react";
 import {
   ActivityIndicator,
+  FlatList,
   Alert,
   Platform,
   Pressable,
@@ -40,11 +42,11 @@ import { TimePicker, formatTimeValue, type TimeValue } from "@/components/ui/Tim
 import { isPastOrTooSoon } from "@/utils/dateTime";
 import { apiErrorToMessage } from "@/lib/apiError";
 
-function getDates() {
+function getDates(maxAdvanceDays: number, sameDayEnabled: boolean) {
   const dates = [];
   const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  for (let i = 0; i < 7; i++) {
+  for (let i = sameDayEnabled ? 0 : 1; i <= maxAdvanceDays; i++) {
     const d = new Date();
     d.setDate(d.getDate() + i);
     const year = d.getFullYear();
@@ -164,8 +166,11 @@ export default function BookServiceScreen() {
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [videoUploadProgress, setVideoUploadProgress] = useState<UploadProgress | null>(null);
 
-  const dates = getDates();
-  const [selectedDate, setSelectedDate] = useState(dates[0].date);
+  const { settings: bookingPolicy } = useSettings();
+  const dates = useMemo(() => getDates(bookingPolicy.bookingMaxAdvanceDays, bookingPolicy.bookingSameDayEnabled),
+    [bookingPolicy.bookingMaxAdvanceDays, bookingPolicy.bookingSameDayEnabled]);
+  const [dateChoice, setSelectedDate] = useState<string | null>(null);
+  const selectedDate = dateChoice && dates.some(day => day.date === dateChoice) ? dateChoice : dates[0].date;
   const [timeValue, setTimeValue] = useState<TimeValue>({ hour: 8, minute: 0, period: "AM" });
   const selectedTime = formatTimeValue(timeValue);
 
@@ -213,7 +218,7 @@ export default function BookServiceScreen() {
 
   const [promoCode, setPromoCode] = useState("");
   const [promoValidating, setPromoValidating] = useState(false);
-  const [appliedPromo, setAppliedPromo] = useState<{ code: string; discountType: "fixed" | "percentage"; discountValue: number; description: string | null } | null>(null);
+  const [appliedPromo, setAppliedPromo] = useState<{ code: string; estimatedDiscount: number; minBookingValue: number; description: string | null } | null>(null);
   const [promoError, setPromoError] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
@@ -464,7 +469,12 @@ export default function BookServiceScreen() {
       const estimatedBookingValue = offerVal + travelVal;
       const res = await api.validatePromo(code, estimatedBookingValue);
       if (res.promo) {
-        setAppliedPromo({ code: res.promo.code, discountType: res.promo.discountType, discountValue: res.promo.discountValue, description: res.promo.description });
+        setAppliedPromo({
+          code: res.promo.code,
+          estimatedDiscount: res.discount ?? 0,
+          minBookingValue: res.promo.minBookingValue ?? 0,
+          description: res.promo.description,
+        });
       } else {
         setPromoError("Invalid or expired promo code.");
       }
@@ -544,6 +554,18 @@ export default function BookServiceScreen() {
     if (!user) { showError("Login Required", "Please log in to continue."); return; }
     if (!selectedCategory) { showError("Error", "No category selected."); return; }
     if (!address.trim()) { showError("Error", "Please enter your address."); return; }
+    const hourlyInput = offerHourlyRate.trim();
+    const travelInput = travelCharge.trim();
+    const parsedOffer = hourlyInput ? Number(hourlyInput) : undefined;
+    const parsedTravelCharge = travelInput ? Number(travelInput) : 500;
+    if (parsedOffer !== undefined && (!/^\d+$/.test(hourlyInput) || !Number.isSafeInteger(parsedOffer) || parsedOffer > 10_000_000)) {
+      showError("Invalid hourly offer", "Enter a whole-rupee hourly offer between 0 and 10,000,000.");
+      return;
+    }
+    if (travelInput && (!/^\d+$/.test(travelInput) || !Number.isSafeInteger(parsedTravelCharge) || parsedTravelCharge > 1_000_000)) {
+      showError("Invalid travelling charge", "Enter a whole-rupee travelling charge between 0 and 1,000,000.");
+      return;
+    }
     if (!userLocation) { showError("Confirm location", "Choose the service address from search, GPS, a saved place, or the map pin."); return; }
     let verifiedLocationMeta = locationMeta;
     if (!verifiedLocationMeta) {
@@ -558,7 +580,7 @@ export default function BookServiceScreen() {
       showError("Confirm city and area", "Athoo could not verify the city and area for this service address. Search the exact address again before booking.");
       return;
     }
-    const dateTimeError = isPastOrTooSoon(selectedDate, selectedTime, 20);
+    const dateTimeError = isPastOrTooSoon(selectedDate, selectedTime, bookingPolicy.minBookingNoticeHours * 60);
     if (dateTimeError) {
       showError("Invalid booking time", dateTimeError);
       return;
@@ -597,10 +619,6 @@ export default function BookServiceScreen() {
     }
 
     try {
-      const parsedOffer = offerHourlyRate.trim() ? parseInt(offerHourlyRate, 10) : undefined;
-
-      const parsedTravelCharge = travelCharge.trim() ? Math.max(0, parseInt(travelCharge, 10) || 0) : 500;
-
       const finalAddress = [address.trim(), manualDetails.trim()].filter(Boolean).join(" — ");
 
       if (isDirectBooking && paramProviderId) {
@@ -664,6 +682,7 @@ export default function BookServiceScreen() {
           scheduledDate: selectedDate,
           scheduledTime: selectedTime,
           customerOffer: parsedOffer && parsedOffer >= 100 ? parsedOffer : undefined,
+          promoCode: appliedPromo?.code,
           travellingCharge: parsedTravelCharge,
         });
         broadcastRequestIdRef.current = null;
@@ -958,6 +977,7 @@ export default function BookServiceScreen() {
                 style={styles.textArea}
                 value={description}
                 onChangeText={setDescription}
+                maxLength={4000}
                 placeholder={"E.g. \"Kitchen pipe is leaking under the sink, started 2 days ago...\""}
                 placeholderTextColor={theme.colors.textMuted}
                 multiline
@@ -1007,24 +1027,24 @@ export default function BookServiceScreen() {
         {step === 3 && (
           <View style={styles.section}>
             <Text style={styles.heading}>When do you need it?</Text>
-            <Text style={styles.sub}>Schedule up to 7 days ahead</Text>
+            <Text style={styles.sub}>
+              Book up to {bookingPolicy.bookingMaxAdvanceDays} days ahead
+            </Text>
 
             <Text style={styles.fieldLabel}>Select Date</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <View style={{ flexDirection: "row", gap: 10 }}>
-                {dates.map((d) => (
-                  <Pressable
-                    key={d.date}
-                    onPress={() => setSelectedDate(d.date)}
-                    style={[styles.dateCard, selectedDate === d.date && styles.dateCardActive]}
-                  >
-                    <Text style={[styles.dayLbl, selectedDate === d.date && styles.dateActiveText]}>{d.label}</Text>
-                    <Text style={[styles.dateNum, selectedDate === d.date && styles.dateActiveText]}>{d.dayNum}</Text>
-                    <Text style={[styles.monthLbl, selectedDate === d.date && styles.dateActiveText]}>{d.monthAbbr}</Text>
-                  </Pressable>
-                ))}
-              </View>
-            </ScrollView>
+            <FlatList horizontal showsHorizontalScrollIndicator={false} data={dates}
+              keyExtractor={day => day.date} extraData={selectedDate}
+              contentContainerStyle={{ gap: 10 }} initialNumToRender={7}
+              renderItem={({ item: day }) => (
+                <Pressable accessibilityRole="button" accessibilityState={{ selected: selectedDate === day.date }}
+                  accessibilityLabel={day.date} onPress={() => setSelectedDate(day.date)}
+                  style={[styles.dateCard, selectedDate === day.date && styles.dateCardActive]}>
+                  <Text style={[styles.dayLbl, selectedDate === day.date && styles.dateActiveText]}>{day.label}</Text>
+                  <Text style={[styles.dateNum, selectedDate === day.date && styles.dateActiveText]}>{day.dayNum}</Text>
+                  <Text style={[styles.monthLbl, selectedDate === day.date && styles.dateActiveText]}>{day.monthAbbr}</Text>
+                </Pressable>
+              )}
+            />
 
             <Text style={[styles.fieldLabel, { marginTop: 20 }]}>Select Time</Text>
             <TimePicker value={timeValue} onChange={setTimeValue} />
@@ -1106,6 +1126,7 @@ export default function BookServiceScreen() {
               <TextInput
                 style={styles.offerInput}
                 value={offerHourlyRate}
+                maxLength={8}
                 onChangeText={(v) => { setOfferHourlyRate(v.replace(/[^0-9]/g, "")); if (appliedPromo) { setAppliedPromo(null); setPromoError("Price changed. Apply the promo again."); } }}
                 placeholder="0"
                 placeholderTextColor={theme.colors.textMuted}
@@ -1142,6 +1163,7 @@ export default function BookServiceScreen() {
               <TextInput
                 style={styles.offerInput}
                 value={travelCharge}
+                maxLength={7}
                 onChangeText={(v) => { setTravelCharge(v.replace(/[^0-9]/g, "")); if (appliedPromo) { setAppliedPromo(null); setPromoError("Travel charge changed. Apply the promo again."); } }}
                 placeholder="0"
                 placeholderTextColor={theme.colors.textMuted}
@@ -1163,9 +1185,6 @@ export default function BookServiceScreen() {
               ))}
             </View>
 
-            {/* Promo codes are currently booking-bound for direct bookings only.
-                Broadcast conversion does not yet carry a promo snapshot. */}
-            {isDirectBooking ? (
             <View style={styles.promoSection}>
               <Text style={styles.fieldLabel}>Promo Code <Text style={styles.optionalTag}>(optional)</Text></Text>
               <View style={styles.promoRow}>
@@ -1208,9 +1227,11 @@ export default function BookServiceScreen() {
                 <View style={styles.promoSuccess}>
                   <Icon name="check-circle" size={15} color={theme.colors.success} />
                   <Text style={styles.promoSuccessText}>
-                    {appliedPromo.discountType === "fixed"
-                      ? `Rs. ${appliedPromo.discountValue.toLocaleString()} discount applied!`
-                      : `${appliedPromo.discountValue}% discount applied!`}
+                    {appliedPromo.estimatedDiscount > 0
+                      ? `Estimated savings Rs. ${appliedPromo.estimatedDiscount.toLocaleString()}`
+                      : appliedPromo.minBookingValue > 0
+                        ? `Promo applies on a final bill of Rs. ${appliedPromo.minBookingValue.toLocaleString()} or more`
+                        : "Promo attached. Savings will be calculated on the final bill."}
                     {appliedPromo.description ? `  · ${appliedPromo.description}` : ""}
                   </Text>
                 </View>
@@ -1222,19 +1243,11 @@ export default function BookServiceScreen() {
                 </View>
               ) : null}
             </View>
-            ) : null}
 
             <BookingPriceSummary
               hourlyRate={offerHourlyRate ? Number(offerHourlyRate) : 0}
               travelCharge={Number(travelCharge || 0)}
-              discount={isDirectBooking && appliedPromo
-                ? appliedPromo.discountType === "fixed"
-                  ? Math.min(
-                      Number(offerHourlyRate || 0) + Number(travelCharge || 0),
-                      appliedPromo.discountValue,
-                    )
-                  : Math.round(((Number(offerHourlyRate || 0) + Number(travelCharge || 0)) * appliedPromo.discountValue) / 100)
-                : 0}
+              discount={appliedPromo?.estimatedDiscount || 0}
               openOffer={!offerHourlyRate}
               title={isDirectBooking ? "Estimated booking total" : "Your broadcast offer"}
               testID="customer-booking-price-summary"
@@ -1275,15 +1288,13 @@ export default function BookServiceScreen() {
                   <Text style={[styles.summaryVal, { color: theme.colors.success }]}>Attached</Text>
                 </View>
               )}
-              {isDirectBooking && appliedPromo && (
+              {appliedPromo && (
                 <View style={styles.summaryRow}>
                   <Icon name="tag" size={13} color={theme.colors.success} />
                   <Text style={styles.summaryLbl}>Promo</Text>
                   <Text style={[styles.summaryVal, { color: theme.colors.success, fontWeight: "800" }]}>
-                    {appliedPromo.code} ·{" "}
-                    {appliedPromo.discountType === "fixed"
-                      ? `Rs. ${appliedPromo.discountValue.toLocaleString()} off`
-                      : `${appliedPromo.discountValue}% off`}
+                    {appliedPromo.code}{appliedPromo.estimatedDiscount > 0
+                      ? ` · estimated Rs. ${appliedPromo.estimatedDiscount.toLocaleString()} off` : ""}
                   </Text>
                 </View>
               )}

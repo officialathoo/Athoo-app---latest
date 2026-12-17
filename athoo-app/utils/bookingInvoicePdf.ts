@@ -27,6 +27,8 @@ export type InvoiceBookingLike = {
   visitCharge?: number | null;
   discountAmount?: number | null;
   commissionAmount?: number | null;
+  commissionDiscountAmount?: number | null;
+  athooPromoSubsidy?: number | null;
   providerAmount?: number | null;
   ratePerHour?: number | null;
   durationMinutes?: number | null;
@@ -152,6 +154,8 @@ async function resolveInvoiceRecord(
       totalAmount: invoice.totalAmount,
       discountAmount: invoice.discountAmount,
       commissionAmount: invoice.commissionAmount,
+      commissionDiscountAmount: invoice.commissionDiscountAmount,
+      athooPromoSubsidy: invoice.athooPromoSubsidy,
       providerAmount: invoice.providerAmount,
       ratePerHour: booking.ratePerHour,
       durationMinutes: booking.durationMinutes,
@@ -178,6 +182,8 @@ function buildHtml(
   const calculatedTotal = Math.max(0, serviceAmount + visitCharge - discount);
   const total = Math.max(0, Number(b.totalAmount ?? calculatedTotal));
   const commission = Math.max(0, Number(b.commissionAmount || 0));
+  const promoSubsidy = Math.max(0, Number(b.athooPromoSubsidy || 0));
+  const commissionDiscount = Math.max(0, Number(b.commissionDiscountAmount || 0));
   const netToProvider = Math.max(0, Number(b.providerAmount ?? total - commission));
   const ratePerHour = Math.max(0, Number(b.ratePerHour || 0));
   const startedAtMs = b.jobStartedAt ? new Date(b.jobStartedAt).getTime() : Number.NaN;
@@ -222,7 +228,7 @@ function buildHtml(
   ].filter(Boolean).join("");
 
   const providerStatement = role === "provider"
-    ? `<div class="provider-statement"><div><span>Athoo commission</span><strong class="danger">&minus;${money(commission)}</strong></div><div class="provider-net"><span>NET TO PROVIDER</span><strong>${money(netToProvider)}</strong></div></div>`
+    ? `<div class="provider-statement"><div><span>${commissionDiscount > 0 ? "Athoo commission after discount" : "Athoo commission"}</span><strong class="danger">&minus;${money(commission)}</strong></div>${commissionDiscount > 0 ? `<div><span>Commission savings</span><strong>${money(commissionDiscount)}</strong></div>` : ""}${promoSubsidy > 0 ? `<div><span>Athoo-funded customer discount</span><strong>${money(promoSubsidy)}</strong></div>` : ""}<div class="provider-net"><span>NET TO PROVIDER</span><strong>${money(netToProvider)}</strong></div></div>`
     : "";
 
   const supportRows = [

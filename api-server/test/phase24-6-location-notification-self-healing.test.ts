@@ -41,7 +41,10 @@ test("push token registration self-heals on foreground and on a bounded active-s
   assert.match(config, /PUSH_TOKEN_SYNC_INTERVAL_MS: pushTokenSyncIntervalMs/);
   assert.match(env, /^EXPO_PUBLIC_PUSH_TOKEN_SYNC_INTERVAL_MS=900000$/m);
   assert.match(notifications, /options: \{ force\?: boolean \} = \{\}/);
-  assert.match(notifications, /!options\.force && this\.syncedToken === expoPushToken/);
+  assert.match(notifications, /!options\.force && this\.syncedSessionKey === syncSessionKey/);
+  assert.match(notifications, /normalizeApiBaseUrl\(apiBaseUrl\)/);
+  assert.match(notifications, /this\.syncedSessionKey = syncSessionKey/);
+  assert.match(notifications, /signal: controller\.signal/);
   assert.match(notifications, /lastTokenSyncAt/);
   assert.match(notifications, /private tokenSyncPromise: Promise<void> \| null = null/);
   assert.match(notifications, /private tokenSyncSessionKey: string \| null = null/);

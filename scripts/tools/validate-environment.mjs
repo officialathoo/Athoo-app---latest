@@ -44,6 +44,10 @@ for (const key of ["API_BASE_URL", "ADMIN_BASE_URL"]) {
   if (!value.startsWith("https://")) errors.push(`${key} must use HTTPS`);
 }
 if ((values.get("CORS_ORIGINS") || "").includes("*")) errors.push("CORS_ORIGINS must not contain wildcard origins");
+
+if (values.get("DEPLOYMENT_ENVIRONMENT") === "audit-staging" && !/^\+923\d{9}$/.test(values.get("OTP_TEST_RECIPIENT") || "")) {
+  errors.push("Audit staging requires a single OTP_TEST_RECIPIENT in +923 format");
+}
 const storageProviderAliases = new Map([
   ["r2", "r2"], ["cloudflare-r2", "r2"], ["cloudflare_r2", "r2"],
   ["s3", "s3"], ["aws", "s3"], ["aws-s3", "s3"], ["aws_s3", "s3"],
@@ -137,6 +141,19 @@ if (!new Set(["memory", "disabled"]).has(cacheProvider)) {
   errors.push("CACHE_PROVIDER must be memory or disabled; redis remains reserved until the shared adapter migration is complete");
 }
 if (cacheProvider === "memory") warnings.push("CACHE_PROVIDER=memory is certified for one API instance only");
+const rateLimitStore = values.get("RATE_LIMIT_STORE") || "memory";
+if (rateLimitStore !== "memory" && rateLimitStore !== "redis") errors.push("RATE_LIMIT_STORE must be memory or redis");
+if (rateLimitStore === "redis") {
+  try {
+    const url = new URL(values.get("RATE_LIMIT_REDIS_URL") || "");
+    if (!["redis:", "rediss:"].includes(url.protocol) || !url.hostname || url.hash) throw new Error();
+  } catch {
+    errors.push("RATE_LIMIT_REDIS_URL must be a valid Redis URL when RATE_LIMIT_STORE=redis");
+  }
+  if (!/^[a-z0-9_-]{1,48}$/i.test(values.get("RATE_LIMIT_REDIS_NAMESPACE") || "athoo")) {
+    errors.push("RATE_LIMIT_REDIS_NAMESPACE must be 1–48 letters, digits, underscores or hyphens");
+  }
+}
 if (!values.get("METRICS_TOKEN")) warnings.push("METRICS_TOKEN is not set; protected operational metrics will be unavailable");
 if (!values.get("SENTRY_DSN") && !values.get("ERROR_TRACKING_DSN")) warnings.push("No error-tracking DSN is configured");
 const emailProviderLabel = (values.get("EMAIL_PROVIDER") || "smtp").trim().toLowerCase();
@@ -276,6 +293,8 @@ if (marketingEnabled) {
 if (!values.get("EMAIL_OTP_HASH_SECRET") && !values.get("OTP_HASH_SECRET")) warnings.push("Email OTP hashing will fall back to JWT_SECRET; a separate EMAIL_OTP_HASH_SECRET is recommended");
 
 const otpChannelAliases = new Map([
+  ["evolution", "evolution_whatsapp"], ["evolution_whatsapp", "evolution_whatsapp"],
+  ["baileys", "evolution_whatsapp"], ["baileys_whatsapp", "evolution_whatsapp"],
   ["whatsapp", "whatsapp_cloud"], ["whatsapp_cloud", "whatsapp_cloud"], ["meta_whatsapp", "whatsapp_cloud"],
   ["email", "email"], ["smtp", "email"],
   ["sms", "http_sms"], ["http_sms", "http_sms"], ["custom_sms", "http_sms"],
@@ -290,6 +309,21 @@ const otpChannels = [...new Set(rawOtpChannels.map((value) => otpChannelAliases.
 if (!otpChannels.length) errors.push("OTP_DELIVERY_CHANNELS must include at least one supported delivery channel");
 const otpDeliveryMode = (values.get("OTP_DELIVERY_MODE") || "first_success").toLowerCase();
 if (!new Set(["all", "first_success"]).has(otpDeliveryMode)) errors.push("OTP_DELIVERY_MODE must be all or first_success");
+
+const evolutionUrl = values.get("EVOLUTION_API_BASE_URL") || values.get("EVOLUTION_API_URL") || "";
+const evolutionConfigured = Boolean(evolutionUrl && values.get("EVOLUTION_API_KEY"));
+if (otpChannels.includes("evolution_whatsapp") && evolutionUrl) {
+  try {
+    const url = new URL(evolutionUrl);
+    if (url.protocol !== "https:" || url.username || url.password) throw new Error();
+  } catch {
+    errors.push("EVOLUTION_API_BASE_URL must be a valid HTTPS URL without embedded credentials");
+  }
+}
+if (values.get("DEPLOYMENT_ENVIRONMENT") === "audit-staging"
+    && (!evolutionConfigured || !values.get("EVOLUTION_INSTANCE") || !otpChannels.includes("evolution_whatsapp"))) {
+  errors.push("Audit staging requires Evolution OTP with a configured HTTPS URL, API key and instance");
+}
 
 const whatsappConfigured = Boolean(values.get("WHATSAPP_ACCESS_TOKEN") && values.get("WHATSAPP_PHONE_NUMBER_ID"));
 const whatsappBaseUrl = values.get("WHATSAPP_GRAPH_BASE_URL") || "https://graph.facebook.com";
@@ -313,15 +347,14 @@ if (otpChannels.includes("http_sms")) {
   if (!values.get("SMS_HTTP_AUTH_VALUE")) warnings.push("http_sms delivery has no SMS_HTTP_AUTH_VALUE; confirm the provider intentionally allows unauthenticated requests");
 }
 const configuredOtpChannels = otpChannels.filter((channel) =>
-  (channel === "whatsapp_cloud" && whatsappConfigured)
+  (channel === "evolution_whatsapp" && evolutionConfigured)
+  || (channel === "whatsapp_cloud" && whatsappConfigured)
   || (channel === "email" && smtpConfigured)
   || (channel === "http_sms" && smsProvider === "http_json" && Boolean(values.get("SMS_HTTP_ENDPOINT"))),
 );
 if (!configuredOtpChannels.length) errors.push("No configured production OTP delivery channel is available; authentication OTP requests would return 503");
-// TEMPORARY RELAXATION (revert before production certification): downgraded from error to warning
-// so the service can deploy with email-only OTP until a phone channel (WhatsApp Cloud / http_sms) is configured.
-const configuredPhoneOtpChannels = configuredOtpChannels.filter((channel) => channel === "whatsapp_cloud" || channel === "http_sms");
-if (!configuredPhoneOtpChannels.length) warnings.push("No phone-bound OTP channel is configured; phone-number registration requires WhatsApp Cloud or the portable HTTP SMS adapter (TEMPORARY: downgraded to warning)");
+const configuredPhoneOtpChannels = configuredOtpChannels.filter((channel) => channel !== "email");
+if (!configuredPhoneOtpChannels.length) warnings.push("No phone-bound OTP channel is configured; phone-number registration requires Evolution, WhatsApp Cloud, or the portable HTTP SMS adapter");
 validateBoundedInteger("WHATSAPP_TIMEOUT_MS", 10000, 1000, 60000);
 validateBoundedInteger("SMS_HTTP_TIMEOUT_MS", 10000, 1000, 60000);
 if (values.get("ALLOW_DEV_OTP_RESPONSE") === "true") {

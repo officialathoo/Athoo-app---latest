@@ -1,11 +1,16 @@
+import { adminMfaPolicy, matchAdminTotpStep } from "../lib/adminMfa";
+import { boundedWholeAmount, MAX_HOURLY_OFFER_PKR } from "../domain/bookingAmounts";
+import { parsePlainText } from "../lib/contentSecurity";
+import { UPLOADED_IMAGE_TYPES } from "../lib/uploadContentPolicy";
 import { Router, type Response } from "express";
 import { logger } from "../lib/logger";
 import { db } from "@workspace/db";
 import { usersTable, otpsTable, loginHistoryTable, adminBlacklistTable, emailPreferencesTable, pushTokensTable } from "@workspace/db/schema";
-import { eq, and, or, desc, sql, ne } from "drizzle-orm";
-import { signAccessToken, signPurposeToken, verifyToken, requireAuth, type AuthRequest } from "../middlewares/auth";
-import { createSession, rotateSession, revokeSession, revokeAllUserSessions, normalizeSessionDeviceId } from "../lib/session";
-import { getPlatformSettings, safeUserAllowlist } from "../lib/admin";
+import { eq, and, or, desc, sql, ne, isNull, lte } from "drizzle-orm";
+import { isCommissionRestricted } from "../domain/commissionDeadline";
+import { signAccessToken, signPurposeToken, verifyToken, requireAuth, requireAuthAllowCommissionRecovery, type AuthRequest } from "../middlewares/auth";
+import { createSession, SessionCredentialsChangedError, rotateSession, lockActiveSession, logoutSession, revokeAllUserSessions, normalizeSessionDeviceId } from "../lib/session";
+import { getPlatformSettings, toPublicProvider } from "../lib/admin";
 import { LEGAL_VERSION } from "../lib/legal";
 import { normalizeStoredObjectPath } from "../lib/storageSecurity";
 import { isCleanOwnedUploadObjectPath } from "../lib/verifiedUploads";
@@ -13,8 +18,11 @@ import { cleanupReplacedOwnedMedia } from "../lib/mediaLifecycle";
 // Rate limiting is handled globally by express-rate-limit in app.ts
 import * as bcrypt from "bcryptjs";
 import crypto from "crypto";
-import { accountUnavailableResponse, cleanOtpPurpose, otpHashMatches, type OtpPurpose } from "../lib/authOtpPolicy";
+import { accountUnavailableResponse, cleanOtpPurpose, otpHashMatches, OTP_TTL_SECONDS, OTP_MAX_ATTEMPTS, OTP_RESEND_COOLDOWN_SECONDS, type OtpPurpose } from "../lib/authOtpPolicy";
 import { hasSeenDevice, normalizeEmailAddress, queueNewDeviceEmail, queuePasswordChangedEmail, queueWelcomeEmail, sendEmailChallenge, verifyEmailChallenge } from "../lib/emailAuth";
+import { commitPasswordReset } from "../lib/passwordReset";
+import { disconnectUserSessions } from "../lib/sessionConnections";
+import { reserveAuthenticationOtp } from "../lib/otpReservation";
 import { deliverAuthenticationOtp } from "../lib/otpDelivery";
 import { recordUserActivity } from "../lib/inactivityLifecycle";
 import { recordUserEvent } from "../lib/userAudit";
@@ -42,12 +50,12 @@ function generateId(): string {
   return crypto.randomUUID();
 }
 
-async function issueSession(user: any, req: any) {
+async function issueSession(user: any, req: any, passwordHash?: string) {
   return createSession(user, {
     ipAddress: req.ip ?? null,
     userAgent: req.headers?.["user-agent"] ?? null,
     deviceId: req.headers?.["x-athoo-device-id"] ?? null,
-  });
+  }, undefined, passwordHash ? { passwordHash } : undefined);
 }
 
 function normalizedEmailCondition(email: string) {
@@ -90,13 +98,12 @@ function postgresErrorCode(error: unknown): string {
 
 function toSafeUser<T extends Record<string, any>>(user: T | null | undefined) {
   if (!user) return null;
-  const { password, expoPushToken, adminFailedLoginCount, adminLockedUntil, ...safeUser } = user;
-  return safeUser;
+  const { password, expoPushToken, adminFailedLoginCount, adminLockedUntil, adminTotpLastStep, commissionReminderStage, ...safeUser } = user;
+  return { ...safeUser, commissionRestricted: isCommissionRestricted(user) };
 }
 
-const OTP_TTL_SECONDS = Math.max(120, Math.min(900, Number(process.env.OTP_TTL_SECONDS || 600)));
-const OTP_RESEND_COOLDOWN_SECONDS = Math.max(30, Math.min(300, Number(process.env.OTP_RESEND_COOLDOWN_SECONDS || 45)));
-const OTP_MAX_ATTEMPTS = Math.max(3, Math.min(10, Number(process.env.OTP_MAX_ATTEMPTS || 5)));
+// Drizzle stores the OTP deadline as a UTC timestamp without time zone.
+const otpIsUnexpired = sql`${otpsTable.expiresAt} > (now() AT TIME ZONE 'UTC')`;
 
 async function isAuthIdentityBlacklisted(phone: string, email?: string | null): Promise<boolean> {
   const identityCondition = email
@@ -117,13 +124,6 @@ async function latestOtp(phone: string, purpose: OtpPurpose, role?: "customer" |
     ),
     orderBy: desc(otpsTable.createdAt),
   });
-}
-
-async function invalidateOpenOtps(phone: string, purpose: OtpPurpose, reason: string) {
-  await db
-    .update(otpsTable)
-    .set({ used: true, invalidatedReason: reason })
-    .where(and(eq(otpsTable.phone, phone), eq(otpsTable.purpose, purpose), eq(otpsTable.used, false)));
 }
 
 router.post("/purpose-token", requireAuth, async (req: AuthRequest, res: Response) => {
@@ -188,45 +188,20 @@ router.post("/send-otp", async (req, res) => {
       }
     }
 
-    const previousOtp = await latestOtp(normalizedPhone, purpose, expectedRole);
-    const previousCreatedAt = previousOtp?.createdAt ? new Date(previousOtp.createdAt).getTime() : 0;
-    const cooldownMs = OTP_RESEND_COOLDOWN_SECONDS * 1000;
-    const remainingMs = previousCreatedAt + cooldownMs - Date.now();
-    if (previousOtp && !previousOtp.used && remainingMs > 0) {
-      return res.status(429).json({
-        error: `Please wait ${Math.ceil(remainingMs / 1000)} seconds before requesting another code.`,
-        code: "OTP_RESEND_COOLDOWN",
-        retryAfterSeconds: Math.ceil(remainingMs / 1000),
-      });
-    }
-
     const code = generateOtp();
-    const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000);
-    await invalidateOpenOtps(normalizedPhone, purpose, "replaced_by_new_code");
-
     const otpId = generateId();
-    let insertedOtp;
+    let reservation;
     try {
-      insertedOtp = await db
-        .insert(otpsTable)
-        .values({
-          id: otpId,
-          phone: normalizedPhone,
-          code: hashOtp(normalizedPhone, code, purpose),
-          purpose,
-          role: expectedRole,
-          attempts: 0,
-          maxAttempts: OTP_MAX_ATTEMPTS,
-          expiresAt,
-          used: false,
-        })
-        .returning({
-          id: otpsTable.id,
-          phone: otpsTable.phone,
-          purpose: otpsTable.purpose,
-          expiresAt: otpsTable.expiresAt,
-          createdAt: otpsTable.createdAt,
-        });
+      reservation = await reserveAuthenticationOtp({
+        id: otpId,
+        phone: normalizedPhone,
+        purpose,
+        role: expectedRole,
+        codeHash: hashOtp(normalizedPhone, code, purpose),
+        ttlSeconds: OTP_TTL_SECONDS,
+        cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+        maxAttempts: OTP_MAX_ATTEMPTS,
+      });
     } catch (error) {
       if (postgresErrorCode(error) === "23505") {
         return res.status(429).json({
@@ -237,11 +212,14 @@ router.post("/send-otp", async (req, res) => {
       }
       throw error;
     }
-
-    const persistedOtp = insertedOtp[0];
-    if (!persistedOtp || persistedOtp.id !== otpId || persistedOtp.purpose !== purpose) {
-      throw new Error("OTP persistence verification failed");
+    if (!reservation.ok) {
+      return res.status(429).json({
+        error: `Please wait ${reservation.retryAfterSeconds} seconds before requesting another code.`,
+        code: "OTP_RESEND_COOLDOWN",
+        retryAfterSeconds: reservation.retryAfterSeconds,
+      });
     }
+    const { expiresAt } = reservation;
 
     logger.info({ otpId, phone: normalizedPhone, purpose, role: expectedRole }, "authentication OTP persisted");
 
@@ -326,8 +304,8 @@ router.post("/verify-otp", async (req, res) => {
       role?: string;
     };
 
-    if (!phone || !code) {
-      return res.status(400).json({ error: "Phone and OTP required", code: "OTP_REQUIRED" });
+    if (typeof phone !== "string" || !phone || typeof code !== "string" || !/^\d{4}$/.test(code.trim())) {
+      return res.status(400).json({ error: "Phone and a four-digit OTP are required", code: "OTP_REQUIRED" });
     }
 
     const purpose = cleanOtpPurpose(rawPurpose);
@@ -344,12 +322,15 @@ router.post("/verify-otp", async (req, res) => {
       return res.status(400).json({ error: "Enter a valid Pakistani mobile number.", code: "INVALID_PHONE" });
     }
     const otp = await latestOtp(normalizedPhone, purpose, expectedRole);
+    if (otp?.used && otp.invalidatedReason === "attempt_limit") {
+      return res.status(429).json({ error: "Too many incorrect attempts. Please request a new code.", code: "OTP_ATTEMPT_LIMIT" });
+    }
     if (!otp || otp.used) {
       return res.status(400).json({ error: "The verification code is invalid or has already been used.", code: "OTP_INVALID" });
     }
 
     if (new Date(otp.expiresAt).getTime() <= Date.now()) {
-      await db.update(otpsTable).set({ used: true, invalidatedReason: "expired" }).where(eq(otpsTable.id, otp.id));
+      await db.update(otpsTable).set({ used: true, invalidatedReason: "expired" }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false)));
       return res.status(400).json({ error: "The verification code has expired. Please request a new code.", code: "OTP_EXPIRED" });
     }
 
@@ -360,12 +341,16 @@ router.post("/verify-otp", async (req, res) => {
 
     const validCode = otpHashMatches(otp.code, hashOtp(normalizedPhone, code.trim(), purpose));
     if (!validCode) {
-      const attempts = (otp.attempts || 0) + 1;
-      const exhausted = attempts >= (otp.maxAttempts || OTP_MAX_ATTEMPTS);
-      await db.update(otpsTable).set({
-        attempts,
-        ...(exhausted ? { used: true, invalidatedReason: "attempt_limit" } : {}),
-      }).where(eq(otpsTable.id, otp.id));
+      const nextAttempts = sql<number>`coalesce(${otpsTable.attempts}, 0) + 1`;
+      const limit = sql<number>`coalesce(nullif(${otpsTable.maxAttempts}, 0), ${OTP_MAX_ATTEMPTS})`;
+      const [updated] = await db.update(otpsTable).set({
+        attempts: nextAttempts,
+        used: sql<boolean>`${nextAttempts} >= ${limit}`,
+        invalidatedReason: sql<string | null>`case when ${nextAttempts} >= ${limit} then 'attempt_limit' else ${otpsTable.invalidatedReason} end`,
+      }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false), otpIsUnexpired, sql`coalesce(${otpsTable.attempts}, 0) < ${limit}`)).returning({ attempts: otpsTable.attempts, used: otpsTable.used });
+      if (!updated) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
+      const attempts = updated.attempts || 0;
+      const exhausted = updated.used;
       return res.status(exhausted ? 429 : 400).json({
         error: exhausted ? "Too many incorrect attempts. Please request a new code." : "The verification code is incorrect.",
         code: exhausted ? "OTP_ATTEMPT_LIMIT" : "OTP_INCORRECT",
@@ -373,7 +358,12 @@ router.post("/verify-otp", async (req, res) => {
       });
     }
 
-    await db.update(otpsTable).set({ used: true, invalidatedReason: "verified" }).where(eq(otpsTable.id, otp.id));
+    const [consumed] = await db.update(otpsTable).set({ used: true, invalidatedReason: "verified" }).where(and(
+      eq(otpsTable.id, otp.id), eq(otpsTable.used, false),
+      otpIsUnexpired,
+      sql`coalesce(${otpsTable.attempts}, 0) < coalesce(nullif(${otpsTable.maxAttempts}, 0), ${OTP_MAX_ATTEMPTS})`,
+    )).returning({ id: otpsTable.id });
+    if (!consumed) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
 
     if (purpose === "registration") {
       const existingUser = await db.query.usersTable.findFirst({ where: eq(usersTable.phone, normalizedPhone) });
@@ -402,8 +392,10 @@ router.post("/verify-otp", async (req, res) => {
 
     const userAgent = String(req.headers["user-agent"] || "");
     const deviceId = String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase();
-    const seenDevice = await hasSeenDevice(user.id, deviceId, userAgent);
-    await recordUserActivity(user, true);
+    const [seenDevice] = await Promise.all([
+      hasSeenDevice(user.id, deviceId, userAgent),
+      recordUserActivity(user, true),
+    ]);
     const session = await issueSession(user, req);
     db.insert(loginHistoryTable).values({
       id: generateId(),
@@ -744,8 +736,10 @@ router.post("/email/verify-otp", async (req, res) => {
 
     const userAgent = String(req.headers["user-agent"] || "");
     const deviceId = String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase();
-    const seenDevice = await hasSeenDevice(user.id, deviceId, userAgent);
-    await recordUserActivity(user, true);
+    const [seenDevice] = await Promise.all([
+      hasSeenDevice(user.id, deviceId, userAgent),
+      recordUserActivity(user, true),
+    ]);
     const session = await issueSession(user, req);
     await db.insert(loginHistoryTable).values({
       id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: user.role,
@@ -810,19 +804,33 @@ router.post("/register", async (req, res) => {
       registrationToken?: string;
     };
 
-    if (!name || !phone || !role) {
+    const displayName = parsePlainText(name, { min: 1, max: 80 });
+    const phoneText = parsePlainText(phone, { min: 1, max: 32 });
+    if (!displayName || !phoneText || !role) {
       res.status(400).json({ error: "Name, phone and role required" });
       return;
     }
 
     // v4.4 — Legal acceptance is mandatory at registration
-    if (!termsAccepted || !privacyAccepted) {
+    if (termsAccepted !== true || privacyAccepted !== true) {
       res.status(400).json({ error: "You must accept the Terms of Service and Privacy Policy to create an account." });
       return;
     }
 
-    const normalizedPhone = cleanPhone(phone);
-    const normalizedEmail = cleanEmail(email);
+    const normalizedPhone = cleanPhone(phoneText);
+    const emailText = parsePlainText(email ?? "", { max: 254 });
+    const normalizedEmail = emailText ? cleanEmail(emailText) : null;
+    if (emailText === null || (emailText && !normalizedEmail)) {
+      return void res.status(400).json({ error: "Enter a valid email address" });
+    }
+    if (password != null && (typeof password !== "string" || Buffer.byteLength(password, "utf8") > 72)) {
+      return void res.status(400).json({ error: "Password must be text and at most 72 bytes" });
+    }
+    if (registrationToken != null && (typeof registrationToken !== "string" || registrationToken.length > 4096)) {
+      return void res.status(400).json({ error: "Invalid registration token" });
+    }
+    const providedReferralCode = parsePlainText(req.body.referralCode ?? "", { max: 40 });
+    if (providedReferralCode === null) return void res.status(400).json({ error: "Invalid referral code" });
     const normalizedRole = cleanRole(role);
 
     if (!normalizedPhone || normalizedPhone.length < 10) {
@@ -851,16 +859,33 @@ router.post("/register", async (req, res) => {
     let normalizedCnic: string | null = null;
     let validatedCnicExpiry: string | null = null;
     let validatedCnicLifetime = false;
+    let providerFatherName: string | null = null;
+    let providerExperience: string | null = null;
+    let providerLocation: string | null = null;
+    let providerRate: number | null = null;
+    let providerServices: string[] = [];
     if (normalizedRole === "provider") {
-      normalizedCnic = String(cnicNumber || "").replace(/\D/g, "");
-      if (!String(fatherName || "").trim() || normalizedCnic.length !== 13) {
+      const cnic = parsePlainText(cnicNumber, { min: 13, max: 17 });
+      normalizedCnic = cnic && /^[0-9-]+$/.test(cnic) ? cnic.replace(/-/g, "") : null;
+      providerFatherName = parsePlainText(fatherName, { min: 1, max: 80 });
+      providerExperience = parsePlainText(experience ?? "", { max: 120 });
+      providerLocation = parsePlainText(location ?? "", { max: 160 });
+      providerRate = boundedWholeAmount(ratePerHour, { min: 1, max: MAX_HOURLY_OFFER_PKR });
+      if (!providerFatherName || normalizedCnic?.length !== 13) {
         res.status(400).json({ error: "Provider father name and a valid 13-digit CNIC are required" });
         return;
       }
-      if (!Array.isArray(services) || services.length === 0) {
+      if (!Array.isArray(services) || services.length === 0 || services.length > 50) {
         res.status(400).json({ error: "Select at least one provider service" });
         return;
       }
+      const serviceNames = services.map((value) => parsePlainText(value, { min: 1, max: 120 }));
+      if (serviceNames.some((value) => value === null) || providerExperience === null || providerLocation === null
+          || (ratePerHour != null && ratePerHour !== 0 && providerRate === null)
+          || (cnicLifetime !== undefined && typeof cnicLifetime !== "boolean")) {
+        return void res.status(400).json({ error: "Check provider services, location, experience, identity and hourly rate" });
+      }
+      providerServices = [...new Set(serviceNames.filter((value): value is string => value !== null))];
       try {
         const cnicValidity = validateDocumentValidity({
           documentType: "cnic_front",
@@ -937,9 +962,8 @@ router.post("/register", async (req, res) => {
 
     // Handle referredBy — if a referral code was provided, look up the referrer
     let referredByUserId: string | null = null;
-    const providedReferralCode = typeof req.body.referralCode === "string" ? req.body.referralCode.trim().toUpperCase() : null;
     if (providedReferralCode) {
-      const referrer = await db.query.usersTable.findFirst({ where: eq(usersTable.referralCode, providedReferralCode) });
+      const referrer = await db.query.usersTable.findFirst({ where: eq(usersTable.referralCode, providedReferralCode.toUpperCase()) });
       if (referrer) {
         referredByUserId = referrer.id;
         // Increment referrer's count (non-fatal)
@@ -962,18 +986,18 @@ router.post("/register", async (req, res) => {
     const newUser = {
       id: newUserId,
       publicId: publicUserId(normalizedRole, newUserId),
-      name: name.trim(),
+      name: displayName,
       phone: normalizedPhone,
       role: normalizedRole,
       email: normalizedEmail,
-      services: Array.isArray(services) ? [...new Set(services.map((value) => String(value).trim()).filter(Boolean))] : [],
-      fatherName: normalizedRole === "provider" ? String(fatherName || "").trim() : null,
+      services: providerServices,
+      fatherName: providerFatherName,
       cnicNumber: normalizedCnic,
       cnicExpiry: normalizedRole === "provider" ? validatedCnicExpiry : null,
       cnicLifetime: normalizedRole === "provider" ? validatedCnicLifetime : false,
-      experience: normalizedRole === "provider" ? String(experience || "").trim() || null : null,
-      location: normalizedRole === "provider" ? String(location || "").trim() || null : null,
-      ratePerHour: normalizedRole === "provider" && Number.isInteger(Number(ratePerHour)) && Number(ratePerHour) > 0 ? Number(ratePerHour) : null,
+      experience: providerExperience || null,
+      location: providerLocation || null,
+      ratePerHour: providerRate,
       password: hashedPassword,
       profileColor: role === "provider" ? "#FF6B1A" : "#1A6EE0",
       isVerified: autoApproved,
@@ -1052,7 +1076,9 @@ router.patch("/push-token", requireAuth, async (req: AuthRequest, res: Response)
     // An Expo token represents one installed app instance. Transfer token
     // ownership atomically so a reused device cannot remain attached to a
     // previous account and receive that account's private notifications.
-    await db.transaction(async (tx) => {
+    const saved = await db.transaction(async (tx) => {
+      if (!await lockActiveSession(tx, req.user!.sessionId!, req.user!.userId)) return false;
+
       if (expoPushToken) {
         await tx
           .update(usersTable)
@@ -1095,8 +1121,13 @@ router.patch("/push-token", requireAuth, async (req: AuthRequest, res: Response)
         .update(usersTable)
         .set({ expoPushToken: remaining[0]?.token ?? null, updatedAt: new Date() })
         .where(eq(usersTable.id, req.user!.userId));
+      return true;
     });
 
+    if (!saved) {
+      res.status(401).json({ error: "Session expired or replaced by a newer login", code: "SESSION_REVOKED" });
+      return;
+    }
     res.json({ success: true, registered: Boolean(expoPushToken) });
   } catch (e) {
     logger.error({ err: e }, "save push token error");
@@ -1104,7 +1135,7 @@ router.patch("/push-token", requireAuth, async (req: AuthRequest, res: Response)
   }
 });
 
-router.get("/me", requireAuth, async (req: AuthRequest, res: Response) => {
+router.get("/me", requireAuthAllowCommissionRecovery, async (req: AuthRequest, res: Response) => {
   try {
     const user = await db.query.usersTable.findFirst({
       where: eq(usersTable.id, req.user!.userId),
@@ -1186,17 +1217,21 @@ router.patch("/me", requireAuth, async (req: AuthRequest, res: Response) => {
 
     const updates: Record<string, unknown> = { updatedAt: new Date() };
     const body = req.body ?? {};
+    if (typeof body !== "object" || Array.isArray(body)) {
+      res.status(400).json({ error: "Profile updates must be an object" });
+      return;
+    }
     if (body.name !== undefined) {
-      const name = String(body.name).trim();
-      if (name.length < 2 || name.length > 80) {
+      const name = parsePlainText(body.name, { min: 2, max: 80 });
+      if (name === null) {
         res.status(400).json({ error: "Name must be between 2 and 80 characters" });
         return;
       }
       updates.name = name;
     }
     if (body.bio !== undefined) {
-      const bio = String(body.bio ?? "").trim();
-      if (bio.length > 500) {
+      const bio = parsePlainText(body.bio ?? "", { min: 0, max: 500, multiline: true });
+      if (bio === null) {
         res.status(400).json({ error: "Bio must be 500 characters or fewer" });
         return;
       }
@@ -1207,40 +1242,43 @@ router.patch("/me", requireAuth, async (req: AuthRequest, res: Response) => {
         res.status(403).json({ error: "Provider account required" });
         return;
       }
-      const experience = String(body.experience ?? "").trim();
-      if (experience.length > 120) {
+      const experience = parsePlainText(body.experience ?? "", { min: 0, max: 120 });
+      if (experience === null) {
         res.status(400).json({ error: "Experience must be 120 characters or fewer" });
         return;
       }
       updates.experience = experience || null;
     }
     if (body.location !== undefined) {
-      const location = String(body.location ?? "").trim();
-      if (location.length > 160) {
+      const location = parsePlainText(body.location ?? "", { min: 0, max: 160 });
+      if (location === null) {
         res.status(400).json({ error: "Location must be 160 characters or fewer" });
         return;
       }
       updates.location = location || null;
     }
     if (body.profileImage !== undefined) {
+      if (body.profileImage !== null && typeof body.profileImage !== "string") {
+        return void res.status(400).json({ error: "Invalid profile photo reference" });
+      }
       const profileImage = normalizeStoredObjectPath(body.profileImage);
       // Stronger successor to isOwnedUploadObjectPath(profileImage, ...): ownership alone is insufficient.
-      if (profileImage && !(await isCleanOwnedUploadObjectPath(profileImage, user.id, ["shared", "private"]))) {
+      if (profileImage && !(await isCleanOwnedUploadObjectPath(profileImage, user.id, ["shared", "private"], UPLOADED_IMAGE_TYPES))) {
         res.status(400).json({ error: "Profile photo must be uploaded through your Athoo account and pass security scanning before use" });
         return;
       }
       updates.profileImage = profileImage || null;
     }
     if (body.profileColor !== undefined) {
-      const color = String(body.profileColor || "").trim();
-      if (color && !/^#[0-9a-f]{6}$/i.test(color)) {
+      const color = parsePlainText(body.profileColor ?? "", { max: 7 });
+      if (color === null || (color !== "" && !/^#[0-9a-f]{6}$/i.test(color))) {
         res.status(400).json({ error: "Invalid profile color" });
         return;
       }
       updates.profileColor = color || null;
     }
 
-    const forbidden = ["role", "email", "phone", "services", "ratePerHour", "isAvailable", "maxTravelDistanceKm", "verificationStatus", "isVerified"];
+    const forbidden = ["role", "email", "phone", "services", "ratePerHour", "isAvailable", "maxTravelDistanceKm", "verificationStatus", "isVerified", "adminRole", "adminPermissions", "pendingCommission", "totalCommission", "commissionLimit", "isBlocked", "isDeactivated", "accountStatus", "password", "adminNotes"];
     const attempted = forbidden.filter((field) => body[field] !== undefined);
     if (attempted.length) {
       res.status(403).json({ error: `Profile field changes require the approved workflow: ${attempted.join(", ")}` });
@@ -1304,7 +1342,15 @@ router.get("/users/:id", requireAuth, async (req: AuthRequest, res: Response) =>
       return;
     }
 
-    res.json({ user: safeUserAllowlist(user) });
+    // Public profile responses must never inherit newly added private database columns.
+    if (user.isBlocked || user.isDeactivated || user.accountStatus === "deleted" || user.role === "admin") {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+    const profile = toPublicProvider(user);
+    if (!profile) { res.status(404).json({ error: "User not found" }); return; }
+    const { location: _privateLocation, ...publicProfile } = profile;
+    res.json({ user: publicProfile });
   } catch (e) {
     logger.error({ err: e }, "get user error");
     res.status(500).json({ error: "Failed to get user" });
@@ -1338,23 +1384,62 @@ router.post("/admin-login", async (req, res) => {
     }
 
     const valid = await bcrypt.compare(password, user.password);
-    if (!valid) {
-      const failures = Number(user.adminFailedLoginCount || 0) + 1;
-      const lockedUntil = failures >= 5 ? new Date(Date.now() + 15 * 60 * 1000) : null;
-      await db.update(usersTable).set({ adminFailedLoginCount: lockedUntil ? 0 : failures, adminLockedUntil: lockedUntil, updatedAt: new Date() }).where(eq(usersTable.id, user.id));
-      await db.insert(loginHistoryTable).values({ id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: "admin", method: "password", success: false, failReason: lockedUntil ? "Admin account temporarily locked" : "Invalid admin credentials", ipAddress: req.ip, userAgent: req.headers["user-agent"] || null, deviceId: String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase() || null }).catch(() => {});
-      return res.status(lockedUntil ? 423 : 401).json(lockedUntil ? { error: "Admin account is temporarily locked for 15 minutes" } : genericError);
+    const policy = adminMfaPolicy(user.id);
+    const suppliedCode = req.body?.mfaCode;
+    let verifiedStep: number | null = null;
+    if (valid && policy.required) {
+      if (!policy.secret) return res.status(503).json({ error: "Admin verification is unavailable. Contact your administrator.", code: "ADMIN_MFA_UNAVAILABLE" });
+      if (suppliedCode == null || suppliedCode === "") {
+        return res.status(403).json({ error: "Enter the code from your authenticator app.", code: "ADMIN_MFA_REQUIRED" });
+      }
+      verifiedStep = matchAdminTotpStep(suppliedCode, policy.secret);
+      if (verifiedStep !== null && verifiedStep <= (user.adminTotpLastStep ?? -1)) verifiedStep = null;
+    }
+    const invalidMfa = valid && policy.required && verifiedStep === null;
+    const now = new Date();
+    const canRecordAttempt = and(
+      eq(usersTable.id, user.id),
+      eq(usersTable.role, "admin"),
+      eq(usersTable.password, user.password),
+      sql`${usersTable.isBlocked} IS NOT TRUE`,
+      sql`${usersTable.isDeactivated} IS NOT TRUE`,
+      sql`${usersTable.accountStatus} IS DISTINCT FROM 'deleted'`,
+      or(isNull(usersTable.adminLockedUntil), lte(usersTable.adminLockedUntil, now)),
+    );
+
+    if (!valid || invalidMfa) {
+      const failures = sql`coalesce(${usersTable.adminFailedLoginCount}, 0) + 1`;
+      const lockedUntil = new Date(now.getTime() + 15 * 60 * 1000).toISOString();
+      const [attempt] = await db.update(usersTable).set({
+        adminFailedLoginCount: sql<number>`case when ${failures} >= 5 then 0 else ${failures} end`,
+        adminLockedUntil: sql<Date | null>`case when ${failures} >= 5 then ${lockedUntil}::timestamp else null end`,
+        updatedAt: now,
+      }).where(canRecordAttempt).returning({ lockedUntil: usersTable.adminLockedUntil });
+      const locked = Boolean(attempt?.lockedUntil);
+      await db.insert(loginHistoryTable).values({ id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: "admin", method: "password", success: false, failReason: locked ? "Admin account temporarily locked" : "Invalid admin credentials", ipAddress: req.ip, userAgent: req.headers["user-agent"] || null, deviceId: String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase() || null }).catch(() => {});
+      return res.status(locked ? 423 : 401).json(locked ? { error: "Admin account is temporarily locked for 15 minutes" } :
+        invalidMfa ? { error: "Invalid or expired authenticator code. Wait for a new code and try again.", code: "ADMIN_MFA_INVALID" } : genericError);
     }
 
-    await db.update(usersTable).set({ adminFailedLoginCount: 0, adminLockedUntil: null, updatedAt: new Date() }).where(eq(usersTable.id, user.id));
+    const [accepted] = await db.update(usersTable)
+      .set({
+        adminFailedLoginCount: 0, adminLockedUntil: null, updatedAt: now,
+        ...(verifiedStep !== null ? { adminTotpLastStep: verifiedStep } : {}),
+      })
+      .where(and(canRecordAttempt, verifiedStep === null ? undefined : sql`coalesce(${usersTable.adminTotpLastStep}, -1) < ${verifiedStep}`))
+      .returning({ id: usersTable.id });
+    if (!accepted) {
+      return res.status(401).json(genericError);
+    }
     const session = await createSession(user, {
       ipAddress: req.ip ?? null,
       userAgent: req.headers["user-agent"] ?? null,
       deviceId: firstHeaderValue(req.headers["x-athoo-device-id"]),
-    }, 1);
-    await db.insert(loginHistoryTable).values({ id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: "admin", method: "password", success: true, ipAddress: req.ip, userAgent: req.headers["user-agent"] || null, deviceId: String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase() || null }).catch(() => {});
+    }, 1, { passwordHash: user.password, adminMfaVerified: verifiedStep !== null });
+    await db.insert(loginHistoryTable).values({ id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: "admin", method: verifiedStep !== null ? "password_totp" : "password", success: true, ipAddress: req.ip, userAgent: req.headers["user-agent"] || null, deviceId: String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase() || null }).catch(() => {});
     return res.json({ success: true, token: session.token, refreshToken: session.refreshToken, expiresInSeconds: session.expiresInSeconds, refreshExpiresAt: session.refreshExpiresAt, replacedSessionCount: session.replacedSessionCount, singleDeviceEnforced: session.singleDeviceEnforced, user: toSafeUser(user) });
   } catch (e) {
+    if (e instanceof SessionCredentialsChangedError) return res.status(401).json({ error: "Sign-in details changed. Please try again." });
     logger.error({ err: e }, "admin-login error");
     return res.status(500).json({ error: "Admin login failed" });
   }
@@ -1445,9 +1530,11 @@ router.post("/login", async (req, res) => {
 
     const userAgent = String(req.headers["user-agent"] || "");
     const deviceId = String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase();
-    const seenDevice = await hasSeenDevice(user.id, deviceId, userAgent);
-    await recordUserActivity(user, true);
-    const session = await issueSession(user, req);
+    const [seenDevice] = await Promise.all([
+      hasSeenDevice(user.id, deviceId, userAgent),
+      recordUserActivity(user, true),
+    ]);
+    const session = await issueSession(user, req, user.password);
     const token = session.token;
 
     db.insert(loginHistoryTable).values({ id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: user.role, method: "password", success: true, ipAddress: req.ip, userAgent: userAgent || null, deviceId: deviceId || null }).catch(() => {});
@@ -1463,6 +1550,7 @@ router.post("/login", async (req, res) => {
       user: toSafeUser(user),
     });
   } catch (e) {
+    if (e instanceof SessionCredentialsChangedError) return res.status(401).json({ error: "Sign-in details changed. Please try again." });
     logger.error({ err: e }, "login error");
     return res.status(500).json({ error: "We could not sign you in. Please try again.", code: "LOGIN_FAILED" });
   }
@@ -1583,6 +1671,8 @@ router.post("/forgot-password/send-otp", async (req, res) => {
       });
     }
 
+    if (user?.role === "admin") user = undefined;
+
     const code = generateOtp();
     const isDev = process.env.NODE_ENV === "development" && process.env.ALLOW_DEV_OTP_RESPONSE === "true";
     let emailSent = false;
@@ -1590,49 +1680,21 @@ router.post("/forgot-password/send-otp", async (req, res) => {
     let smsSent = false;
     let deliveryChannel: string | null = null;
     let otpId: string | null = null;
-    let shouldIssueOtp = Boolean(user);
-
     if (user) {
-      const previousOtp = await latestOtp(
-        normalizedPhone,
-        "password_reset",
-        user.role === "provider" ? "provider" : "customer",
-      );
-      const previousCreatedAt = previousOtp?.createdAt
-        ? new Date(previousOtp.createdAt).getTime()
-        : 0;
-      const remainingMs =
-        previousCreatedAt + OTP_RESEND_COOLDOWN_SECONDS * 1000 - Date.now();
-
-      if (previousOtp && !previousOtp.used && remainingMs > 0) {
-        shouldIssueOtp = false;
-      }
-    }
-
-    if (user && shouldIssueOtp) {
-      const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000);
-      await db
-        .update(otpsTable)
-        .set({ used: true })
-        .where(and(
-          eq(otpsTable.phone, normalizedPhone),
-          eq(otpsTable.purpose, "password_reset"),
-          eq(otpsTable.used, false),
-        ));
-
-      otpId = generateId();
-      await db.insert(otpsTable).values({
-        id: otpId,
+      const reservation = await reserveAuthenticationOtp({
+        id: generateId(),
         phone: normalizedPhone,
-        code: hashOtp(normalizedPhone, code, "password_reset"),
         purpose: "password_reset",
         role: user.role === "provider" ? "provider" : "customer",
-        attempts: 0,
+        codeHash: hashOtp(normalizedPhone, code, "password_reset"),
+        ttlSeconds: OTP_TTL_SECONDS,
+        cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
         maxAttempts: OTP_MAX_ATTEMPTS,
-        expiresAt,
-        used: false,
       });
+      if (reservation.ok) otpId = reservation.id;
+    }
 
+    if (user && otpId) {
       if (isDev) {
         logger.info(`[auth-otp/reset] phone=${normalizedPhone} code=${code} (expires in 10m)`);
       }
@@ -1698,7 +1760,7 @@ router.post("/forgot-password/verify-otp", async (req, res) => {
   try {
     const { challengeToken, phone, code } = req.body as { challengeToken?: string; phone?: string; code?: string };
 
-    if (!code || (!challengeToken && !phone)) {
+    if (typeof code !== "string" || !/^\d{4}$/.test(code.trim()) || (!challengeToken && !phone)) {
       return res.status(400).json({ error: "Verification challenge and OTP are required" });
     }
 
@@ -1721,32 +1783,43 @@ router.post("/forgot-password/verify-otp", async (req, res) => {
     }
 
     const otp = await latestOtp(normalizedPhone, "password_reset");
+    if (otp?.used && otp.invalidatedReason === "attempt_limit") {
+      return res.status(429).json({ error: "Too many incorrect attempts. Please request a new code.", code: "OTP_ATTEMPT_LIMIT" });
+    }
     if (!otp || otp.used) {
       return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
     }
     if (new Date(otp.expiresAt).getTime() <= Date.now()) {
-      await db.update(otpsTable).set({ used: true, invalidatedReason: "expired" }).where(eq(otpsTable.id, otp.id));
+      await db.update(otpsTable).set({ used: true, invalidatedReason: "expired" }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false)));
       return res.status(400).json({ error: "The OTP has expired. Please request a new code.", code: "OTP_EXPIRED" });
     }
     const validCode = otpHashMatches(otp.code, hashOtp(normalizedPhone, code.trim(), "password_reset"));
     if (!validCode) {
-      const attempts = (otp.attempts || 0) + 1;
-      const exhausted = attempts >= (otp.maxAttempts || OTP_MAX_ATTEMPTS);
-      await db.update(otpsTable).set({
-        attempts,
-        ...(exhausted ? { used: true, invalidatedReason: "attempt_limit" } : {}),
-      }).where(eq(otpsTable.id, otp.id));
+      const nextAttempts = sql<number>`coalesce(${otpsTable.attempts}, 0) + 1`;
+      const limit = sql<number>`coalesce(nullif(${otpsTable.maxAttempts}, 0), ${OTP_MAX_ATTEMPTS})`;
+      const [updated] = await db.update(otpsTable).set({
+        attempts: nextAttempts,
+        used: sql<boolean>`${nextAttempts} >= ${limit}`,
+        invalidatedReason: sql<string | null>`case when ${nextAttempts} >= ${limit} then 'attempt_limit' else ${otpsTable.invalidatedReason} end`,
+      }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false), otpIsUnexpired, sql`coalesce(${otpsTable.attempts}, 0) < ${limit}`)).returning({ attempts: otpsTable.attempts, used: otpsTable.used });
+      if (!updated) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
+      const exhausted = updated.used;
       return res.status(exhausted ? 429 : 400).json({
         error: exhausted ? "Too many incorrect attempts. Please request a new code." : "The OTP is incorrect.",
         code: exhausted ? "OTP_ATTEMPT_LIMIT" : "OTP_INCORRECT",
       });
     }
 
-    await db.update(otpsTable).set({ used: true, invalidatedReason: "verified" }).where(eq(otpsTable.id, otp.id));
+    const [consumed] = await db.update(otpsTable).set({ used: true, invalidatedReason: "verified" }).where(and(
+      eq(otpsTable.id, otp.id), eq(otpsTable.used, false),
+      otpIsUnexpired,
+      sql`coalesce(${otpsTable.attempts}, 0) < coalesce(nullif(${otpsTable.maxAttempts}, 0), ${OTP_MAX_ATTEMPTS})`,
+    )).returning({ id: otpsTable.id });
+    if (!consumed) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
 
     // Issue a short-lived reset token — step 3 MUST present this to prove OTP was verified.
     // Without it, any caller who knows a phone number could skip to step 3.
-    const resetToken = signPurposeToken({ userId: `reset:${normalizedPhone}`, role: "reset", purpose: "password_reset" }, "10m");
+    const resetToken = signPurposeToken({ userId: `reset:${normalizedPhone}`, role: "reset", purpose: "password_reset", otpId: otp.id }, "10m");
 
     res.json({ success: true, resetToken });
     return;
@@ -1762,13 +1835,13 @@ router.post("/forgot-password/reset", async (req, res) => {
   try {
     const { resetToken, newPassword } = req.body;
 
-    if (!resetToken || !newPassword || newPassword.length < 8) {
+    if (typeof resetToken !== "string" || !resetToken || typeof newPassword !== "string" || newPassword.length < 8 || Buffer.byteLength(newPassword, "utf8") > 72) {
       return res.status(400).json({ error: "Valid reset token and password (min 8 chars) required" });
     }
 
     // Verify the reset token and extract phone — reject any caller without it
     const tokenPayload = verifyToken(resetToken);
-    if (!tokenPayload || tokenPayload.tokenType !== "purpose" || tokenPayload.role !== "reset" || tokenPayload.purpose !== "password_reset") {
+    if (!tokenPayload || tokenPayload.tokenType !== "purpose" || tokenPayload.role !== "reset" || tokenPayload.purpose !== "password_reset" || !tokenPayload.otpId || !tokenPayload.userId.startsWith("reset:")) {
       return res.status(400).json({ error: "Reset token is invalid or expired. Please start over." });
     }
     const normalizedPhone = String(tokenPayload.userId || "").replace("reset:", "");
@@ -1780,17 +1853,23 @@ router.post("/forgot-password/reset", async (req, res) => {
       where: eq(usersTable.phone, normalizedPhone),
     });
 
-    if (!user) {
-      return res.status(404).json({ error: "User not found" });
+    if (!user || user.role === "admin") {
+      return res.status(400).json({ error: "Reset token is invalid or expired. Please start over." });
     }
 
     const hashed = await bcrypt.hash(newPassword, 10);
 
-    await db
-      .update(usersTable)
-      .set({ password: hashed, biometricEnabled: false, updatedAt: new Date() })
-      .where(eq(usersTable.id, user.id));
-    await revokeAllUserSessions(user.id, "password_reset");
+    const reset = await commitPasswordReset({
+      otpId: tokenPayload.otpId,
+      userId: user.id,
+      phone: normalizedPhone,
+      role: user.role,
+      passwordHash: hashed,
+    });
+    if (!reset) {
+      return res.status(400).json({ error: "Reset token is invalid or expired. Please start over." });
+    }
+    disconnectUserSessions(user.id, undefined, "password_reset");
     void queuePasswordChangedEmail(user, "reset").catch((error) =>
       logger.warn({ err: error, userId: user.id }, "password reset confirmation email queue failed"),
     );
@@ -1827,48 +1906,14 @@ router.post("/refresh", async (req, res) => {
   return res.json({ success: true, token: result.token, refreshToken: result.refreshToken, expiresInSeconds: result.expiresInSeconds, user: toSafeUser(result.user) });
 });
 
-router.post("/logout", requireAuth, async (req: AuthRequest, res: Response) => {
-  // Remove this installation's notification ownership before invalidating the
-  // session, so a signed-out phone cannot continue receiving private alerts.
-  // Other devices the user is signed into keep their push registrations.
+router.post("/logout", requireAuthAllowCommissionRecovery, async (req: AuthRequest, res: Response) => {
   const deviceId = normalizeSessionDeviceId(firstHeaderValue(req.headers["x-athoo-device-id"]));
-  await db.transaction(async (tx) => {
-    if (deviceId) {
-      await tx
-        .delete(pushTokensTable)
-        .where(and(eq(pushTokensTable.userId, req.user!.userId), eq(pushTokensTable.deviceId, deviceId)));
-    } else {
-      await tx.delete(pushTokensTable).where(eq(pushTokensTable.userId, req.user!.userId));
-    }
-    const remaining = await tx
-      .select({ token: pushTokensTable.token })
-      .from(pushTokensTable)
-      .where(eq(pushTokensTable.userId, req.user!.userId))
-      .orderBy(desc(pushTokensTable.updatedAt))
-      .limit(1);
-    if (!remaining[0]) {
-      // No other device holds a registration, so clear the legacy mirror too.
-      await tx
-        .update(usersTable)
-        .set({ expoPushToken: null, biometricEnabled: false, updatedAt: new Date() })
-        .where(eq(usersTable.id, req.user!.userId));
-    } else {
-      await tx
-        .update(usersTable)
-        .set({ expoPushToken: remaining[0].token, biometricEnabled: false, updatedAt: new Date() })
-        .where(eq(usersTable.id, req.user!.userId));
-    }
-  });
-  await revokeSession(req.user!.sessionId!, "logout");
+  await logoutSession(req.user!.sessionId!, req.user!.userId, deviceId, false);
   return res.json({ success: true });
 });
 
 router.post("/logout-all", requireAuth, async (req: AuthRequest, res: Response) => {
-  await db.transaction(async (tx) => {
-    await tx.delete(pushTokensTable).where(eq(pushTokensTable.userId, req.user!.userId));
-    await tx.update(usersTable).set({ expoPushToken: null, biometricEnabled: false, updatedAt: new Date() }).where(eq(usersTable.id, req.user!.userId));
-  });
-  await revokeAllUserSessions(req.user!.userId, "logout_all");
+  await logoutSession(req.user!.sessionId!, req.user!.userId, null, true);
   return res.json({ success: true });
 });
 
@@ -1921,14 +1966,22 @@ router.post("/switch-role", requireAuth, async (req: AuthRequest, res: Response)
       updateFields.verificationStatus = "pending";
     }
 
-    await db
+    const [updatedUser] = await db
       .update(usersTable)
       .set(updateFields as any)
-      .where(eq(usersTable.id, userId));
-
-    const updatedUser = await db.query.usersTable.findFirst({
-      where: eq(usersTable.id, userId),
-    });
+      .where(and(
+        eq(usersTable.id, userId),
+        eq(usersTable.role, user.role),
+        eq(usersTable.isBlocked, false),
+        newRole === "customer" ? sql`coalesce(${usersTable.pendingCommission}, 0) <= 0` : undefined,
+      ))
+      .returning();
+    if (!updatedUser) {
+      return res.status(409).json({
+        error: "Unable to switch roles. If you have outstanding commission, settle it first.",
+        code: "ROLE_SWITCH_UNAVAILABLE",
+      });
+    }
 
     const token = signAccessToken(updatedUser, req.user!.sessionId!);
 

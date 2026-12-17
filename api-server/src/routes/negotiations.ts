@@ -1,9 +1,11 @@
+import { bookingWindowError } from "../domain/booking-schedule";
+import { MAX_HOURLY_OFFER_PKR, MAX_TRAVEL_CHARGE_PKR } from "../domain/bookingAmounts";
 import crypto from "crypto";
 import { logger } from "../lib/logger";
 import { Router } from "express";
 import { db } from "@workspace/db";
 import { negotiationsTable, usersTable, bookingsTable } from "@workspace/db/schema";
-import { and, eq, or, inArray, lte } from "drizzle-orm";
+import { and, eq, or, inArray, lte, sql } from "drizzle-orm";
 import { requireAuth, AuthRequest } from "../middlewares/auth";
 import type { NegotiationMessage } from "@workspace/db/schema";
 import { Response } from "express";
@@ -28,10 +30,10 @@ function generateId(): string {
 }
 
 function toAmount(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return Math.round(value);
+  if (typeof value === "number") return Number.isSafeInteger(value) ? value : null;
   if (typeof value === "string" && value.trim() !== "") {
     const parsed = Number(value);
-    return Number.isFinite(parsed) ? Math.round(parsed) : null;
+    return Number.isSafeInteger(parsed) ? parsed : null;
   }
   return null;
 }
@@ -82,7 +84,7 @@ async function expireIfStale<T extends { id: string; status: string; expiresAt: 
   return claimed as T;
 }
 
-async function getNegotiationOr404(id: string, res: Response) {
+async function getNegotiationOr404(id: string, res: Response, userId: string) {
   const negotiation = await db.query.negotiationsTable.findFirst({
     where: eq(negotiationsTable.id, id),
   });
@@ -92,6 +94,10 @@ async function getNegotiationOr404(id: string, res: Response) {
     return null;
   }
 
+  if (negotiation.customerId !== userId && negotiation.providerId !== userId) {
+    res.status(403).json({ error: "You can only access your own negotiations" });
+    return null;
+  }
   return await expireIfStale(negotiation);
 }
 
@@ -119,7 +125,7 @@ router.get("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
 router.get("/:id", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const neg = await getNegotiationOr404(String(req.params.id), res);
+    const neg = await getNegotiationOr404(String(req.params.id), res, req.user!.userId);
     if (!neg) return;
     const userId = req.user!.userId;
     if (neg.customerId !== userId && neg.providerId !== userId) {
@@ -150,11 +156,11 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       res.status(400).json({ error: "A valid clientRequestId is required" });
       return;
     }
-    if (!providerId || !service || !amount || amount < 100) {
+    if (!providerId || !service || !amount || amount < 100 || amount > MAX_HOURLY_OFFER_PKR) {
       res.status(400).json({ error: "Valid provider, service, and hourly offer are required" });
       return;
     }
-    if (customerTravellingCharge < 0 || customerTravellingCharge > 1_000_000) {
+    if ((travellingCharge != null && travellingCharge !== "" && toAmount(travellingCharge) === null) || customerTravellingCharge < 0 || customerTravellingCharge > MAX_TRAVEL_CHARGE_PKR) {
       res.status(400).json({ error: "Enter a valid travelling charge" });
       return;
     }
@@ -224,7 +230,10 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    const providerBlock = await getProviderActiveWorkBlock(provider.id);
+    const slot = { scheduledDate: String(scheduledDate), scheduledTime: String(scheduledTime) };
+    const bookingError = bookingWindowError(slot, await getPlatformSettings({ fresh: true }));
+    if (bookingError) return void res.status(400).json({ error: bookingError, code: "INVALID_BOOKING_TIME" });
+    const providerBlock = await getProviderActiveWorkBlock(provider.id, { slot });
     if (providerBlock.blocked) {
       res.status(409).json(activeWorkHttpPayload(providerBlock));
       return;
@@ -295,7 +304,22 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       messages: [firstMsg],
     };
 
-    const inserted = await db.insert(negotiationsTable).values(negotiation).onConflictDoNothing().returning();
+    const outcome = await db.transaction(async (tx) => {
+      for (const subjectId of [...new Set([userId, negotiation.providerId])].sort()) {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`active-work:${subjectId}`}, 0))`);
+      }
+
+      const duplicate = await tx.query.negotiationsTable.findFirst({ where: and(eq(negotiationsTable.customerId, userId), eq(negotiationsTable.clientRequestId, requestId)) });
+      if (duplicate) return { duplicate };
+      const customerBlock = await getCustomerActiveWorkBlock(userId, tx);
+      if (customerBlock.blocked) return { block: customerBlock };
+      const providerBlock = await getProviderActiveWorkBlock(negotiation.providerId, { slot }, tx);
+      if (providerBlock.blocked) return { block: providerBlock };
+      return { inserted: await tx.insert(negotiationsTable).values(negotiation).onConflictDoNothing().returning() };
+    });
+    if (outcome.duplicate) { res.json({ negotiation: outcome.duplicate, duplicate: true }); return; }
+    if (outcome.block) { res.status(409).json(activeWorkHttpPayload(outcome.block)); return; }
+    const inserted = outcome.inserted || [];
     if (!inserted.length) {
       const duplicate = await db.query.negotiationsTable.findFirst({
         where: and(
@@ -341,16 +365,16 @@ router.patch("/:id/counter", requireAuth, async (req: AuthRequest, res: Response
     const travellingCharge = toAmount(req.body?.travellingCharge) ?? 0;
     const message = String(req.body?.message || "Counter offer sent").trim().slice(0, 300);
 
-    if (!amount || amount < 100 || amount > 10_000_000) {
+    if (!amount || amount < 100 || amount > MAX_HOURLY_OFFER_PKR) {
       res.status(400).json({ error: "Enter a valid hourly counter amount" });
       return;
     }
-    if (travellingCharge < 0 || travellingCharge > 1_000_000) {
+    if ((req.body?.travellingCharge != null && req.body.travellingCharge !== "" && toAmount(req.body.travellingCharge) === null) || travellingCharge < 0 || travellingCharge > MAX_TRAVEL_CHARGE_PKR) {
       res.status(400).json({ error: "Enter a valid travelling charge" });
       return;
     }
 
-    const neg = await getNegotiationOr404(String(req.params.id), res);
+    const neg = await getNegotiationOr404(String(req.params.id), res, req.user!.userId);
     if (!neg) return;
 
     const userId = req.user!.userId;
@@ -444,6 +468,8 @@ router.patch("/:id/counter", requireAuth, async (req: AuthRequest, res: Response
       .where(and(
         eq(negotiationsTable.id, String(req.params.id)),
         eq(negotiationsTable.status, neg.status),
+        sql`date_trunc('milliseconds', ${negotiationsTable.updatedAt}) is not distinct from ${neg.updatedAt?.toISOString() ?? null}::timestamp`,
+        sql`(${negotiationsTable.expiresAt} is null or ${negotiationsTable.expiresAt} > now())`,
       ))
       .returning();
     if (!updated) {
@@ -475,7 +501,7 @@ router.patch("/:id/counter", requireAuth, async (req: AuthRequest, res: Response
 
 router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const neg = await getNegotiationOr404(String(req.params.id), res);
+    const neg = await getNegotiationOr404(String(req.params.id), res, req.user!.userId);
     if (!neg) return;
 
     const userId = req.user!.userId;
@@ -494,7 +520,7 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
     let text = "";
 
     if (isProvider) {
-      const providerBlock = await getProviderActiveWorkBlock(userId);
+      const providerBlock = await getProviderActiveWorkBlock(userId, { slot: neg.scheduledDate && neg.scheduledTime ? { scheduledDate: neg.scheduledDate, scheduledTime: neg.scheduledTime } : undefined });
       if (providerBlock.blocked && providerBlock.entityId !== neg.id) {
         res.status(409).json(activeWorkHttpPayload(providerBlock));
         return;
@@ -543,12 +569,16 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
     // can both pass the isClosed() guard and both insert a booking. The DB unique
     // partial index on bookings(customer_id/provider_id) is the final safety net,
     // but the transaction ensures we re-read status inside the lock window.
-    await db.transaction(async (tx) => {
-      // Re-verify status hasn't changed since the outer read.
+    const committedBooking = await db.transaction(async (tx) => {
+      for (const subjectId of [...new Set([neg.customerId, neg.providerId])].sort()) {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`active-work:${subjectId}`}, 0))`);
+      }
+      // Lock the offer before comparing the accepted snapshot.
+      await tx.execute(sql`select id from negotiations where id = ${neg.id} for update`);
       const freshNeg = await tx.query.negotiationsTable.findFirst({
         where: eq(negotiationsTable.id, String(req.params.id)),
       });
-      if (!freshNeg || isClosed(freshNeg.status)) {
+      if (!freshNeg || isClosed(freshNeg.status) || isExpired(freshNeg) || freshNeg.status !== neg.status || freshNeg.customerOffer !== neg.customerOffer || freshNeg.providerCounter !== neg.providerCounter || freshNeg.customerTravellingCharge !== neg.customerTravellingCharge || freshNeg.providerTravellingCharge !== neg.providerTravellingCharge || freshNeg.updatedAt?.getTime() !== neg.updatedAt?.getTime()) {
         throw new Error("ALREADY_CLOSED");
       }
 
@@ -572,6 +602,28 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
         tx.query.usersTable.findFirst({ where: eq(usersTable.id, neg.customerId) }),
         tx.query.usersTable.findFirst({ where: eq(usersTable.id, neg.providerId) }),
       ]);
+      if (!customer || !provider || customer.role !== "customer" || provider.role !== "provider" || customer.isBlocked || customer.isDeactivated || provider.isBlocked || provider.isDeactivated || provider.verificationStatus !== "approved") {
+        throw new Error("PARTIES_UNAVAILABLE");
+      }
+      const customerBlock = await getCustomerActiveWorkBlock(neg.customerId, tx, neg.bookingId || undefined);
+      const providerBlock = await getProviderActiveWorkBlock(neg.providerId, { slot: neg.scheduledDate && neg.scheduledTime ? { scheduledDate: neg.scheduledDate, scheduledTime: neg.scheduledTime } : undefined }, tx);
+      if (customerBlock.blocked || providerBlock.blocked) throw new Error("PARTIES_UNAVAILABLE");
+      if (freshNeg.bookingId) {
+        const [existingBooking] = await tx.update(bookingsTable).set({
+          status: "accepted",
+          price: finalPrice,
+          ratePerHour: finalPrice,
+          visitCharge: finalTravellingCharge,
+          updatedAt: new Date(),
+        }).where(and(
+          eq(bookingsTable.id, freshNeg.bookingId),
+          eq(bookingsTable.customerId, neg.customerId),
+          eq(bookingsTable.providerId, neg.providerId),
+          eq(bookingsTable.status, "pending"),
+        )).returning();
+        if (!existingBooking) throw new Error("PARTIES_UNAVAILABLE");
+        return existingBooking;
+      }
       if (customer && provider) {
         newBookingId = generateId();
         const today = new Date();
@@ -632,22 +684,29 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
           .set({ bookingId: newBookingId })
           .where(eq(negotiationsTable.id, String(req.params.id)));
 
-        emitToUser(neg.customerId, "booking:updated", { booking });
-        emitToUser(neg.providerId, "booking:new", { booking });
-        emitToRole("admin", "admin:event", { type: "booking:new", booking });
-
-        notifyUser({
-          userId: neg.customerId,
-          title: "Booking Confirmed!",
-          body: `Your ${neg.service} booking is confirmed at Rs. ${finalPrice}/hour${finalTravellingCharge ? ` + Rs. ${finalTravellingCharge} travel` : ""}`,
-          type: "booking",
-          link: `/bookings/${newBookingId}`,
-          data: { bookingId: newBookingId },
-        
-          email: { category: "booking" },
-        }).catch(() => undefined);
+        return booking;
       }
+      throw new Error("PARTIES_UNAVAILABLE");
     });
+
+    if (committedBooking) {
+      newBookingId = committedBooking.id;
+      const booking = committedBooking;
+      emitToUser(neg.customerId, "booking:updated", { booking });
+      emitToUser(neg.providerId, "booking:new", { booking });
+      emitToRole("admin", "admin:event", { type: "booking:new" });
+
+      notifyUser({
+        userId: neg.customerId,
+        title: "Booking Confirmed!",
+        body: `Your ${neg.service} booking is confirmed at Rs. ${finalPrice}/hour${finalTravellingCharge ? ` + Rs. ${finalTravellingCharge} travel` : ""}`,
+        type: "booking",
+        link: `/bookings/${newBookingId}`,
+        data: { bookingId: newBookingId },
+      
+        email: { category: "booking" },
+      }).catch(() => undefined);
+    }
 
     const updated = await db.query.negotiationsTable.findFirst({
       where: eq(negotiationsTable.id, String(req.params.id)),
@@ -670,6 +729,10 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
     }
     res.json({ negotiation: updated, bookingId: newBookingId });
   } catch (e: any) {
+    if (e?.message === "PARTIES_UNAVAILABLE") {
+      res.status(409).json({ error: "Customer or provider is no longer eligible for this booking. Please refresh." });
+      return;
+    }
     if (e?.message === "ALREADY_CLOSED") {
       res.status(409).json({ error: "This offer was already accepted or closed by the other party. Please refresh." });
       return;
@@ -681,7 +744,7 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
 
 router.patch("/:id/reject", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const neg = await getNegotiationOr404(String(req.params.id), res);
+    const neg = await getNegotiationOr404(String(req.params.id), res, req.user!.userId);
     if (!neg) return;
 
     const userId = req.user!.userId;
@@ -725,6 +788,8 @@ router.patch("/:id/reject", requireAuth, async (req: AuthRequest, res: Response)
       .where(and(
         eq(negotiationsTable.id, String(req.params.id)),
         eq(negotiationsTable.status, neg.status),
+        sql`date_trunc('milliseconds', ${negotiationsTable.updatedAt}) is not distinct from ${neg.updatedAt?.toISOString() ?? null}::timestamp`,
+        sql`(${negotiationsTable.expiresAt} is null or ${negotiationsTable.expiresAt} > now())`,
       ))
       .returning();
     if (!updated) {

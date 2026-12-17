@@ -83,6 +83,7 @@ export default function BroadcastStatusScreen() {
   const [selecting, setSelecting] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [removingPromo, setRemovingPromo] = useState(false);
   const [showExpireModal, setShowExpireModal] = useState(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const requestInFlightRef = useRef(false);
@@ -234,6 +235,25 @@ export default function BroadcastStatusScreen() {
     );
   };
 
+  const handleRemovePromo = () => {
+    if (!requestId || removingPromo) return;
+    Alert.alert("Remove promo?", "Your final bill will be calculated without this promo.", [
+      { text: "Keep promo", style: "cancel" },
+      { text: "Remove promo", style: "destructive", onPress: async () => {
+        setRemovingPromo(true);
+        try {
+          await api.removeBroadcastPromotion(requestId);
+          setRequest((current: any) => current ? { ...current, hasPromotion: false } : current);
+          void load("silent");
+        } catch (error) {
+          showError("Unable to remove promo", apiErrorToMessage(error, "Please refresh the request and try again."));
+        } finally {
+          setRemovingPromo(false);
+        }
+      } },
+    ]);
+  };
+
   const handleCancel = () => {
     Alert.alert("Cancel Broadcast", "Are you sure you want to cancel this request?", [
       { text: "No" },
@@ -373,6 +393,15 @@ export default function BroadcastStatusScreen() {
           <RefreshControl refreshing={refreshing} onRefresh={() => void load("refresh")} />
         }
       >
+        {isOpen && request.hasPromotion && (
+          <View style={styles.statusBanner}>
+            <Icon name="tag" size={18} color={theme.colors.success} />
+            <Text style={styles.statusBannerText}>Promo attached to this booking request</Text>
+            <Pressable accessibilityRole="button" disabled={removingPromo} onPress={handleRemovePromo} hitSlop={10}>
+              <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>{removingPromo ? "Removing…" : "Remove"}</Text>
+            </Pressable>
+          </View>
+        )}
         {/* Status banner */}
         {isAccepted && (
           <View style={[styles.acceptedBanner, { backgroundColor: theme.colors.success + "20", borderColor: theme.colors.success + "40" }]}>

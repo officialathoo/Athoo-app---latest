@@ -1,3 +1,8 @@
+import { UPLOADED_IMAGE_TYPES } from "../lib/uploadContentPolicy";
+import { parsePlainText } from "../lib/contentSecurity";
+import { boundedWholeAmount } from "../domain/bookingAmounts";
+import { commissionThresholdMask, providerCommissionLimit } from "../domain/commissionDeadline";
+import { commissionBlockCleared } from "../domain/commissionDeadline";
 import { normalizeStoredObjectPath } from "../lib/storageSecurity";
 import { isCleanOwnedUploadObjectPath } from "../lib/verifiedUploads";
 import { Router } from "express";
@@ -8,6 +13,7 @@ import { notifyUser } from "../lib/notifications";
 import { createAdminNotification } from "../lib/adminNotifications";
 import { db } from "@workspace/db";
 import {
+  bookingPromoReimbursementsTable,
   commissionPaymentsTable,
   paymentAccountsTable,
   usersTable,
@@ -17,6 +23,7 @@ import {
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import {
   requireAuth,
+  requireAuthAllowCommissionRecovery,
   requireAdmin,
   requirePermission,
   type AuthRequest,
@@ -26,10 +33,8 @@ import { canReviewCommissionPayment } from "../domain/financialPolicy";
 const router = Router();
 const id = () => crypto.randomUUID();
 
-router.use(requireAuth);
-
 // LIST active payment accounts (any logged-in user can see where to pay)
-router.get("/accounts", async (_req, res) => {
+router.get("/accounts", requireAuthAllowCommissionRecovery, async (_req, res) => {
   const rows = await db
     .select()
     .from(paymentAccountsTable)
@@ -39,7 +44,7 @@ router.get("/accounts", async (_req, res) => {
 });
 
 // LIST my commission payments
-router.get("/me", async (req: AuthRequest, res) => {
+router.get("/me", requireAuthAllowCommissionRecovery, async (req: AuthRequest, res) => {
   const providerId = req.user!.userId;
   const [rows, provider, reservedRows] = await Promise.all([
     db.select().from(commissionPaymentsTable)
@@ -60,28 +65,43 @@ router.get("/me", async (req: AuthRequest, res) => {
   });
 });
 
+router.get("/promo-reimbursements", requireAuthAllowCommissionRecovery, async (req: AuthRequest, res) => {
+  if (req.user!.role !== "provider") return res.status(403).json({ error: "Provider account required" });
+  try {
+    const rows = await db.select({
+      status: bookingPromoReimbursementsTable.status,
+      amount: sql<number>`coalesce(sum(${bookingPromoReimbursementsTable.amount}), 0)`,
+    }).from(bookingPromoReimbursementsTable).where(eq(bookingPromoReimbursementsTable.providerId, req.user!.userId))
+      .groupBy(bookingPromoReimbursementsTable.status);
+    return res.json({ promoReimbursements: Object.fromEntries(rows.map(row => [row.status, Number(row.amount)])) });
+  } catch (error) {
+    logger.error({ err: error }, "provider promo reimbursements failed");
+    return res.status(500).json({ error: "Failed to load promo reimbursements" });
+  }
+});
+
 // SUBMIT a new commission payment
-router.post("/", async (req: AuthRequest, res) => {
+router.post("/", requireAuthAllowCommissionRecovery, async (req: AuthRequest, res) => {
   try {
     if (req.user!.role !== "provider") {
       return res.status(403).json({ error: "Only providers can submit commission payments" });
     }
     const providerId = req.user!.userId;
-    const amount = Number(req.body?.amount);
-    const accountId = String(req.body?.accountId || "").trim();
-    const reference = String(req.body?.reference || "").trim();
+    const amount = boundedWholeAmount(req.body?.amount, { min: 1, max: 2_147_483_647 });
+    const accountId = parsePlainText(req.body?.accountId, { min: 1, max: 120 });
+    const reference = parsePlainText(req.body?.reference, { min: 1, max: 120 });
     const screenshotUrl = normalizeStoredObjectPath(req.body?.screenshotUrl);
-    const note = String(req.body?.note || "").trim() || null;
-    const clientRequestId = String(req.body?.clientRequestId || "").trim();
+    const note = parsePlainText(req.body?.note ?? "", { min: 0, max: 500, multiline: true });
+    const clientRequestId = parsePlainText(req.body?.clientRequestId, { min: 1, max: 120 });
 
-    if (!Number.isInteger(amount) || amount <= 0) return res.status(400).json({ error: "Amount must be a positive whole number" });
+    if (amount === null) return res.status(400).json({ error: "Amount must be a positive whole number" });
     if (!clientRequestId || clientRequestId.length > 120) return res.status(400).json({ error: "A valid client request ID is required" });
     if (!accountId) return res.status(400).json({ error: "Payment account is required" });
     if (!reference || reference.length > 120) return res.status(400).json({ error: "Transaction reference is required" });
     if (!screenshotUrl) return res.status(400).json({ error: "Payment screenshot is required" });
     // Enforce both ownership and a completed clean malware scan before accepting evidence.
-    if (!(await isCleanOwnedUploadObjectPath(screenshotUrl, providerId, ["private"]))) return res.status(400).json({ error: "Payment screenshot must be uploaded through your private Athoo storage and pass security scanning before use" });
-    if (note && note.length > 500) return res.status(400).json({ error: "Note must be 500 characters or fewer" });
+    if (!(await isCleanOwnedUploadObjectPath(screenshotUrl, providerId, ["private"], UPLOADED_IMAGE_TYPES))) return res.status(400).json({ error: "Payment screenshot must be uploaded through your private Athoo storage and pass security scanning before use" });
+    if (note === null) return res.status(400).json({ error: "Note must be 500 characters or fewer" });
 
     const account = await db.query.paymentAccountsTable.findFirst({ where: and(eq(paymentAccountsTable.id, accountId), eq(paymentAccountsTable.isActive, true)) });
     if (!account) return res.status(400).json({ error: "Selected payment account is not active" });
@@ -101,7 +121,7 @@ router.post("/", async (req: AuthRequest, res) => {
       if (amount > available) return { error: `Amount exceeds commission available for submission (Rs. ${available})`, available };
       const paymentId = id();
       const [payment] = await tx.insert(commissionPaymentsTable).values({
-        id: paymentId, providerId, amount, accountId, reference, screenshotUrl, note,
+        id: paymentId, providerId, amount, accountId, reference, screenshotUrl, note: note || null,
         clientRequestId, status: "pending",
       }).returning();
       return { payment, providerName: provider.name };
@@ -279,19 +299,18 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
     });
     if (!provider) return res.status(404).json({ error: "Provider not found" });
 
-    const newPending = Math.max(0, (provider.pendingCommission ?? 0) - pay.amount);
-    const settings = await getPlatformSettings();
-    const commissionLimit = Number(provider.commissionLimit || settings.defaultCommissionLimit || 5000);
-    const shouldUnblock = provider.isBlocked && newPending < commissionLimit;
+    const settings = await getPlatformSettings({ fresh: true });
 
     const adminUser = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
-    await db.transaction(async (tx) => {
+    const shouldUnblock = await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT id FROM users WHERE id = ${provider.id} FOR UPDATE`);
       const lockedProvider = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, provider.id) });
       if (!lockedProvider) throw new Error("PROVIDER_NOT_FOUND");
       const lockedPending = lockedProvider.pendingCommission ?? 0;
-      const lockedNewPending = Math.max(0, lockedPending - pay.amount);
-      const lockedShouldUnblock = lockedProvider.isBlocked && lockedNewPending < commissionLimit;
+      if (pay.amount > lockedPending) throw new Error("COMMISSION_PAYMENT_EXCEEDS_BALANCE");
+      const lockedNewPending = lockedPending - pay.amount;
+      const commissionLimit = providerCommissionLimit(lockedProvider, settings);
+      const lockedShouldUnblock = commissionBlockCleared(lockedProvider, lockedNewPending);
       const changed = await tx
         .update(commissionPaymentsTable)
         .set({
@@ -307,6 +326,7 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
         .update(usersTable)
         .set({
           pendingCommission: lockedNewPending,
+          commissionThresholdMask: lockedProvider.commissionThresholdMask & commissionThresholdMask(lockedNewPending, commissionLimit),
           isBlocked: lockedShouldUnblock ? false : lockedProvider.isBlocked,
           blockedReason: lockedShouldUnblock ? null : lockedProvider.blockedReason,
           lastCommissionPaymentAt: new Date(),
@@ -328,6 +348,7 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
         providerId: provider.id, amount: pay.amount, paymentReference: pay.reference,
         note: pay.note, createdBy: req.user!.userId, occurredAt: new Date(),
       }).onConflictDoNothing({ target: [financeLedgerTable.referenceType, financeLedgerTable.referenceId] });
+      return lockedShouldUnblock;
     });
     // Notify provider in real-time (DB insert + WS emit + push notification)
     await notifyUser({
@@ -344,6 +365,9 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
   } catch (e) {
     if (e instanceof Error && e.message === "COMMISSION_PAYMENT_CONFLICT") {
       return res.status(409).json({ error: "Payment was processed by another request" });
+    }
+    if (e instanceof Error && e.message === "COMMISSION_PAYMENT_EXCEEDS_BALANCE") {
+      return res.status(409).json({ error: "This payment exceeds the remaining commission balance. Reconcile it before approval." });
     }
     logger.error({ err: e }, "payments.approve error");
     return res.status(500).json({ error: "Failed to approve payment" });

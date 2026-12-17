@@ -264,6 +264,7 @@ export function getS3CompatibleConfiguration(
 export class S3CompatibleStorageProvider implements StorageProvider {
   readonly name: string;
   private readonly client: S3Client;
+  private readonly uploadSigner: S3Client;
   private readonly bucket: string;
 
   constructor(provider: Exclude<StorageProviderKind, "gcs" | "local"> = "r2") {
@@ -279,6 +280,9 @@ export class S3CompatibleStorageProvider implements StorageProvider {
       forcePathStyle: configuration.forcePathStyle,
     };
     this.client = new S3Client(config);
+    // A presigned PUT has no body yet. Automatic checksum calculation would
+    // sign the checksum of zero bytes and reject the actual client upload.
+    this.uploadSigner = new S3Client({ ...config, requestChecksumCalculation: "WHEN_REQUIRED" });
   }
 
   async uploadFile(input: UploadFileInput): Promise<{ key: string; objectPath: string }> {
@@ -336,7 +340,7 @@ export class S3CompatibleStorageProvider implements StorageProvider {
       ContentLength: Number.isFinite(input.size) && Number(input.size) > 0 ? Number(input.size) : undefined,
       Metadata: input.metadata,
     });
-    const uploadURL = await getSignedUrl(this.client, command, { expiresIn: input.ttlSeconds || 900 });
+    const uploadURL = await getSignedUrl(this.uploadSigner, command, { expiresIn: input.ttlSeconds || 900 });
     return {
       provider: this.name,
       method: "PUT",

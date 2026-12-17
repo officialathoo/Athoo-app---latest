@@ -1,10 +1,11 @@
+import { isInProcessCacheEnabled } from "./lib/infrastructureConfiguration";
 import crypto from "crypto";
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
 import pinoHttp from "pino-http";
-import rateLimit from "express-rate-limit";
+import { rateLimit, RateLimitStoreUnavailable, getRateLimitStoreStatus } from "./lib/rateLimits";
 import router from "./routes";
 import { logger } from "./lib/logger";
 import { getPlatformSettings } from "./lib/admin";
@@ -18,7 +19,6 @@ import { getOtpDeliveryConfigurationStatus } from "./lib/otpDelivery";
 import { getStorageConfigurationStatus } from "./lib/storageProvider";
 import { getUploadScannerStatus } from "./lib/uploadScanner";
 import { getReleaseIdentity } from "./lib/releaseIdentity";
-import { isInProcessCacheEnabled } from "./lib/infrastructureConfiguration";
 import { getCallConfigurationStatus } from "./lib/callConfiguration";
 
 const app: Express = express();
@@ -26,7 +26,11 @@ const app: Express = express();
 app.disable("etag");
 
 const trustProxyRaw = String(process.env.TRUST_PROXY || "false").trim();
-app.set("trust proxy", trustProxyRaw === "true" ? 1 : trustProxyRaw === "false" ? false : trustProxyRaw);
+let trustProxy: boolean | number | string = trustProxyRaw;
+if (trustProxyRaw === "false") trustProxy = false;
+else if (trustProxyRaw === "true") trustProxy = 1;
+else if (/^\d+$/.test(trustProxyRaw)) trustProxy = Number(trustProxyRaw);
+app.set("trust proxy", trustProxy);
 
 // Production API traffic must arrive over HTTPS. Reverse proxies such as Render
 // communicate the original scheme through X-Forwarded-Proto. Health probes and
@@ -35,11 +39,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   if (process.env.NODE_ENV !== "production") return next();
   const path = req.path || "";
   if (path === "/" || path.startsWith("/api/health") || path.startsWith("/api/healthz")) return next();
-  const forwardedProto = String(req.headers["x-forwarded-proto"] || "")
-    .split(",")[0]
-    .trim()
-    .toLowerCase();
-  if (req.secure || forwardedProto === "https") return next();
+  if (req.secure) return next();
   return res.status(426).json({ error: "HTTPS is required", code: "HTTPS_REQUIRED" });
 });
 
@@ -116,6 +116,37 @@ app.use(
 // Cuts JSON response size ~70% on typical admin/list endpoints.
 app.use(compression({ threshold: 1024 }));
 
+// Global API rate limit. Auth endpoints have stricter per-identity limits below.
+// Tune with env vars per hosting provider/instance size.
+const GLOBAL_RATE_LIMIT_WINDOW_MS = Number(process.env.GLOBAL_RATE_LIMIT_WINDOW_MS || 60_000);
+const GLOBAL_RATE_LIMIT_MAX = Number(process.env.GLOBAL_RATE_LIMIT_MAX || 600);
+app.use(
+  "/api",
+  rateLimit("api-ip", {
+    windowMs: GLOBAL_RATE_LIMIT_WINDOW_MS,
+    max: GLOBAL_RATE_LIMIT_MAX,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req: Request) =>
+      req.path.startsWith("/health") || req.path.startsWith("/healthz") || req.method === "OPTIONS",
+    message: { error: "Too many requests. Please slow down and try again." },
+  }),
+);
+
+
+// Readiness calls may query the database and provider configuration.
+app.use(
+  ["/api/health", "/api/healthz/deep"],
+  rateLimit("readiness", {
+    windowMs: 60_000,
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req: Request) => req.method === "OPTIONS",
+    message: { error: "Too many readiness requests. Please try again later." },
+  }),
+);
+
 const BODY_LIMIT = process.env.BODY_LIMIT || "2mb";
 
 // Never proxy large media through the API. Use /api/storage/uploads/request-url
@@ -152,24 +183,6 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// Global API rate limit. Auth endpoints have stricter per-identity limits below.
-// Tune with env vars per hosting provider/instance size.
-const GLOBAL_RATE_LIMIT_WINDOW_MS = Number(process.env.GLOBAL_RATE_LIMIT_WINDOW_MS || 60_000);
-const GLOBAL_RATE_LIMIT_MAX = Number(process.env.GLOBAL_RATE_LIMIT_MAX || 600);
-app.use(
-  "/api",
-  rateLimit({
-    windowMs: GLOBAL_RATE_LIMIT_WINDOW_MS,
-    max: GLOBAL_RATE_LIMIT_MAX,
-    standardHeaders: true,
-    legacyHeaders: false,
-    skip: (req: Request) =>
-      req.path.startsWith("/health") || req.path.startsWith("/healthz") || req.method === "OPTIONS",
-    message: { error: "Too many requests. Please slow down and try again." },
-  }),
-);
-
-
 function boundedRuntimeInt(value: unknown, fallback: number, min: number, max: number): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? Math.max(min, Math.min(max, Math.trunc(parsed))) : fallback;
@@ -183,7 +196,7 @@ for (const [path, configuredMax] of [
 ] as const) {
   app.use(
     path,
-    rateLimit({
+    rateLimit(path, {
       windowMs: GEO_RATE_LIMIT_WINDOW_MS,
       max: boundedRuntimeInt(configuredMax, 60, 1, 10_000),
       standardHeaders: true,
@@ -195,7 +208,7 @@ for (const [path, configuredMax] of [
 
 app.use(
   "/api/invoices/verify",
-  rateLimit({
+  rateLimit("invoice-verification", {
     windowMs: 60_000,
     max: boundedRuntimeInt(process.env.INVOICE_VERIFY_RATE_LIMIT_MAX, 30, 1, 1_000),
     standardHeaders: true,
@@ -206,7 +219,7 @@ app.use(
 
 app.use(
   ["/api/storage/uploads/request-url", "/api/storage/uploads/complete"],
-  rateLimit({
+  rateLimit("upload-ip", {
     windowMs: 60 * 60 * 1000,
     max: Number(process.env.UPLOAD_URL_RATE_LIMIT_MAX || 120),
     standardHeaders: true,
@@ -220,7 +233,7 @@ app.use(
 // explicitly opts in (for example /api/settings/public). This avoids stale user,
 // booking, invoice, and broadcast data in production.
 app.use((req: Request, res: Response, next: NextFunction) => {
-  if (req.path.startsWith("/api") && !req.path.startsWith("/api/settings/public")) {
+  if (req.path === "/api" || req.path.startsWith("/api/")) {
     res.setHeader("Cache-Control", "no-store");
   }
   next();
@@ -277,7 +290,7 @@ const AUTH_TOKEN_RATE_LIMIT_MAX = boundedRuntimeInt(
 );
 app.use(
   "/api",
-  rateLimit({
+  rateLimit("api-token", {
     windowMs: AUTH_TOKEN_RATE_LIMIT_WINDOW_MS,
     max: AUTH_TOKEN_RATE_LIMIT_MAX,
     standardHeaders: true,
@@ -315,7 +328,7 @@ const rateLimitConfig = (keyFn: (req: Request) => string) => ({
 
 app.use(
   "/api/auth/send-otp",
-  rateLimit({
+  rateLimit("send-otp", {
     ...rateLimitConfig((req) =>
       authKey("send-otp", normalizePhone(req.body?.phone), req),
     ),
@@ -325,7 +338,7 @@ app.use(
 
 app.use(
   "/api/auth/verify-otp",
-  rateLimit({
+  rateLimit("verify-otp", {
     ...rateLimitConfig((req) =>
       authKey("verify-otp", normalizePhone(req.body?.phone), req),
     ),
@@ -335,7 +348,7 @@ app.use(
 
 app.use(
   "/api/auth/email/send-otp",
-  rateLimit({
+  rateLimit("email-send-otp", {
     ...rateLimitConfig((req) => authKey("email-send-otp", normalizeEmail(req.body?.email), req)),
     message: { error: "Too many email OTP requests. Please try again in 15 minutes." },
   }),
@@ -343,7 +356,7 @@ app.use(
 
 app.use(
   "/api/auth/email/verify-otp",
-  rateLimit({
+  rateLimit("email-verify-otp", {
     ...rateLimitConfig((req) => authKey("email-verify-otp", normalizeEmail(req.body?.email), req)),
     message: { error: "Too many email OTP verification attempts. Please try again in 15 minutes." },
   }),
@@ -351,7 +364,7 @@ app.use(
 
 app.use(
   "/api/auth/email/verification/send",
-  rateLimit({
+  rateLimit("public-email-send", {
     ...rateLimitConfig((req) =>
       authKey("public-email-verification-send", normalizeEmail(req.body?.email), req),
     ),
@@ -365,7 +378,7 @@ app.use(
 
 app.use(
   "/api/auth/email/verification/verify",
-  rateLimit({
+  rateLimit("public-email-verify", {
     ...rateLimitConfig((req) =>
       authKey("public-email-verification-verify", normalizeEmail(req.body?.email), req),
     ),
@@ -379,7 +392,7 @@ app.use(
 
 app.use(
   "/api/me/email/verification/send",
-  rateLimit({
+  rateLimit("account-email-send", {
     windowMs: 15 * 60 * 1000,
     max: Number(process.env.EMAIL_VERIFICATION_RATE_LIMIT_MAX || 10),
     standardHeaders: true,
@@ -390,7 +403,7 @@ app.use(
 
 app.use(
   "/api/me/email/verification/verify",
-  rateLimit({
+  rateLimit("account-email-verify", {
     windowMs: 15 * 60 * 1000,
     max: Number(process.env.EMAIL_VERIFICATION_ATTEMPT_RATE_LIMIT_MAX || 20),
     standardHeaders: true,
@@ -401,7 +414,7 @@ app.use(
 
 app.use(
   "/api/me/account/email/request",
-  rateLimit({
+  rateLimit("email-change-send", {
     ...rateLimitConfig((req) => authKey("email-change-request", normalizeEmail(req.body?.newEmail), req)),
     max: Number(process.env.EMAIL_CHANGE_RATE_LIMIT_MAX || 10),
     message: { error: "Too many email change requests. Please try again in 15 minutes." },
@@ -410,7 +423,7 @@ app.use(
 
 app.use(
   "/api/me/account/email/verify",
-  rateLimit({
+  rateLimit("email-change-verify", {
     ...rateLimitConfig((req) => authKey("email-change-verify", normalizeEmail(req.body?.newEmail), req)),
     max: Number(process.env.EMAIL_CHANGE_VERIFY_RATE_LIMIT_MAX || 20),
     message: { error: "Too many email change verification attempts. Please try again in 15 minutes." },
@@ -419,7 +432,7 @@ app.use(
 
 app.use(
   "/api/me/account/step-up/request",
-  rateLimit({
+  rateLimit("step-up-send", {
     ...rateLimitConfig((req) => sensitiveAccountKey("account-step-up-request", req)),
     max: Number(process.env.ACCOUNT_STEP_UP_REQUEST_RATE_LIMIT_MAX || 5),
     message: { error: "Too many verification-code requests. Please try again in 15 minutes.", code: "RATE_LIMITED" },
@@ -428,7 +441,7 @@ app.use(
 
 app.use(
   "/api/me/account/step-up/verify",
-  rateLimit({
+  rateLimit("step-up-verify", {
     ...rateLimitConfig((req) => sensitiveAccountKey("account-step-up-verify", req)),
     max: Number(process.env.ACCOUNT_STEP_UP_VERIFY_RATE_LIMIT_MAX || 10),
     message: { error: "Too many verification attempts. Please try again in 15 minutes.", code: "RATE_LIMITED" },
@@ -438,7 +451,7 @@ app.use(
 for (const accountActionPath of ["/api/me/account/deactivate", "/api/me/account/delete-request"]) {
   app.use(
     accountActionPath,
-    rateLimit({
+    rateLimit(accountActionPath, {
       ...rateLimitConfig((req) => sensitiveAccountKey("account-action", req)),
       max: Number(process.env.ACCOUNT_ACTION_RATE_LIMIT_MAX || 10),
       message: { error: "Too many account-action attempts. Please try again in 15 minutes.", code: "RATE_LIMITED" },
@@ -448,7 +461,7 @@ for (const accountActionPath of ["/api/me/account/deactivate", "/api/me/account/
 
 app.use(
   "/api/refunds",
-  rateLimit({
+  rateLimit("refunds", {
     windowMs: 60 * 60 * 1000,
     max: Number(process.env.REFUND_REQUEST_RATE_LIMIT_MAX || 10),
     standardHeaders: true,
@@ -461,7 +474,7 @@ app.use(
 
 app.use(
   "/api/broadcast",
-  rateLimit({
+  rateLimit("broadcast", {
     windowMs: 15 * 60 * 1000,
     max: boundedRuntimeInt(process.env.BROADCAST_ACTION_RATE_LIMIT_MAX, 40, 1, 500),
     standardHeaders: true,
@@ -474,7 +487,7 @@ app.use(
 
 app.use(
   "/api/admin/email/test",
-  rateLimit({
+  rateLimit("admin-email-test", {
     windowMs: 60 * 60 * 1000,
     max: Number(process.env.EMAIL_ADMIN_TEST_RATE_LIMIT_MAX || 10),
     standardHeaders: true,
@@ -485,7 +498,7 @@ app.use(
 
 app.use(
   "/api/auth/forgot-password/send-otp",
-  rateLimit({
+  rateLimit("password-reset-send", {
     ...rateLimitConfig((req) =>
       authKey("forgot-send-otp", normalizePhone(req.body?.phone), req),
     ),
@@ -495,7 +508,7 @@ app.use(
 
 app.use(
   "/api/auth/forgot-password/verify-otp",
-  rateLimit({
+  rateLimit("password-reset-verify", {
     ...rateLimitConfig((req) =>
       authKey("forgot-verify-otp", normalizePhone(req.body?.phone), req),
     ),
@@ -505,7 +518,7 @@ app.use(
 
 app.use(
   "/api/auth/forgot-password/reset",
-  rateLimit({
+  rateLimit("password-reset", {
     ...rateLimitConfig((req) =>
       authKey("forgot-reset", normalizePhone(req.body?.phone), req),
     ),
@@ -515,7 +528,7 @@ app.use(
 
 app.use(
   "/api/auth/admin-login",
-  rateLimit({
+  rateLimit("admin-login", {
     ...rateLimitConfig((req) => authKey("admin-login", normalizeIdentifier(req.body?.identifier), req)),
     max: 5,
     message: { error: "Too many admin login attempts. Please try again in 15 minutes." },
@@ -524,7 +537,7 @@ app.use(
 
 app.use(
   "/api/auth/login",
-  rateLimit({
+  rateLimit("login", {
     ...rateLimitConfig((req) =>
       authKey("login", normalizeIdentifier(req.body?.identifier), req),
     ),
@@ -534,7 +547,7 @@ app.use(
 
 app.use(
   "/api/auth/register",
-  rateLimit({
+  rateLimit("registration", {
     ...rateLimitConfig((req) =>
       authKey(
         "register",
@@ -616,13 +629,15 @@ app.get("/api/health", async (_req, res) => {
     getRuntimePushConfigurationStatus(),
     getOtpDeliveryConfigurationStatus(),
   ]);
+  const { lastError: queueError, handlers: _handlers, ...publicQueue } = queueStats();
   res.json({
     status: "ok",
     service: "athoo-api",
     uptime: process.uptime(),
     timestamp: new Date().toISOString(),
     release: getReleaseIdentity(),
-    queue: queueStats(),
+    queue: { ...publicQueue, lastError: queueError ? "Queue check failed" : null },
+    rateLimit: getRateLimitStoreStatus(),
     nativeReadiness: {
       turnConfigured: getCallConfigurationStatus().productionReady,
       redisConfigured: Boolean(process.env.REDIS_URL),
@@ -641,28 +656,25 @@ app.get("/api/health", async (_req, res) => {
 });
 
 
+// Protected responses must pass route-level authentication and authorization on every request.
+// Do not cache responses before the router: bearer-token cache keys cannot enforce
+// session revocation, device binding, resource ownership or current permissions.
 // Short in-memory micro-cache for expensive polling/list endpoints.
-// Key includes Authorization so authenticated user data is never shared across users.
+// Authenticated and cookie-bearing requests bypass this cache entirely.
 // This reduces duplicate mobile/admin polling pressure without locking Athoo to any provider.
 type MicroCacheEntry = { statusCode: number; body: unknown; expiresAt: number };
 const microCache = new Map<string, MicroCacheEntry>();
 const MICRO_CACHE_TTL_MS = Number(process.env.MICRO_CACHE_TTL_MS || 2500);
 const MICRO_CACHE_MAX_ITEMS = Number(process.env.MICRO_CACHE_MAX_ITEMS || 500);
+// Only routes confirmed to be public and independent of caller identity.
 const MICRO_CACHE_PATHS = [
-  /^\/api\/admin\/(dashboard|reports|audit-log|notifications|sidebar-counts)$/,
-  /^\/api\/broadcast(?:\/[^/]+)?$/,
-  /^\/api\/bookings$/,
-  /^\/api\/negotiations$/,
-  /^\/api\/chat$/,
-  /^\/api\/calls\/incoming$/,
-  /^\/api\/me\/notifications$/,
   /^\/api\/marketing\/(banners|announcements)$/,
-  /^\/api\/providers(?:\/stats)?$/,
 ];
 
 function isMicroCacheable(req: Request): boolean {
   if (!isInProcessCacheEnabled()) return false;
   if (req.method !== "GET") return false;
+  if (req.headers.authorization || req.headers.cookie) return false;
   if (MICRO_CACHE_TTL_MS <= 0) return false;
   const path = req.path || "";
   return MICRO_CACHE_PATHS.some((pattern) => pattern.test(path));
@@ -719,6 +731,14 @@ app.use("/api", router);
 // Global error handler — catches any unhandled errors thrown from route handlers.
 // Must be registered after all routes (Express identifies it by the 4-arg signature).
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+  if (err instanceof RateLimitStoreUnavailable) {
+    if (!res.headersSent) {
+      res.set("Cache-Control", "no-store");
+      res.set("Retry-After", "1");
+      res.status(503).json({ error: "Service is temporarily unavailable. Please try again.", code: "RATE_LIMIT_UNAVAILABLE" });
+    }
+    return;
+  }
   if (err.message === "CORS origin denied") {
     logger.warn({ err }, "blocked CORS origin");
     if (!res.headersSent) res.status(403).json({ error: "Origin not allowed" });

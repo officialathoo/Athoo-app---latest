@@ -1,3 +1,6 @@
+import { boundedWholeAmount } from "../domain/bookingAmounts";
+import { calculateBillingDiscount } from "../domain/billingPromotions";
+import { hasPromoBookingRedemption, promoAudienceAllows } from "../lib/promotionEligibility";
 import { Router, type Response } from "express";
 import { logger } from "../lib/logger";
 import { db } from "@workspace/db";
@@ -9,18 +12,25 @@ const router = Router();
 
 router.post("/validate", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const code = String(req.body?.code || "").trim().toUpperCase();
-    const bookingValue = Number(req.body?.bookingValue || 0);
-    if (!code) {
+    const code = typeof req.body?.code === "string" ? req.body.code.trim().toUpperCase() : "";
+    const bookingValue = boundedWholeAmount(req.body?.bookingValue ?? 0, { min: 0, max: 2_147_483_647 });
+    if (!/^[A-Z0-9_-]{2,40}$/.test(code)) {
       res.status(400).json({ error: "Promo code required" });
       return;
     }
+    if (bookingValue === null) return void res.status(400).json({ error: "Enter a valid whole-rupee booking value" });
     const promo = await db.query.promotionsTable.findFirst({
       where: eq(promotionsTable.code, code),
     });
     if (!promo || !promo.isActive) {
       res.status(404).json({ error: "Invalid or expired promo code" });
       return;
+    }
+    if (!promoAudienceAllows(promo.audience, req.user!.role)) {
+      return void res.status(403).json({ error: "This promo is unavailable for your account type" });
+    }
+    if (promo.oneUsePerUser && await hasPromoBookingRedemption(db, promo.id, req.user!.userId)) {
+      return void res.status(409).json({ error: "You have already used this promo code" });
     }
     const now = new Date();
     if (promo.validFrom && promo.validFrom > now) {
@@ -35,15 +45,7 @@ router.post("/validate", requireAuth, async (req: AuthRequest, res: Response) =>
       res.status(400).json({ error: "This promo has reached its usage limit" });
       return;
     }
-    if (promo.minBookingValue && bookingValue < promo.minBookingValue) {
-      res.status(400).json({
-        error: `Minimum booking value is Rs. ${promo.minBookingValue}`,
-      });
-      return;
-    }
-    const discount = promo.discountType === "fixed"
-      ? Math.min(promo.discountValue, bookingValue)
-      : Math.round((bookingValue * promo.discountValue) / 100);
+    const discount = calculateBillingDiscount(promo, bookingValue);
     res.json({
       promo: {
         id: promo.id,
@@ -51,6 +53,8 @@ router.post("/validate", requireAuth, async (req: AuthRequest, res: Response) =>
         description: promo.description,
         discountType: promo.discountType,
         discountValue: promo.discountValue,
+        minBookingValue: promo.minBookingValue,
+        maxDiscountAmount: promo.maxDiscountAmount,
       },
       discount,
       finalAmount: Math.max(0, bookingValue - discount),

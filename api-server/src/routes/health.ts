@@ -13,6 +13,7 @@ import { getRuntimeMapOverrides } from "../lib/mapRuntime";
 import { getRuntimePushConfigurationStatus } from "../lib/push";
 import { getOtpDeliveryConfigurationStatus } from "../lib/otpDelivery";
 import { getStorageConfigurationStatus } from "../lib/storageProvider";
+import { getRateLimitStoreStatus } from "../lib/rateLimits";
 import { getReleaseIdentity } from "../lib/releaseIdentity";
 import { getInfrastructureProviderStatus } from "../lib/infrastructureConfiguration";
 import { getUploadScannerStatus } from "../lib/uploadScanner";
@@ -50,7 +51,12 @@ router.get("/healthz/deep", async (_req, res) => {
     const deployedEnvironment = ["production", "staging"].includes(
       String(process.env.NODE_ENV || "").trim().toLowerCase(),
     );
-    const healthy = migrations.ok
+    const { error: migrationError, ...publicMigrations } = migrations;
+    const { lastError: queueError, handlers: _handlers, ...publicQueue } = queueStats();
+    const { lastError: sweeperError, ...publicSweeper } = bookingSweeperStats();
+    const { lastError: maintenanceError, ...publicMaintenance } = uploadSecurityMaintenanceStats();
+    const rateLimit = getRateLimitStoreStatus();
+    const healthy = migrations.ok && rateLimit.ready
       && (!deployedEnvironment || uploadScanner.productionSafe)
       && (!deployedEnvironment || activeServiceAreas > 0);
 
@@ -60,17 +66,18 @@ router.get("/healthz/deep", async (_req, res) => {
       release: getReleaseIdentity(),
       checks: {
         database: { ok: true, latencyMs: dbMs, rows: result.rows?.length ?? 0 },
-        migrations,
+        migrations: { ...publicMigrations, ...(migrationError ? { error: "Migration check failed" } : {}) },
         serviceAreas: { ok: activeServiceAreas > 0, active: activeServiceAreas },
-        queue: queueStats(),
+        queue: { ...publicQueue, lastError: queueError ? "Queue check failed" : null },
         cache: infrastructure.cache,
-        bookingSweeper: bookingSweeperStats(),
+        rateLimit,
+        bookingSweeper: { ...publicSweeper, lastError: sweeperError ? "Booking maintenance failed" : null },
         email: emailStatus,
         maps: getMapConfigurationStatus(runtimeMapOverrides),
         push: pushStatus,
         storage: getStorageConfigurationStatus(),
         uploadScanner,
-        uploadSecurityMaintenance: uploadSecurityMaintenanceStats(),
+        uploadSecurityMaintenance: { ...publicMaintenance, lastError: maintenanceError ? "Upload maintenance failed" : null },
         otpDelivery: otpDeliveryStatus,
         calls: infrastructure.calls,
       },

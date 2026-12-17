@@ -183,7 +183,7 @@ export function resolveNotificationTarget(
   if (link === "/provider/verification-documents" || link === "/verification-documents" || link === "/provider/documents") {
     return role === "provider" ? "/(provider)/verification-documents" : roleHome(role);
   }
-  if (link === "/provider/pay-commission" || link === "/commission" || link === "/payments") return role === "provider" ? "/(provider)/pay-commission" : roleHome(role);
+  if (link === "/pay-commission" || link === "/provider/pay-commission" || link === "/commission" || link === "/payments") return role === "provider" ? "/(provider)/pay-commission" : roleHome(role);
   if (link === "/premium") return role === "provider" ? "/(provider)/subscription" : "/(customer)/subscription";
   if (link === "/refunds") return role === "provider" ? "/(provider)/(tabs)/earnings" : "/(customer)/refund-requests";
   if (link === "/withdrawals") return role === "provider" ? "/(provider)/withdrawal-requests" : roleHome(role);

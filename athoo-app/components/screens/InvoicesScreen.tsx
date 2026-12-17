@@ -49,6 +49,8 @@ type ApiInvoice = {
   visitCharge: number;
   platformFee: number;
   discountAmount: number;
+  commissionDiscountAmount?: number;
+  athooPromoSubsidy?: number;
   totalAmount: number;
   commissionAmount: number;
   providerAmount: number;
@@ -135,7 +137,7 @@ export function CustomerInvoicesScreen() {
     const match = apiInvoices.find((i) => i.bookingId === b.id);
     const serviceAmount = Number(match?.subtotal ?? b.price ?? 0);
     const visitCharge = Number(match?.visitCharge ?? b.visitCharge ?? 0);
-    const discount = Number(match?.discountAmount ?? 0);
+    const discount = Number(match?.discountAmount ?? b.customerDiscountAmount ?? 0);
     const totalAmount = Number(match?.totalAmount ?? Math.max(0, serviceAmount + visitCharge - discount));
     const ratePerHour = Number(match?.ratePerHour ?? b.ratePerHour ?? 0);
     const durationMinutes = Number(match?.durationMinutes ?? (
@@ -159,7 +161,7 @@ export function CustomerInvoicesScreen() {
       subtotal: match?.subtotal,
       totalAmount: match?.totalAmount,
       visitCharge: match?.visitCharge ?? b.visitCharge,
-      discountAmount: match?.discountAmount,
+      discountAmount: match?.discountAmount ?? b.customerDiscountAmount,
       commissionAmount: match?.commissionAmount,
       providerAmount: match?.providerAmount,
       status: match?.status ?? b.status,
@@ -429,8 +431,10 @@ export function ProviderInvoicesScreen() {
       totalAmount: match?.totalAmount,
       visitCharge:
         match?.visitCharge ?? inv.visitCharge,
-      discountAmount: match?.discountAmount,
+      discountAmount: match?.discountAmount ?? inv.booking.customerDiscountAmount,
       commissionAmount: match?.commissionAmount,
+      commissionDiscountAmount: match?.commissionDiscountAmount ?? inv.booking.commissionDiscountAmount,
+      athooPromoSubsidy: match?.athooPromoSubsidy,
       providerAmount:
         match?.providerAmount ?? inv.providerAmount,
       status:

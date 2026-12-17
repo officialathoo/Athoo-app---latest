@@ -1,3 +1,4 @@
+import { parsePlainText } from "../lib/contentSecurity";
 import crypto from "crypto";
 import { Router } from "express";
 import type { Response } from "express";
@@ -183,12 +184,15 @@ router.post("/:chatId/messages", requireAuth, async (req: AuthRequest, res: Resp
   try {
     const userId = req.user!.userId;
     const chatId = String(req.params.chatId);
-    const normalizedText = typeof req.body?.text === "string" ? req.body.text.trim() : "";
-    const rawMediaUrl = typeof req.body?.mediaUrl === "string" ? req.body.mediaUrl.trim() : "";
+    const normalizedText = parsePlainText(req.body?.text ?? "", { max: 4000, multiline: true });
+    const rawMediaUrl = parsePlainText(req.body?.mediaUrl ?? "", { max: 500 });
+    const requestedName = parsePlainText(req.body?.fileName ?? "", { max: 255 });
+    if (normalizedText === null || rawMediaUrl === null || requestedName === null) {
+      return res.status(400).json({ error: "Invalid message text or attachment" });
+    }
     const mediaUrl = normalizeStoredObjectPath(rawMediaUrl);
     const clientMessageId = typeof req.body?.clientMessageId === "string" ? req.body.clientMessageId.trim() : "";
     if (!normalizedText && !mediaUrl) return res.status(400).json({ error: "Message text or attachment is required" });
-    if (normalizedText.length > 4000) return res.status(400).json({ error: "Message is too long" });
     if (!clientMessageId || clientMessageId.length > 120 || !/^[A-Za-z0-9._:-]+$/.test(clientMessageId)) {
       return res.status(400).json({ error: "A valid clientMessageId is required" });
     }
@@ -221,32 +225,48 @@ router.post("/:chatId/messages", requireAuth, async (req: AuthRequest, res: Resp
       senderName,
       text: normalizedText || "Attachment", mediaUrl: mediaUrl || null,
       mediaType: mediaRecord?.detectedContentType || null,
-      fileName: mediaUrl ? safeUploadName(String(req.body?.fileName || mediaUrl.split("/").pop() || "attachment")) : null,
+      fileName: mediaUrl ? safeUploadName(requestedName || mediaUrl.split("/").pop() || "attachment") : null,
       deliveryStatus: "sent", clientMessageId,
     };
-    const inserted = await db.insert(messagesTable).values(message).onConflictDoNothing().returning();
-    if (!inserted.length) {
-      const duplicate = await db.query.messagesTable.findFirst({ where: and(
-        eq(messagesTable.chatId, chatId), eq(messagesTable.senderId, userId), eq(messagesTable.clientMessageId, clientMessageId),
-      ) });
-      if (duplicate) return res.json({ message: duplicate, duplicate: true });
-      return res.status(409).json({ error: "Message could not be committed" });
-    }
-
     const recipientId = chat.participant1Id === userId ? chat.participant2Id : chat.participant1Id;
-    await db.update(chatsTable).set({
+    const result = await db.transaction(async (tx) => {
+      await tx.execute(sql`select id from chats where id = ${chatId} for update`);
+      const current = await tx.query.chatsTable.findFirst({ where: eq(chatsTable.id, chatId) });
+      if (!current || !isParticipant(current, userId)) return { kind: "unavailable" as const };
+      if (current.isLocked) return { kind: "locked" as const, reason: current.lockedReason };
+      const inserted = await tx.insert(messagesTable).values(message).onConflictDoNothing().returning();
+      if (!inserted.length) {
+        const duplicate = await tx.query.messagesTable.findFirst({ where: and(
+          eq(messagesTable.chatId, chatId), eq(messagesTable.senderId, userId), eq(messagesTable.clientMessageId, clientMessageId),
+        ) });
+        return { kind: "duplicate" as const, duplicate };
+      }
+      await tx.update(chatsTable).set({
       lastMessage: normalizedText || "Attachment", lastMessageAt: new Date(), updatedAt: new Date(),
       ...(chat.participant1Id === recipientId ? { participant1HiddenAt: null } : { participant2HiddenAt: null }),
       ...(chat.participant1Id === userId
         ? { participant1HiddenAt: null, participant1Name: senderName }
         : { participant2HiddenAt: null, participant2Name: senderName }),
     }).where(eq(chatsTable.id, chatId));
+      return { kind: "inserted" as const };
+    });
+    if (result.kind === "unavailable") return res.status(403).json({ error: "Chat unavailable" });
+    if (result.kind === "locked") return res.status(423).json({ error: result.reason || "This conversation is locked by Athoo support" });
+    if (result.kind === "duplicate") {
+      if (result.duplicate) return res.json({ message: result.duplicate, duplicate: true });
+      return res.status(409).json({ error: "Message could not be committed" });
+    }
 
     const liveRecipientConnections = emitToUser(recipientId, "chat:message", { message, chatId });
     if (liveRecipientConnections > 0) {
-      message.deliveryStatus = "delivered";
-      await db.update(messagesTable).set({ deliveryStatus: "delivered" }).where(eq(messagesTable.id, message.id));
-      emitToUser(userId, "chat:delivered", { chatId, messageId: message.id, clientMessageId });
+      const [delivered] = await db.update(messagesTable).set({ deliveryStatus: "delivered" }).where(and(eq(messagesTable.id, message.id), eq(messagesTable.deliveryStatus, "sent"))).returning({ deliveryStatus: messagesTable.deliveryStatus });
+      if (delivered) {
+        message.deliveryStatus = delivered.deliveryStatus;
+        emitToUser(userId, "chat:delivered", { chatId, messageId: message.id, clientMessageId });
+      } else {
+        const current = await db.query.messagesTable.findFirst({ where: eq(messagesTable.id, message.id), columns: { deliveryStatus: true } });
+        if (current) message.deliveryStatus = current.deliveryStatus;
+      }
     }
     emitToUser(userId, "chat:message", { message, chatId });
     notifyUser({

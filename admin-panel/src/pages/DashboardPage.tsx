@@ -25,33 +25,54 @@ const STATUS_COLORS: Record<string, string> = {
   cancelled: "bg-red-100 text-red-700",
 };
 
-function toDate(d: Date) { return d.toISOString().split("T")[0]; }
-function daysAgo(n: number) { const d = new Date(); d.setDate(d.getDate() - n); return d; }
+const dashboardDestinationPermissions: Record<string, string> = {
+  "/users": "users.read",
+  "/providers": "users.read",
+  "/bookings": "operations.read",
+  "/negotiations": "operations.read",
+  "/verification": "verification.write",
+  "/complaints": "complaints.write",
+  "/promotions": "promotions.write",
+  "/finance": "finance.read",
+  "/withdrawals": "finance.write",
+  "/refunds": "finance.write",
+  "/settings": "settings.read",
+};
+
+function dateRange(days: number) {
+  const today = new Date();
+  const lastDay = today.toISOString().slice(0, 10);
+  today.setUTCDate(today.getUTCDate() - days + 1);
+  return [today.toISOString().slice(0, 10), lastDay];
+}
 
 export function DashboardPage() {
   const [trendDays, setTrendDays] = useState<7 | 30>(7);
   const { hasPermission } = usePermissions();
   const canViewReports = hasPermission("reports.read");
   const canViewAudit = hasPermission("audit.read");
+  const dashboardLink = (path: string) => {
+    const permission = dashboardDestinationPermissions[path.split("?")[0]];
+    return permission && hasPermission(permission) ? path : undefined;
+  };
 
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, isFetching, isRefetchError, refetch } = useQuery({
     queryKey: ["admin", "dashboard"],
     queryFn: () => api<{ dashboard: DashboardData }>("/api/admin/dashboard"),
     refetchInterval: 180000,
     staleTime: 15000,
   });
 
-  const trendFrom = toDate(daysAgo(trendDays));
-  const trendTo = toDate(new Date());
+  const [trendFrom, trendTo] = dateRange(trendDays);
 
-  const { data: trendData, refetch: refetchTrend } = useQuery({
-    queryKey: ["dashboard-trend", trendDays],
-    queryFn: () => api<{ revenueByDay: { day: string; completedBookings: number; jobValue: number; commission: number; providerEarnings: number }[] }>(`/api/admin/reports?from=${trendFrom}&to=${trendTo}`),
+  const { data: trendData, isPending: trendPending, isError: trendError, refetch: refetchTrend } = useQuery({
+    queryKey: ["dashboard-trend", trendFrom, trendTo],
+    queryFn: () => api<{ revenueByDay: { day: string; completedBookings: number; jobValue: number; commission: number; providerEarnings: number }[] }>(`/api/admin/reports?view=trend&from=${trendFrom}&to=${trendTo}`),
     staleTime: 60000,
     enabled: canViewReports,
   });
 
-  const { data: auditData, refetch: refetchAudit } = useQuery({
+  const { data: auditData, isPending: auditPending, isError: auditError, refetch: refetchAudit } = useQuery({
     queryKey: ["dashboard-audit"],
     queryFn: () => api<{ entries?: any[]; logs?: any[] }>("/api/admin/audit-log?page=1&limit=8"),
     refetchInterval: 180000,
@@ -63,18 +84,24 @@ export function DashboardPage() {
   const revenueByDay = trendData?.revenueByDay || [];
   const auditEntries = auditData?.entries || auditData?.logs || [];
 
+  const refreshDashboard = () => {
+    void refetch();
+    if (canViewReports) void refetchTrend();
+    if (canViewAudit) void refetchAudit();
+  };
+
   if (isLoading) {
     return <AdminDashboardSkeleton />;
   }
 
-  if (error || !d) {
+  if (!d) {
     return (
       <div className="rounded-2xl border border-red-200 bg-red-50 p-6" role="alert">
         <p className="text-sm font-semibold text-red-800">Dashboard data could not be loaded</p>
-        <p className="mt-1 text-sm text-red-700">{(error as Error)?.message || "Please check the API connection and try again."}</p>
+        <p className="mt-1 text-sm text-red-700">Please try again.</p>
         <button
           type="button"
-          onClick={() => { refetch(); if (canViewReports) refetchTrend(); if (canViewAudit) refetchAudit(); }}
+          onClick={refreshDashboard}
           className="mt-4 inline-flex items-center gap-2 rounded-lg bg-red-700 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-800"
         >
           <RefreshCw size={13} /> Try again
@@ -86,13 +113,12 @@ export function DashboardPage() {
   return (
     <div className="space-y-6">
       <AdminPageHeader
-        eyebrow="Operations overview"
-        title="Good to see you — here is Athoo today"
-        description="Monitor bookings, provider health, customer activity, financial exposure and operational follow-ups from one control center."
+        title="Operations dashboard"
         actions={
           <button
             type="button"
-            onClick={() => refetch()}
+            onClick={refreshDashboard}
+            disabled={isFetching}
             className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 shadow-sm transition hover:border-blue-200 hover:text-blue-700"
             data-testid="admin-dashboard-refresh"
           >
@@ -104,28 +130,30 @@ export function DashboardPage() {
         Last updated: {new Date(d.generatedAt).toLocaleTimeString()} · automatically refreshes every 3 minutes
       </p>
 
+      {isRefetchError && <p role="status" className="text-xs text-amber-700">Refresh failed. Showing the last available figures.</p>}
+
       {/* Primary stats */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
-        <StatCard label="Total Users" value={d.users} icon={Users} iconColor="text-blue-600" iconBg="bg-blue-50" to="/users" testId="admin-stat-users" />
-        <StatCard label="Providers" value={d.providers} icon={UserCog} iconColor="text-orange-600" iconBg="bg-orange-50" to="/users" />
-        <StatCard label="Online Providers" value={d.onlineProviders} icon={Zap} iconColor="text-emerald-600" iconBg="bg-emerald-50" to="/providers" />
-        <StatCard label="Customers" value={d.customers} icon={Users} iconColor="text-sky-600" iconBg="bg-sky-50" to="/users" />
-        <StatCard label="Active Jobs" value={d.activeBookings} icon={Activity} iconColor="text-purple-600" iconBg="bg-purple-50" to="/bookings" testId="admin-stat-active-jobs" />
-        <StatCard label="Pending Bookings" value={d.pendingBookings} icon={Clock} iconColor="text-amber-600" iconBg="bg-amber-50" to="/bookings" />
-        <StatCard label="Completed Jobs" value={d.completedBookings} icon={CheckCircle} iconColor="text-emerald-600" iconBg="bg-emerald-50" to="/bookings" />
-        <StatCard label="Cancelled" value={d.cancelledBookings ?? 0} icon={XCircle} iconColor="text-red-500" iconBg="bg-red-50" to="/bookings" />
-        <StatCard label="Blocked Providers" value={d.blockedProviders} icon={AlertCircle} iconColor="text-red-600" iconBg="bg-red-50" to="/users" />
-        <StatCard label="Pending Verification" value={d.pendingVerification} icon={ShieldCheck} iconColor="text-indigo-600" iconBg="bg-indigo-50" to="/verification" />
-        <StatCard label="Open Complaints" value={d.openSupportTickets ?? 0} icon={MessageSquareWarning} iconColor="text-rose-600" iconBg="bg-rose-50" to="/complaints" />
-        <StatCard label="Active Promos" value={d.activePromotions ?? 0} icon={Tag} iconColor="text-violet-600" iconBg="bg-violet-50" to="/promotions" />
-        <StatCard label="Verified Providers" value={d.approvedVerification} icon={ShieldCheck} iconColor="text-green-600" iconBg="bg-green-50" to="/verification" />
+      <div className="grid grid-cols-1 min-[380px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
+        <StatCard label="Total Users" value={d.users} icon={Users} iconColor="text-blue-600" iconBg="bg-blue-50" to={dashboardLink("/users?view=all")} testId="admin-stat-users" />
+        <StatCard label="Providers" value={d.providers} icon={UserCog} iconColor="text-orange-600" iconBg="bg-orange-50" to={dashboardLink("/providers")} />
+        <StatCard label="Available Providers" value={d.onlineProviders} icon={Zap} iconColor="text-emerald-600" iconBg="bg-emerald-50" to={dashboardLink("/providers?status=available")} />
+        <StatCard label="Customers" value={d.customers} icon={Users} iconColor="text-sky-600" iconBg="bg-sky-50" to={dashboardLink("/users")} />
+        <StatCard label="Active Jobs" value={d.activeBookings} icon={Activity} iconColor="text-purple-600" iconBg="bg-purple-50" to={dashboardLink("/bookings?status=active")} testId="admin-stat-active-jobs" />
+        <StatCard label="Pending Bookings" value={d.pendingBookings} icon={Clock} iconColor="text-amber-600" iconBg="bg-amber-50" to={dashboardLink("/bookings?status=pending")} />
+        <StatCard label="Completed Jobs" value={d.completedBookings} icon={CheckCircle} iconColor="text-emerald-600" iconBg="bg-emerald-50" to={dashboardLink("/bookings?status=completed")} />
+        <StatCard label="Cancelled" value={d.cancelledBookings ?? 0} icon={XCircle} iconColor="text-red-500" iconBg="bg-red-50" to={dashboardLink("/bookings?status=cancelled")} />
+        <StatCard label="Blocked Providers" value={d.blockedProviders} icon={AlertCircle} iconColor="text-red-600" iconBg="bg-red-50" to={dashboardLink("/providers?status=blocked")} />
+        <StatCard label="Pending Verification" value={d.pendingVerification} icon={ShieldCheck} iconColor="text-indigo-600" iconBg="bg-indigo-50" to={dashboardLink("/verification?status=pending")} />
+        <StatCard label="Unresolved Complaints" value={d.openSupportTickets ?? 0} icon={MessageSquareWarning} iconColor="text-rose-600" iconBg="bg-rose-50" to={dashboardLink("/complaints?status=unresolved")} />
+        <StatCard label="Active Promos" value={d.activePromotions ?? 0} icon={Tag} iconColor="text-violet-600" iconBg="bg-violet-50" to={dashboardLink("/promotions?status=active")} />
+        <StatCard label="Verified Providers" value={d.approvedVerification} icon={ShieldCheck} iconColor="text-green-600" iconBg="bg-green-50" to={dashboardLink("/verification?status=approved")} />
       </div>
 
       {/* Revenue row */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <StatCard label="Completed Job Value" value={currency(d.completedJobValue)} icon={TrendingUp} iconColor="text-green-600" iconBg="bg-green-50" to="/finance" testId="admin-stat-revenue" />
-        <StatCard label="Athoo Commission Earned" value={currency(d.earnedCommission)} icon={Wallet} iconColor="text-blue-600" iconBg="bg-blue-50" to="/finance" />
-        <StatCard label="Pending Commission (Dues)" value={currency(d.pendingCommission)} icon={Clock} iconColor="text-amber-600" iconBg="bg-amber-50" to="/finance" />
+        <StatCard label="Completed Job Value" value={currency(d.completedJobValue)} icon={TrendingUp} iconColor="text-green-600" iconBg="bg-green-50" to={dashboardLink("/finance")} testId="admin-stat-revenue" />
+        <StatCard label="Athoo Commission Earned" value={currency(d.earnedCommission)} icon={Wallet} iconColor="text-blue-600" iconBg="bg-blue-50" to={dashboardLink("/finance")} />
+        <StatCard label="Pending Commission (Dues)" value={currency(d.pendingCommission)} icon={Clock} iconColor="text-amber-600" iconBg="bg-amber-50" to={dashboardLink("/finance?section=dues")} />
       </div>
 
       {d.alerts.length > 0 && (
@@ -138,16 +166,19 @@ export function DashboardPage() {
             <AlertCircle className="text-amber-700" size={20} />
           </div>
           <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {d.alerts.map((alert) => (
-              <Link key={alert.key} to={alert.to}>
-                <div className={`rounded-xl border bg-white p-3 transition hover:shadow-sm ${alert.severity === "high" ? "border-red-200" : "border-amber-200"}`}>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-xs font-semibold text-slate-700">{alert.label}</span>
-                    <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${alert.severity === "high" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>{alert.count}</span>
-                  </div>
-                </div>
-              </Link>
-            ))}
+            {d.alerts.map((alert) => {
+              const to = dashboardLink(alert.to);
+              const content = (
+                <>
+                  <span className="text-xs font-semibold text-slate-700">{alert.label}</span>
+                  <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${alert.severity === "high" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>{alert.count}</span>
+                </>
+              );
+              const style = "flex items-center justify-between gap-3 rounded-xl border bg-white p-3";
+              return to
+                ? <Link key={alert.key} to={to} className={`${style} hover:border-blue-300 hover:shadow-sm`}>{content}</Link>
+                : <div key={alert.key} className={style}>{content}</div>;
+            })}
           </div>
         </section>
       )}
@@ -173,6 +204,12 @@ export function DashboardPage() {
         </div>
         {!canViewReports ? (
           <div className="h-48 flex items-center justify-center text-center text-slate-400 text-sm">Reports permission is required to view financial trends.</div>
+        ) : trendPending ? (
+          <div className="grid h-[220px] place-items-center text-sm text-slate-500" role="status">Loading revenue trend…</div>
+        ) : trendError && !trendData ? (
+          <div className="grid h-[220px] place-items-center text-sm">
+            <button type="button" onClick={() => void refetchTrend()} className="text-blue-700 underline">Revenue trend could not load. Retry</button>
+          </div>
         ) : revenueByDay.length === 0 ? (
           <div className="h-48 flex items-center justify-center text-slate-400 text-sm">No completed booking data exists for this period.</div>
         ) : (
@@ -232,9 +269,9 @@ export function DashboardPage() {
               );
             })}
           </div>
-          <Link to="/bookings" className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-700 mt-4 font-medium">
+          {dashboardLink("/bookings") && (<Link to="/bookings" className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-700 mt-4 font-medium">
             View all bookings <ArrowRight size={12} />
-          </Link>
+          </Link>)}
         </div>
 
         {/* Recent Admin Activity */}
@@ -253,6 +290,12 @@ export function DashboardPage() {
           <div className="divide-y divide-slate-50 max-h-64 overflow-y-auto">
             {!canViewAudit ? (
               <div className="px-6 py-8 text-center text-slate-400 text-sm">Audit permission is required to view administrator activity.</div>
+            ) : auditPending ? (
+              <div className="px-6 py-8 text-center text-sm text-slate-500" role="status">Loading recent activity…</div>
+            ) : auditError && !auditData ? (
+              <div className="px-6 py-8 text-center text-sm">
+                <button type="button" onClick={() => void refetchAudit()} className="text-blue-700 underline">Activity could not load. Retry</button>
+              </div>
             ) : auditEntries.length === 0 ? (
               <div className="px-6 py-8 text-center text-slate-400 text-sm">No recent administrator activity</div>
             ) : auditEntries.map((entry: any) => (
@@ -280,9 +323,9 @@ export function DashboardPage() {
       <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
         <div className="flex items-center justify-between mb-4">
           <h3 className="text-sm font-semibold text-slate-800">Platform Configuration</h3>
-          <Link to="/settings" className="text-xs text-blue-600 hover:text-blue-700 font-medium flex items-center gap-1">
+          {dashboardLink("/settings") && (<Link to="/settings" className="text-xs text-blue-600 hover:text-blue-700 font-medium flex items-center gap-1">
             Edit <ArrowRight size={11} />
-          </Link>
+          </Link>)}
         </div>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
           {[
@@ -306,9 +349,9 @@ export function DashboardPage() {
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
             <h3 className="text-sm font-semibold text-slate-800">Recent Bookings</h3>
-            <Link to="/bookings" className="text-xs text-blue-600 hover:text-blue-700 font-medium flex items-center gap-1">
+            {dashboardLink("/bookings") && (<Link to="/bookings" className="text-xs text-blue-600 hover:text-blue-700 font-medium flex items-center gap-1">
               View all <ArrowRight size={12} />
-            </Link>
+            </Link>)}
           </div>
           <div className="divide-y divide-slate-50">
             {d.recentBookings.slice(0, 8).map(b => (
@@ -318,7 +361,11 @@ export function DashboardPage() {
                     <Activity size={14} />
                   </div>
                   <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-800 truncate">{b.customerName} → {b.providerName}</p>
+                    {dashboardLink("/bookings") ? (
+                      <Link to={`/bookings?focus=${encodeURIComponent(b.id)}`} className="block truncate text-sm font-medium text-blue-700 hover:underline">
+                        {b.customerName || "Customer"} → {b.providerName || "Unassigned"}
+                      </Link>
+                    ) : <p className="truncate text-sm font-medium text-slate-800">{b.customerName || "Customer"} → {b.providerName || "Unassigned"}</p>}
                     <p className="text-xs text-slate-400 capitalize">{b.service.replace(/_/g, " ")} · {formatDate(b.createdAt)}</p>
                   </div>
                 </div>
@@ -337,11 +384,11 @@ export function DashboardPage() {
       {/* Quick Actions */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {[
-          { label: "Pending Verification", count: d.pendingVerification, to: "/verification", color: "text-indigo-600", bg: "bg-indigo-50", icon: ShieldCheck },
-          { label: "Open Complaints", count: d.openSupportTickets ?? 0, to: "/complaints", color: "text-rose-600", bg: "bg-rose-50", icon: MessageSquareWarning },
-          { label: "Pending Withdrawals", count: d.pendingWithdrawals, to: "/withdrawals", color: "text-emerald-600", bg: "bg-emerald-50", icon: Wallet },
-          { label: "Pending Refunds", count: d.pendingRefunds, to: "/refunds", color: "text-orange-600", bg: "bg-orange-50", icon: RefreshCw },
-        ].map(item => (
+          { label: "Pending Verification", count: d.pendingVerification, to: "/verification?status=pending", color: "text-indigo-600", bg: "bg-indigo-50", icon: ShieldCheck },
+          { label: "Open Complaints", count: d.openSupportTickets ?? 0, to: "/complaints?status=unresolved", color: "text-rose-600", bg: "bg-rose-50", icon: MessageSquareWarning },
+          { label: "Pending Withdrawals", count: d.pendingWithdrawals, to: "/withdrawals?status=pending", color: "text-emerald-600", bg: "bg-emerald-50", icon: Wallet },
+          { label: "Pending Refunds", count: d.pendingRefunds, to: "/refunds?status=pending", color: "text-orange-600", bg: "bg-orange-50", icon: RefreshCw },
+        ].filter(item => dashboardLink(item.to)).map(item => (
           <Link key={item.to} to={item.to}>
             <div className={`${item.bg} rounded-xl p-4 flex items-center gap-3 hover:opacity-80 transition-opacity cursor-pointer`}>
               <item.icon size={20} className={item.color} />

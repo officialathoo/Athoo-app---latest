@@ -46,6 +46,7 @@ export default function WalletScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const loadRequestInFlightRef = useRef(false);
+  const [promoReimbursements, setPromoReimbursements] = useState<Partial<Record<"awaiting_receipt" | "payable" | "settled", number>>>({});
   const walletLoadedRef = useRef(false);
   const walletLastLoadedAtRef = useRef(0);
 
@@ -76,6 +77,7 @@ export default function WalletScreen() {
       setBookings((bookingResponse?.bookings || []) as Booking[]);
       walletLoadedRef.current = true;
       walletLastLoadedAtRef.current = Date.now();
+      void api.getPromoReimbursements().then(result => setPromoReimbursements(result.promoReimbursements)).catch(() => undefined);
     } catch (loadError: any) {
       if (mode !== "background") {
         setError(loadError?.message || apiErrorToMessage(loadError, tr("Could not load wallet. Please try again.")));
@@ -108,7 +110,7 @@ export default function WalletScreen() {
   const totalEarned = completed.reduce((sum, booking) => sum + Number(booking.providerAmount || 0), 0);
   const totalCommissionPaid = Math.max(0, Number(user?.totalCommission || 0) - Number(user?.pendingCommission || 0));
   const pendingDues = Number(user?.pendingCommission || 0);
-  const commissionLimit = Number(platformSettings.defaultCommissionLimit || user?.commissionLimit || 5000);
+  const commissionLimit = Number(user?.commissionLimit || platformSettings.defaultCommissionLimit || 5000);
   const duesProgress = commissionLimit > 0 ? Math.min(1, pendingDues / commissionLimit) : 0;
   const remainingLimit = Math.max(0, commissionLimit - pendingDues);
   const recent = [...completed]
@@ -199,6 +201,18 @@ export default function WalletScreen() {
             </Pressable>
           </View>
         ) : null}
+
+        {Object.values(promoReimbursements).some(value => Number(value) > 0) && (
+          <View style={styles.duesCard}>
+            <Text accessibilityRole="header" style={styles.errorTitle}>{isUrdu ? "اتھو پرومو کی واپسی" : "Athoo promo reimbursements"}</Text>
+            <Text style={styles.errorText}>
+              {isUrdu ? "کسٹمر پرومو کا خرچہ اتھو ادا کرتا ہے۔" : "Athoo covers the customer promo. This does not reduce your job earnings."}
+            </Text>
+            <Text style={styles.errorText}>{isUrdu ? "رسید کی تصدیق باقی" : "Awaiting customer payment confirmation"} · {formatCurrency(promoReimbursements.awaiting_receipt || 0)}</Text>
+            <Text style={styles.errorText}>{isUrdu ? "اتھو سے قابلِ وصول" : "Payable by Athoo"} · {formatCurrency(promoReimbursements.payable || 0)}</Text>
+            <Text style={styles.errorText}>{isUrdu ? "ادا شدہ" : "Reimbursed"} · {formatCurrency(promoReimbursements.settled || 0)}</Text>
+          </View>
+        )}
 
         {pendingDues > 0 ? (
           <View style={styles.duesCard}>

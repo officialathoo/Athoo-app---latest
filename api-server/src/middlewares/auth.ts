@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
+import { isCommissionRestricted } from "../domain/commissionDeadline";
 import { db } from "@workspace/db";
 import { usersTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
@@ -18,9 +19,11 @@ export interface JwtPayload {
   sessionId?: string;
   tokenType?: "access" | "purpose";
   purpose?: string;
+  otpId?: string;
   adminRole?: string;
   adminPermissions?: string[];
   deviceId?: string;
+  commissionRestricted?: boolean;
 }
 export interface AuthRequest extends Omit<Request, "params"> {
   user?: JwtPayload & { phone?: string };
@@ -28,7 +31,7 @@ export interface AuthRequest extends Omit<Request, "params"> {
 }
 
 export function signToken(payload: JwtPayload, expiresIn = "15m"): string {
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: expiresIn as any, issuer: JWT_ISSUER, audience: JWT_AUDIENCE });
+  return jwt.sign(payload, JWT_SECRET, { algorithm: "HS256", expiresIn: expiresIn as any, issuer: JWT_ISSUER, audience: JWT_AUDIENCE });
 }
 
 export function signAccessToken(user: any, sessionId: string): string {
@@ -44,27 +47,28 @@ export function signPurposeToken(payload: Omit<JwtPayload, "tokenType">, expires
 }
 
 export function verifyToken(token: string): JwtPayload | null {
-  try { return jwt.verify(token, JWT_SECRET, { issuer: JWT_ISSUER, audience: JWT_AUDIENCE }) as unknown as JwtPayload; } catch { return null; }
+  try { return jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"], issuer: JWT_ISSUER, audience: JWT_AUDIENCE }) as unknown as JwtPayload; } catch { return null; }
 }
 
 export async function verifyActivePurposeToken(token: string, purpose: string): Promise<JwtPayload | null> {
   const decoded = verifyToken(token);
   if (!decoded || decoded.tokenType !== "purpose" || decoded.purpose !== purpose || !decoded.sessionId) return null;
   const { isSessionActive } = await import("../lib/session");
-  if (!(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId))) return null;
+  if (!(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId, decoded.role))) return null;
   const user = await loadUserFromToken(decoded);
   if (accountError(user)) return null;
   return { userId: user!.id, role: user!.role, sessionId: decoded.sessionId, tokenType: "purpose", purpose, adminRole: user!.adminRole ?? undefined, adminPermissions: Array.isArray(user!.adminPermissions) ? user!.adminPermissions as string[] : [] };
 }
 
-export async function verifyActiveAccessToken(token: string, deviceId?: unknown): Promise<JwtPayload | null> {
+export async function verifyActiveAccessToken(token: string, deviceId?: unknown, opts?: { allowCommissionRecovery?: boolean }): Promise<JwtPayload | null> {
   const decoded = verifyToken(token);
   if (!decoded || decoded.tokenType !== "access" || !decoded.sessionId) return null;
   const { isSessionActive } = await import("../lib/session");
-  if (!(await isSessionActive(decoded.sessionId, decoded.userId, deviceId))) return null;
+  if (!(await isSessionActive(decoded.sessionId, decoded.userId, deviceId, decoded.role))) return null;
   const user = await loadUserFromToken(decoded);
-  if (accountError(user)) return null;
+  if (accountError(user, opts)) return null;
   return {
+    commissionRestricted: isCommissionRestricted(user),
     userId: user!.id,
     role: user!.role,
     sessionId: decoded.sessionId,
@@ -77,27 +81,30 @@ export async function verifyActiveAccessToken(token: string, deviceId?: unknown)
 async function loadUserFromToken(decoded: JwtPayload) {
   return db.query.usersTable.findFirst({ where: eq(usersTable.id, decoded.userId) });
 }
-function accountError(user: any, opts?: { allowDeactivated?: boolean }) {
+function accountError(user: any, opts?: { allowDeactivated?: boolean; allowCommissionRecovery?: boolean }) {
   if (!user) return { status: 401, error: "Account not found" };
   if (user.isDeactivated && !opts?.allowDeactivated) return { status: 403, error: "This account has been deactivated. Please contact support." };
-  if (user.isBlocked) return { status: 403, error: user.blockedReason || "This account has been blocked. Please contact support." };
+  if (user.isBlocked && !(opts?.allowCommissionRecovery && user.accountStatus === "active" && isCommissionRestricted(user))) {
+    const commissionRestricted = isCommissionRestricted(user);
+    return { status: 403, error: commissionRestricted ? "Commission payment is required." : user.blockedReason || "This account has been blocked. Please contact support.", code: commissionRestricted ? "COMMISSION_PAYMENT_REQUIRED" : "ACCOUNT_BLOCKED" };
+  }
   if (user.accountStatus === "deleted") return { status: 403, error: "This account is no longer available." };
   return null;
 }
-function buildAuthMiddleware(opts: { allowDeactivated?: boolean } = {}) {
+function buildAuthMiddleware(opts: { allowDeactivated?: boolean; allowCommissionRecovery?: boolean } = {}) {
   return async function (req: AuthRequest, res: Response, next: NextFunction) {
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith("Bearer ")) return void res.status(401).json({ error: "Unauthorized" });
     try {
-      const decoded = jwt.verify(authHeader.slice(7), JWT_SECRET, { issuer: JWT_ISSUER, audience: JWT_AUDIENCE }) as unknown as JwtPayload;
+      const decoded = jwt.verify(authHeader.slice(7), JWT_SECRET, { algorithms: ["HS256"], issuer: JWT_ISSUER, audience: JWT_AUDIENCE }) as unknown as JwtPayload;
       if (decoded.tokenType !== "access" || !decoded.sessionId) return void res.status(401).json({ error: "Invalid token type" });
+      const user = await loadUserFromToken(decoded);
       const { isSessionActive } = await import("../lib/session");
-      if (!(await isSessionActive(decoded.sessionId, decoded.userId, req.headers["x-athoo-device-id"]))) {
+      if (!(await isSessionActive(decoded.sessionId, decoded.userId, req.headers["x-athoo-device-id"], user?.role))) {
         return void res.status(401).json({ error: "Session expired or replaced by a newer login", code: "SESSION_REVOKED" });
       }
-      const user = await loadUserFromToken(decoded);
       const error = accountError(user, opts);
-      if (error) return void res.status(error.status).json({ error: error.error });
+      if (error) return void res.status(error.status).json({ error: error.error, code: error.code });
       req.user = { userId: user!.id, role: user!.role, sessionId: decoded.sessionId, tokenType: "access", adminRole: user!.adminRole ?? undefined, adminPermissions: Array.isArray(user!.adminPermissions) ? user!.adminPermissions as string[] : [] };
       void recordUserActivity(user!).catch(() => undefined);
       next();
@@ -105,6 +112,7 @@ function buildAuthMiddleware(opts: { allowDeactivated?: boolean } = {}) {
   };
 }
 export const requireAuth = buildAuthMiddleware();
+export const requireAuthAllowCommissionRecovery = buildAuthMiddleware({ allowCommissionRecovery: true });
 export const requireAuthAllowDeactivated = buildAuthMiddleware({ allowDeactivated: true });
 export function requireAdmin(req: AuthRequest, res: Response, next: NextFunction) {
   if (!req.user) return void res.status(401).json({ error: "Unauthorized" });

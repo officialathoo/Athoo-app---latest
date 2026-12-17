@@ -17,6 +17,12 @@ export function normalizeAdminNotificationLink(value: unknown): string | null {
   if (raw.length > 500 || /[\r\n]/.test(raw) || /^(?:https?:)?\/\//i.test(raw)) return null;
   const normalized = raw.startsWith("/") ? raw : `/${raw}`;
   if (!normalized.startsWith("/admin/") && normalized !== "/admin") return null;
+  try {
+    const parsed = new URL(normalized, "https://admin.invalid");
+    const decodedPath = decodeURIComponent(parsed.pathname);
+    if (parsed.origin !== "https://admin.invalid" || /[\\\\\x00-\x1f\x7f]/.test(decodedPath) || decodedPath.split("/").some((part) => part === "." || part === "..")) return null;
+    if (parsed.pathname !== "/admin" && !parsed.pathname.startsWith("/admin/")) return null;
+  } catch { return null; }
   return normalized;
 }
 

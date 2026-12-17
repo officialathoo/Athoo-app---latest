@@ -18,7 +18,10 @@ test("storage verifies actual objects and callers declare private evidence scope
   const storage = readRepo("api-server/src/routes/storage.ts");
   assert.match(storage, /actualPolicyError = validateUploadPolicy/);
   assert.match(storage, /size: metadata\.contentLength/);
-  assert.match(storage, /await provider\.deleteObject\(objectPath\)/);
+  const missingRecord = storage.slice(storage.indexOf("if (!record) {"), storage.indexOf("securityRecordPath = record.objectPath;"));
+  assert.ok(missingRecord.includes("UPLOAD_NOT_REGISTERED"));
+  assert.doesNotMatch(missingRecord, /deleteObject|deleteTemporaryUploadObjects/);
+  assert.match(storage, /deleteTemporaryUploadObjects\(provider, \[record.quarantinePath, record.scanPath\], req\)/);
   assert.match(storage, /scope\?: "private" \| "shared"/);
   for (const file of [
     "athoo-app/components/screens/ContactSupportScreen.tsx",

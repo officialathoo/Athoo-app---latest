@@ -60,6 +60,11 @@ const ChatContext = createContext<ChatContextType | null>(null);
 
 export function ChatProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
+  return <AccountChatProvider key={user?.id ?? "anonymous"}>{children}</AccountChatProvider>;
+}
+
+function AccountChatProvider({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
   const [chats, setChats] = useState<Chat[]>([]);
   const [messages, setMessages] = useState<Record<string, Message[]>>({});
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
@@ -69,6 +74,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const chatPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastMsgTimeRef = useRef<Record<string, string>>({});
   const chatsLoadedRef = useRef(false);
+  const seenRealtimeMessagesRef = useRef(new Set<string>());
   const chatsInFlightRef = useRef(false);
   const messagesInFlightRef = useRef<Set<string>>(new Set());
   const appStateRef = useRef<AppStateStatus>(AppState.currentState);
@@ -135,8 +141,17 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         // Merge: keep existing optimistic messages not yet confirmed by server,
         // replace with server truth for everything else. Deduplicates by id.
         const serverIds = new Set(incoming.map((m) => m.id));
-        const optimistic = existing.filter((m) => !serverIds.has(m.id) && (m as any)._optimistic);
-        const merged = [...incoming, ...optimistic].sort(
+        const key = (m: Message) => JSON.stringify([m.senderId, m.clientMessageId]);
+        const serverClientIds = new Set(incoming.filter((m) => m.clientMessageId).map(key));
+        const optimistic = existing.filter((m) => !serverIds.has(m.id) && (m as any)._optimistic && (!m.clientMessageId || !serverClientIds.has(key(m))));
+        const previousById = new Map(existing.map((m) => [m.id, m]));
+        const reconciled = incoming.map((m) => {
+          const previous = previousById.get(m.id);
+          if (previous?.isRead || previous?.deliveryStatus === "read") return { ...m, isRead: true, deliveryStatus: "read" };
+          if (previous?.deliveryStatus === "delivered" && m.deliveryStatus === "sent" && !m.isRead) return { ...m, deliveryStatus: "delivered" };
+          return m;
+        });
+        const merged = [...reconciled, ...optimistic].sort(
           (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
         );
         return { ...prev, [chatId]: merged };
@@ -291,19 +306,21 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         [chatId]: [...(prev[chatId] || []), optimisticMsg],
       }));
-      setChats((prev) =>
-        prev.map((c) => c.id === chatId ? { ...c, lastMessage: text, lastMessageAt: new Date().toISOString() } : c)
-      );
-
       try {
         const res = await api.sendMessage(chatId, text, clientMessageId);
         const confirmedMsg = res.message as Message;
+        setChats((prev) => prev.map((chat) => chat.id === chatId && (!chat.lastMessageAt || Date.parse(chat.lastMessageAt) <= Date.parse(confirmedMsg.createdAt)) ? { ...chat, lastMessage: confirmedMsg.text, lastMessageAt: confirmedMsg.createdAt } : chat));
         // Replace the optimistic message with the confirmed server message.
         setMessages((prev) => {
           const arr = prev[chatId] || [];
           // Remove temp + any duplicate of the confirmed id, then append confirmed.
-          const filtered = arr.filter((m) => m.id !== tempId && m.id !== confirmedMsg.id && m.clientMessageId !== confirmedMsg.clientMessageId);
-          return { ...prev, [chatId]: [...filtered, confirmedMsg] };
+          const matches = (m: Message) => m.id === tempId || m.id === confirmedMsg.id || (!!confirmedMsg.clientMessageId && m.senderId === confirmedMsg.senderId && m.clientMessageId === confirmedMsg.clientMessageId);
+          const previous = arr.filter(matches);
+          const read = confirmedMsg.isRead || confirmedMsg.deliveryStatus === "read" || previous.some((m) => m.isRead || m.deliveryStatus === "read");
+          const delivered = confirmedMsg.deliveryStatus === "delivered" || previous.some((m) => m.deliveryStatus === "delivered");
+          const reconciled = read ? { ...confirmedMsg, isRead: true, deliveryStatus: "read" } : delivered ? { ...confirmedMsg, deliveryStatus: "delivered" } : confirmedMsg;
+          const filtered = arr.filter((m) => !matches(m));
+          return { ...prev, [chatId]: [...filtered, reconciled].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) };
         });
       } catch (err) {
         // Rollback: remove the optimistic message so the user knows it failed.
@@ -397,6 +414,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         setMessages((prev) => ({
           ...prev,
           [chatId]: (prev[chatId] || []).map((message) =>
+            message.senderId === user.id && !message.isRead && message.deliveryStatus !== "read" &&
             (message.id === messageId || (!!clientMessageId && message.clientMessageId === clientMessageId))
               ? { ...message, deliveryStatus: "delivered" }
               : message
@@ -422,12 +440,20 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       const incoming = (msg.payload as any)?.message as Message | undefined;
       const chatId = (msg.payload as any)?.chatId as string | undefined;
       if (!incoming?.id || !chatId) return;
+      const eventKey = JSON.stringify([chatId, incoming.id]);
+      const seen = seenRealtimeMessagesRef.current;
+      if (seen.has(eventKey)) return;
+      seen.add(eventKey);
+      if (seen.size > 2048) {
+        const oldest = seen.values().next().value;
+        if (oldest !== undefined) seen.delete(oldest);
+      }
 
       setMessages((prev) => {
         const existing = prev[chatId] || [];
         if (existing.some((m) => m.id === incoming.id)) return prev;
         const filtered = existing.filter(
-          (m) => !(m as any)._optimistic || m.clientMessageId !== incoming.clientMessageId
+          (m) => !(m as any)._optimistic || m.senderId !== incoming.senderId || !incoming.clientMessageId || m.clientMessageId !== incoming.clientMessageId
         );
         return { ...prev, [chatId]: [...filtered, incoming] };
       });
@@ -447,8 +473,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         return prev.map((chat) => chat.id === chatId
           ? {
               ...chat,
-              lastMessage: incoming.text,
-              lastMessageAt: incoming.createdAt,
+              ...(chat.lastMessageAt && Date.parse(chat.lastMessageAt) > Date.parse(incoming.createdAt) ? {} : { lastMessage: incoming.text, lastMessageAt: incoming.createdAt }),
               unreadCount: incoming.senderId !== user.id && activeChatId !== chatId
                 ? (chat.unreadCount || 0) + 1
                 : chat.unreadCount || 0,

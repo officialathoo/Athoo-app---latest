@@ -1,3 +1,5 @@
+import { parsePlainText } from "../lib/contentSecurity";
+import { boundedWholeAmount } from "./bookingAmounts";
 import crypto from "crypto";
 import { db } from "@workspace/db";
 import { bookingsTable, reviewsTable, usersTable } from "@workspace/db/schema";
@@ -12,15 +14,15 @@ export class ReviewSubmissionError extends Error {
 export async function submitBookingReview(input: {
   bookingId: string;
   customerId: string;
-  rating: number;
-  review?: string | null;
+  rating: unknown;
+  review?: unknown;
 }) {
-  const rating = Number(input.rating);
-  const review = String(input.review || "").trim();
-  if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+  const rating = boundedWholeAmount(input.rating, { min: 1, max: 5 });
+  const review = parsePlainText(input.review ?? "", { max: 500, multiline: true });
+  if (rating === null) {
     throw new ReviewSubmissionError(400, "Rating must be an integer between 1 and 5");
   }
-  if (review.length > 500) {
+  if (review === null) {
     throw new ReviewSubmissionError(400, "Review must be 500 characters or fewer");
   }
 
@@ -40,6 +42,7 @@ export async function submitBookingReview(input: {
       .where(and(
         eq(bookingsTable.id, input.bookingId),
         eq(bookingsTable.customerId, input.customerId),
+        eq(bookingsTable.status, "completed"),
         isNull(bookingsTable.rating),
       ))
       .returning();
@@ -60,6 +63,10 @@ export async function submitBookingReview(input: {
       review: review || null,
       updatedAt: new Date(),
     }).onConflictDoNothing({ target: reviewsTable.bookingId });
+
+    // Serialize aggregate refreshes for the same provider so concurrent reviews
+    // cannot overwrite a newer rating/count with an older snapshot.
+    await tx.execute(sql`SELECT id FROM users WHERE id = ${updated.providerId} FOR UPDATE`);
 
     const [summary] = await tx
       .select({

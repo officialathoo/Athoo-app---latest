@@ -143,3 +143,54 @@ export function getNoShowEligibleAt(input: {
     : scheduledAt.getTime();
   return new Date(Math.max(scheduledAt.getTime(), activityMs) + input.graceMs);
 }
+
+export type BookingSlot = { scheduledDate: string; scheduledTime: string };
+
+export function bookingWindowError(slot: BookingSlot, policy: {
+  minBookingNoticeHours: number;
+  bookingMaxAdvanceDays: number;
+  bookingSameDayEnabled: boolean;
+}, now = new Date()): string | null {
+  const zone = getBookingTimeZone();
+  const start = parseScheduledDateTime(slot.scheduledDate, slot.scheduledTime, zone);
+  if (!start) return "Please choose a valid booking date and time.";
+  const leadTime = start.getTime() - now.getTime();
+  if (leadTime <= 0 || leadTime < policy.minBookingNoticeHours * 3_600_000) {
+    return `Choose a future time with at least ${policy.minBookingNoticeHours} hours’ notice.`;
+  }
+  if (leadTime > policy.bookingMaxAdvanceDays * 86_400_000) {
+    return `Book up to ${policy.bookingMaxAdvanceDays} days in advance.`;
+  }
+  const today = zonedParts(now, zone);
+  const bookingDay = zonedParts(start, zone);
+  if (!policy.bookingSameDayEnabled && today && bookingDay &&
+      today.year === bookingDay.year && today.month === bookingDay.month && today.day === bookingDay.day) {
+    return "Same-day bookings are currently unavailable.";
+  }
+  return null;
+}
+
+export function bookingBlocksTime(
+  booking: BookingSlot & { status: string },
+  requestedAt: number,
+  policy: { bookingBeforeBufferMinutes: number; bookingAfterBufferMinutes: number },
+  now = Date.now(),
+): boolean {
+  const start = parseScheduledDateTime(booking.scheduledDate, booking.scheduledTime)?.getTime();
+  if (start === undefined) return true;
+  if ((booking.status === "started" || booking.status === "in_progress") && requestedAt <= now) return true;
+  return requestedAt >= start - policy.bookingBeforeBufferMinutes * 60_000 &&
+    requestedAt <= start + policy.bookingAfterBufferMinutes * 60_000;
+}
+
+export function bookingMonthBounds(now: Date): { start: Date; end: Date } {
+  const zone = getBookingTimeZone();
+  const parts = zonedParts(now, zone);
+  if (!parts) throw new Error("Unable to resolve the booking month");
+  const yearMonth = (year: number, month: number) =>
+    `${year}-${String(month).padStart(2, "0")}-01`;
+  const start = parseScheduledDateTime(yearMonth(parts.year, parts.month), "00:00", zone);
+  const end = parseScheduledDateTime(yearMonth(parts.year + Number(parts.month === 12), parts.month % 12 + 1), "00:00", zone);
+  if (!start || !end) throw new Error("Unable to resolve billing month boundaries");
+  return { start, end };
+}

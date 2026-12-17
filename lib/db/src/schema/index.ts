@@ -33,8 +33,11 @@ export const usersTable = pgTable("users", {
   ratePerHour: integer("rate_per_hour"),
   isDeactivated: boolean("is_deactivated").default(false),
   pendingCommission: integer("pending_commission").default(0),
+  commissionOutstandingSince: timestamp("commission_outstanding_since"),
+  commissionReminderStage: integer("commission_reminder_stage").notNull().default(0),
   totalCommission: integer("total_commission").default(0),
-  commissionLimit: integer("commission_limit").default(5000),
+  commissionLimit: integer("commission_limit"),
+  commissionThresholdMask: integer("commission_threshold_mask").notNull().default(0),
   isBlocked: boolean("is_blocked").default(false),
   blockedReason: text("blocked_reason"),
   adminNotes: text("admin_notes"),
@@ -46,6 +49,7 @@ export const usersTable = pgTable("users", {
   adminPermissions: jsonb("admin_permissions").$type<string[]>().default([]),
   adminFailedLoginCount: integer("admin_failed_login_count").default(0),
   adminLockedUntil: timestamp("admin_locked_until"),
+  adminTotpLastStep: integer("admin_totp_last_step"),
   // Identity / KYC
   fatherName: text("father_name"),
   cnicNumber: text("cnic_number"),
@@ -384,6 +388,11 @@ export const bookingsTable = pgTable("bookings", {
   promoCode: text("promo_code"),
   promoDiscountType: text("promo_discount_type"),
   promoDiscountValue: integer("promo_discount_value"),
+  customerDiscountAmount: integer("customer_discount_amount").notNull().default(0),
+  promoMinBookingValue: integer("promo_min_booking_value"),
+  promoMaxDiscountAmount: integer("promo_max_discount_amount"),
+  providerIncentiveId: text("provider_incentive_id"),
+  commissionDiscountAmount: integer("commission_discount_amount").notNull().default(0),
   promoUsageReservedAt: timestamp("promo_usage_reserved_at"),
   promoUsageReleasedAt: timestamp("promo_usage_released_at"),
   // Cash payment confirmation: pending → paid (customer) → received (provider)
@@ -797,8 +806,11 @@ export const promotionsTable = pgTable("promotions", {
   discountType: text("discount_type").notNull().default("percentage"),
   discountValue: integer("discount_value").notNull(),
   maxUses: integer("max_uses"),
+  audience: text("audience").notNull().default("both"),
+  oneUsePerUser: boolean("one_use_per_user").notNull().default(false),
   usedCount: integer("used_count").default(0),
   minBookingValue: integer("min_booking_value"),
+  maxDiscountAmount: integer("max_discount_amount"),
   validFrom: timestamp("valid_from"),
   validUntil: timestamp("valid_until"),
   isActive: boolean("is_active").default(true),
@@ -1176,7 +1188,9 @@ export const invoicesTable = pgTable("invoices", {
   visitCharge: integer("visit_charge").default(0),
   platformFee: integer("platform_fee").default(0),   // 5% from customer
   discountAmount: integer("discount_amount").default(0),
+  athooPromoSubsidy: integer("athoo_promo_subsidy").notNull().default(0),
   totalAmount: integer("total_amount").notNull(),
+  commissionDiscountAmount: integer("commission_discount_amount").notNull().default(0),
   commissionAmount: integer("commission_amount").default(0), // 10% from provider
   providerAmount: integer("provider_amount").notNull(),
   pdfUrl: text("pdf_url"),
@@ -1369,6 +1383,7 @@ export const authSessionsTable = pgTable("auth_sessions", {
   lastUsedAt: timestamp("last_used_at").defaultNow(),
   revokedAt: timestamp("revoked_at"),
   revokeReason: text("revoke_reason"),
+  adminMfaVerifiedAt: timestamp("admin_mfa_verified_at"),
   createdAt: timestamp("created_at").defaultNow(),
 }, (t) => [
   uniqueIndex("auth_sessions_refresh_hash_uq").on(t.refreshTokenHash),
@@ -1478,3 +1493,42 @@ export const leadsTable = pgTable("leads", {
 ]);
 
 export type Lead = typeof leadsTable.$inferSelect;
+
+export const providerCommissionIncentivesTable = pgTable("provider_commission_incentives", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  isActive: boolean("is_active").notNull().default(false),
+  audience: text("audience").notNull().default("all"),
+  providerIds: text("provider_ids").array().notNull().default(sql`ARRAY[]::text[]`),
+  discountPercent: integer("discount_percent").notNull(),
+  completedJobsRequired: integer("completed_jobs_required").notNull().default(0),
+  minimumJobValue: integer("minimum_job_value").notNull().default(0),
+  monthlyJobValueRequired: integer("monthly_job_value_required").notNull().default(0),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const broadcastPromotionIntentsTable = pgTable("broadcast_promotion_intents", {
+  broadcastId: text("broadcast_id").primaryKey().references(() => broadcastRequestsTable.id, { onDelete: "cascade" }),
+  promotionId: text("promotion_id").notNull(),
+  promoCode: text("promo_code").notNull(),
+  discountType: text("discount_type").notNull(),
+  discountValue: integer("discount_value").notNull(),
+  minBookingValue: integer("min_booking_value"),
+  maxDiscountAmount: integer("max_discount_amount"),
+});
+
+export const bookingPromoReimbursementsTable = pgTable("booking_promo_reimbursements", {
+  bookingId: text("booking_id").primaryKey().references(() => bookingsTable.id, { onDelete: "restrict" }),
+  providerId: text("provider_id").notNull().references(() => usersTable.id, { onDelete: "restrict" }),
+  amount: integer("amount").notNull(),
+  status: text("status").notNull().default("awaiting_receipt"),
+  availableAt: timestamp("available_at"),
+  paymentReference: text("payment_reference").unique(),
+  settledBy: text("settled_by").references(() => usersTable.id, { onDelete: "set null" }),
+  settledAt: timestamp("settled_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => [
+  index("booking_promo_reimbursements_provider_idx").on(t.providerId, t.status),
+  index("booking_promo_reimbursements_queue_idx").on(t.status, t.availableAt.desc()),
+]);

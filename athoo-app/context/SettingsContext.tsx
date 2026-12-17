@@ -22,6 +22,9 @@ export interface PublicSettings {
   defaultVisitCharge: number;
   defaultHourlyRate: number;
   defaultCommissionLimit: number;
+  minBookingNoticeHours: number;
+  bookingMaxAdvanceDays: number;
+  bookingSameDayEnabled: boolean;
   defaultServiceRadiusKm: number;
   broadcastTTLMinutes: number;
   maxNegotiationRounds: number;
@@ -44,6 +47,9 @@ const FALLBACK_SETTINGS: PublicSettings = {
   defaultVisitCharge: 200,
   defaultHourlyRate: 500,
   defaultCommissionLimit: 5000,
+  minBookingNoticeHours: 1,
+  bookingMaxAdvanceDays: 90,
+  bookingSameDayEnabled: true,
   defaultServiceRadiusKm: 25,
   broadcastTTLMinutes: 30,
   maxNegotiationRounds: 3,
