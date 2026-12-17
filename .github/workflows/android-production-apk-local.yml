@@ -60,14 +60,39 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$EXPO_TOKEN" || { echo "Existing Expo access token is missing."; exit 1; }
-          test -n "$EAS_PROJECT_ID" || { echo "Existing EAS project ID is missing."; exit 1; }
+          if [ -z "$EAS_PROJECT_ID" ]; then
+            EAS_PROJECT_ID=$(node <<'NODE'
+          const config = require("./app.config.js").expo;
+          const fullName = `@${config.owner}/${config.slug}`;
+          if (fullName !== "@athoo26436/athoo-app") throw new Error("Unexpected Expo project identity");
+          (async () => {
+            const response = await fetch("https://api.expo.dev/graphql", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.EXPO_TOKEN}` },
+              body: JSON.stringify({
+                query: 'query ExistingAthooProject($fullName: String!) { app { byFullName(fullName: $fullName) { id } } }',
+                variables: { fullName },
+              }),
+              signal: AbortSignal.timeout(20000),
+            });
+            const result = await response.json();
+            const id = result.data?.app?.byFullName?.id;
+            if (!response.ok || result.errors || !/^[0-9a-f-]{36}$/i.test(id || "")) {
+              throw new Error("The token could not locate the existing @athoo26436/athoo-app project.");
+            }
+            process.stdout.write(id);
+          })().catch(error => { console.error(error.message); process.exitCode = 1; });
+          NODE
+            )
+          fi
+          export EAS_PROJECT_ID
+          printf 'EAS_PROJECT_ID=%s\n' "$EAS_PROJECT_ID" >> "$GITHUB_ENV"
           node -e 'const a=require("./app.config.js").expo;if(a.android.package!=="com.athoo26436.athooapp" || a.extra.API_BASE_URL!==process.env.EXPO_PUBLIC_API_BASE_URL || a.extra.eas.projectId!==process.env.EAS_PROJECT_ID) process.exit(1);'
           npx --yes eas-cli@21 project:info
       - name: Compile and sign on the GitHub runner
         working-directory: athoo-app
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EAS_TOKEN || secrets.EXPO_ACCESS_TOKEN }}
-          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID || secrets.EXPO_PROJECT_ID || vars.EXPO_PROJECT_ID }}
           EAS_LOCAL_BUILD_WORKINGDIR: ${{ runner.temp }}/athoo-eas-local
         run: |
           set -euo pipefail
