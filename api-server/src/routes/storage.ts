@@ -6,7 +6,7 @@ import { rateLimit } from "../lib/rateLimits";
 import { createHash, randomUUID } from "node:crypto";
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { db, uploadSecurityRecordsTable } from "@workspace/db";
-import { isPublicStorageKey, safeUploadName, uploadScopeForName, userQuarantineKey, userScanQuarantineKey, userUploadKey, validateUploadPolicy } from "../lib/storageSecurity";
+import { isCanonicalStorageKey, isPublicStorageKey, safeUploadName, uploadScopeForName, userQuarantineKey, userScanQuarantineKey, userUploadKey, validateUploadPolicy } from "../lib/storageSecurity";
 import { scanStoredUpload, UploadScanUnavailableError } from "../lib/uploadScanner";
 import { getUploadSecurityRecord, isUploadReadyForServing } from "../lib/verifiedUploads";
 import { canReadStoredUploadObject } from "../lib/storageObjectAuthorization";
@@ -19,15 +19,17 @@ interface UploadUrlBody {
 }
 
 function parseUploadUrlBody(body: unknown): { success: true; data: UploadUrlBody } | { success: false } {
-  if (!body || typeof body !== "object") return { success: false };
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { success: false };
   const b = body as Record<string, unknown>;
-  if (typeof b.name !== "string" || !b.name.trim()) return { success: false };
+  if (typeof b.name !== "string" || !b.name.trim()
+      || typeof b.size !== "number" || typeof b.contentType !== "string"
+      || (b.scope !== undefined && b.scope !== "private" && b.scope !== "shared")) return { success: false };
   return {
     success: true,
     data: {
-      name: b.name as string,
-      size: typeof b.size === "number" ? b.size : undefined,
-      contentType: typeof b.contentType === "string" ? b.contentType : undefined,
+      name: b.name,
+      size: b.size,
+      contentType: b.contentType.trim().toLowerCase(),
       scope: b.scope === "private" || b.scope === "shared" ? b.scope : undefined,
     },
   };
@@ -182,11 +184,14 @@ router.post("/storage/uploads/request-url", authenticateUpload, uploadAccountLim
 router.post("/storage/uploads/complete", authenticateUpload, uploadAccountLimiter, async (req: Request, res: Response) => {
   const decoded = res.locals.uploadIdentity as NonNullable<Awaited<ReturnType<typeof verifyActiveAccessToken>>>;
   const objectPath = typeof req.body?.objectPath === "string" ? req.body.objectPath.trim() : "";
-  const expectedSize = Number(req.body?.size);
+  const expectedSize = req.body?.size;
   const expectedContentType = typeof req.body?.contentType === "string" ? req.body.contentType.trim().toLowerCase() : "";
   const expectedPrefix = `/objects/uploads/quarantine/incoming/${decoded.userId}/`;
-  if (!objectPath.startsWith(expectedPrefix)) {
+  if (!objectPath.startsWith(expectedPrefix) || !isCanonicalStorageKey(objectPath.slice("/objects/".length))) {
     res.status(400).json({ error: "Invalid upload reference" }); return;
+  }
+  if (!Number.isSafeInteger(expectedSize) || expectedSize <= 0 || !expectedContentType) {
+    res.status(400).json({ error: "Missing or invalid upload metadata" }); return;
   }
   let securityRecordPath: string | null = null;
   let ownedScanStartedAt: Date | null = null;
@@ -429,9 +434,14 @@ router.get("/storage/public-objects/*filePath", async (req: Request, res: Respon
       return;
     }
     res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+    res.setHeader("X-Download-Options", "noopen");
     const object = await storageProvider().getObject(filePath);
     res.setHeader("Cache-Control", object.cacheControl || "public, max-age=86400, stale-while-revalidate=604800");
-    res.setHeader("Content-Type", object.contentType || "application/octet-stream");
+    const type = object.contentType?.split(";")[0].trim().toLowerCase() || "";
+    const inline = /^(?:image\/(?:jpeg|png|webp|gif|avif|svg\+xml|x-icon|vnd\.microsoft\.icon)|video\/(?:mp4|quicktime|webm))$/.test(type);
+    res.setHeader("Content-Type", inline ? type : "application/octet-stream");
+    if (!inline) res.setHeader("Content-Disposition", `attachment; filename="${safeUploadName(filePath.split("/").pop() || "athoo-file")}"`);
     if (object.contentLength) res.setHeader("Content-Length", String(object.contentLength));
     object.body.pipe(res);
   } catch (error) {
@@ -462,6 +472,10 @@ router.get("/storage/objects/*path", async (req: Request, res: Response) => {
   try {
     const raw = (req.params as Record<string, unknown>).path;
     const wildcardPath = Array.isArray(raw) ? raw.join("/") : String(raw ?? "");
+    if (!isCanonicalStorageKey(wildcardPath)) {
+      res.status(404).json({ error: "Object not found" });
+      return;
+    }
     const objectPath = `/objects/${wildcardPath}`;
     if (!(await isUploadReadyForServing(wildcardPath))) {
       res.status(404).json({ error: "Object not found" });
@@ -521,7 +535,7 @@ router.put("/storage/local-upload/*path", async (req: Request, res: Response) =>
   try {
     const raw = (req.params as Record<string, unknown>).path;
     const key = Array.isArray(raw) ? raw.join("/") : String(raw ?? "");
-    if (!key.startsWith(`uploads/quarantine/incoming/${decoded.userId}/`) || key.includes("..")) {
+    if (!key.startsWith(`uploads/quarantine/incoming/${decoded.userId}/`) || !isCanonicalStorageKey(key)) {
       res.status(403).json({ error: "Invalid upload destination" });
       return;
     }
@@ -536,7 +550,7 @@ router.put("/storage/local-upload/*path", async (req: Request, res: Response) =>
     const suppliedSize = Number(req.headers["content-length"]);
     if (!record || !["pending", "error"].includes(record.scanStatus)
       || suppliedType !== record.declaredContentType
-      || (Number.isFinite(suppliedSize) && suppliedSize !== record.declaredSize)) {
+      || (!Number.isSafeInteger(suppliedSize) || suppliedSize !== record.declaredSize)) {
       res.status(409).json({ error: "Upload authorization does not match this file" });
       return;
     }
@@ -544,7 +558,7 @@ router.put("/storage/local-upload/*path", async (req: Request, res: Response) =>
       key,
       body: req,
       contentType: suppliedType,
-      size: Number.isFinite(suppliedSize) ? suppliedSize : undefined,
+      size: suppliedSize,
     });
     res.json(saved);
   } catch (error) {

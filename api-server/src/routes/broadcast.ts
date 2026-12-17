@@ -1,3 +1,5 @@
+import { parsePlainText } from "../lib/contentSecurity";
+import { UPLOADED_VIDEO_TYPES } from "../lib/uploadContentPolicy";
 import { BroadcastPromotionError, claimBroadcastPromo, prepareBroadcastPromo } from "../lib/promotionEligibility";
 import { providerCommissionLimit } from "../domain/commissionDeadline";
 import { getProviderSchedule, scheduleAllowsSlot } from "../lib/providerAvailability";
@@ -627,27 +629,41 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     }
 
     const {
-      service,
-      serviceLabel,
-      serviceIcon,
-      description,
+      service: incomingService,
+      serviceLabel: rawServiceLabel,
+      serviceIcon: rawServiceIcon,
+      description: rawDescription,
       videoUrl,
-      address,
+      address: rawAddress,
       latitude,
       longitude,
-      scheduledDate,
-      scheduledTime,
+      scheduledDate: rawScheduledDate,
+      scheduledTime: rawScheduledTime,
       customerOffer,
       travellingCharge,
-      clientRequestId,
+      clientRequestId: rawClientRequestId,
       promoCode,
     } = req.body;
 
-    if (!service || !serviceLabel || !address || !scheduledDate || !scheduledTime || !clientRequestId) {
+    const rawService = parsePlainText(incomingService, { min: 1, max: 160 });
+    const serviceLabel = parsePlainText(rawServiceLabel, { min: 1, max: 160 });
+    const address = parsePlainText(rawAddress, { min: 1, max: 500 });
+    const scheduledDate = parsePlainText(rawScheduledDate, { min: 1, max: 10 });
+    const scheduledTime = parsePlainText(rawScheduledTime, { min: 1, max: 8 });
+    const clientRequestId = parsePlainText(rawClientRequestId, { min: 1, max: 120 });
+    const description = parsePlainText(rawDescription ?? "", { max: 4000, multiline: true });
+    const serviceIcon = parsePlainText(rawServiceIcon ?? "", { max: 40 });
+
+    if (!rawService || !serviceLabel || !address || !scheduledDate || !scheduledTime
+        || !clientRequestId || !/^[A-Za-z0-9._:-]+$/.test(clientRequestId)) {
       res.status(400).json({
         error: "service, serviceLabel, address, scheduledDate, scheduledTime, and clientRequestId are required",
       });
       return;
+    }
+
+    if (description === null || serviceIcon === null || (serviceIcon && !/^[a-z0-9_-]+$/i.test(serviceIcon))) {
+      return void res.status(400).json({ error: "Check the broadcast description and service icon" });
     }
 
     // Idempotency check MUST run before the active-work-block check below.
@@ -679,7 +695,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     const parsedTravellingCharge = travelCharge ?? 0;
 
     const normalizedVideoUrl = normalizeStoredObjectPath(videoUrl) || null;
-    if (videoUrl && (!normalizedVideoUrl || !(await isCleanOwnedUploadObjectPath(normalizedVideoUrl, userId, ["shared"])))) {
+    if (videoUrl != null && videoUrl !== "" && (!normalizedVideoUrl || !(await isCleanOwnedUploadObjectPath(normalizedVideoUrl, userId, ["shared"], UPLOADED_VIDEO_TYPES)))) {
       res.status(400).json({ error: "Broadcast video must pass Athoo security scanning before use" });
       return;
     }
@@ -702,7 +718,6 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    const rawService = String(service).trim();
     const category = await db.query.serviceCategoriesTable.findFirst({
       where: or(
         eq(serviceCategoriesTable.id, rawService),
@@ -1354,14 +1369,14 @@ router.post("/:id/respond", requireAuth, async (req: AuthRequest, res: Response)
       res.status(400).json({ error: "message must be text", code: "INVALID_RESPONSE_MESSAGE" });
       return;
     }
-    const rawMessage = String(req.body?.message || "").trim();
-    if (rawMessage.length > 300) {
+    const rawMessage = parsePlainText(req.body?.message ?? "", { max: 300, multiline: true });
+    if (rawMessage === null) {
       res.status(400).json({ error: "message must be 300 characters or fewer", code: "INVALID_RESPONSE_MESSAGE" });
       return;
     }
     const suppliedClientRequestId = req.body?.clientRequestId;
     if (suppliedClientRequestId !== undefined
-      && !/^[A-Za-z0-9._:-]{8,120}$/.test(String(suppliedClientRequestId).trim())) {
+      && (typeof suppliedClientRequestId !== "string" || !/^[A-Za-z0-9._:-]{8,120}$/.test(suppliedClientRequestId.trim()))) {
       res.status(400).json({ error: "clientRequestId format is invalid", code: "INVALID_CLIENT_REQUEST_ID" });
       return;
     }

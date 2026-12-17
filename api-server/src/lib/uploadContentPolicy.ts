@@ -1,3 +1,6 @@
+export const UPLOADED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
+export const UPLOADED_VIDEO_TYPES = ["video/mp4", "video/quicktime"] as const;
+
 const MIME_ALIASES: Record<string, string> = {
   "video/mov": "video/quicktime",
   "video/x-m4v": "video/mp4",

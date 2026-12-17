@@ -1,3 +1,5 @@
+import { parsePlainText } from "../lib/contentSecurity";
+import { UPLOADED_VIDEO_TYPES } from "../lib/uploadContentPolicy";
 import { calculateBillingDiscount } from "../domain/billingPromotions";
 import { getCommissionIncentive, recordBillingDiscountNotice } from "../lib/providerCommissionIncentives";
 import { hasPromoBookingRedemption, promoAudienceAllows, releaseBookingPromotion } from "../lib/promotionEligibility";
@@ -540,15 +542,15 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     }
 
     const {
-      providerId,
-      service,
-      serviceIcon,
-      description,
+      providerId: rawProviderId,
+      service: rawService,
+      serviceIcon: rawServiceIcon,
+      description: rawDescription,
       attachment,
       videoUrl,
-      address,
-      scheduledDate,
-      scheduledTime,
+      address: rawAddress,
+      scheduledDate: rawScheduledDate,
+      scheduledTime: rawScheduledTime,
       price,
       pickedLat,
       pickedLng,
@@ -560,8 +562,21 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       promoCode,
     } = req.body;
 
+    const providerId = parsePlainText(rawProviderId, { min: 1, max: 120 });
+    const service = parsePlainText(rawService, { min: 1, max: 160 });
+    const address = parsePlainText(rawAddress, { min: 1, max: 500 });
+    const scheduledDate = parsePlainText(rawScheduledDate, { min: 1, max: 10 });
+    const scheduledTime = parsePlainText(rawScheduledTime, { min: 1, max: 8 });
+    const description = parsePlainText(rawDescription ?? "", { max: 4000, multiline: true });
+    const serviceIcon = parsePlainText(rawServiceIcon ?? "", { max: 40 });
+
     if (!providerId || !service || !address || !scheduledDate || !scheduledTime) {
       res.status(400).json({ error: "providerId, service, address, scheduledDate, and scheduledTime are required" });
+      return;
+    }
+
+    if (description === null || serviceIcon === null || (serviceIcon && !/^[a-z0-9_-]+$/i.test(serviceIcon))) {
+      res.status(400).json({ error: "Check the booking description and service icon" });
       return;
     }
 
@@ -603,17 +618,19 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
     const normalizedAttachment = normalizeStoredObjectPath(attachment) || null;
     const normalizedVideoUrl = normalizeStoredObjectPath(videoUrl) || null;
-    if (attachment && !normalizedAttachment) {
+    if (attachment != null && attachment !== "" && !normalizedAttachment) {
       res.status(400).json({ error: "Invalid booking attachment" });
       return;
     }
-    if (videoUrl && !normalizedVideoUrl) {
+    if (videoUrl != null && videoUrl !== "" && !normalizedVideoUrl) {
       res.status(400).json({ error: "Invalid booking video" });
       return;
     }
-    const bookingMedia = [normalizedAttachment, normalizedVideoUrl].filter((value): value is string => Boolean(value));
-    const bookingMediaClean = await Promise.all(bookingMedia.map((value) => isCleanOwnedUploadObjectPath(value, userId, ["shared"])));
-    if (bookingMediaClean.some((clean) => !clean)) {
+    const [attachmentClean, videoClean] = await Promise.all([
+      !normalizedAttachment || isCleanOwnedUploadObjectPath(normalizedAttachment, userId, ["shared"]),
+      !normalizedVideoUrl || isCleanOwnedUploadObjectPath(normalizedVideoUrl, userId, ["shared"], UPLOADED_VIDEO_TYPES),
+    ]);
+    if (!attachmentClean || !videoClean) {
       res.status(400).json({ error: "Booking media must pass Athoo security scanning before use" });
       return;
     }
@@ -797,7 +814,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       providerId,
       providerName: provider.name,
       providerPhone: provider.phone,
-      service: String(service).trim(),
+      service,
       serviceIcon: serviceIcon || "tool",
       description: description || null,
       attachment: normalizedAttachment,

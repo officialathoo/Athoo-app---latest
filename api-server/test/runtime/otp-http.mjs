@@ -230,6 +230,16 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
       device: authDevice, body: { identifier: "03000000231", role: "provider", password: fixturePassword },
     });
     assert.equal(signed.status, 200, JSON.stringify(signed.payload));
+    const invalidWithdrawal = await apiRequest("/withdrawals", {
+      device: authDevice, token: signed.payload.token, body: { amount: [500] },
+    });
+    assert.equal(invalidWithdrawal.status, 400);
+    assert.match(invalidWithdrawal.payload.error, /whole-rupee/);
+    const invalidCommission = await apiRequest("/payments", {
+      device: authDevice, token: signed.payload.token, body: { amount: true },
+    });
+    assert.equal(invalidCommission.status, 400);
+    assert.match(invalidCommission.payload.error, /positive whole number/);
     const http = () => apiRequest("/bookings/incentive-billing-job/verify-complete-pin", {
       device: authDevice, token: signed.payload.token, body: { pin: "2468" },
     });
@@ -362,6 +372,20 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
 
     const third = await signIn("isolated-push-third-device");
     assert.equal((await register(third, "isolated_third")).status, 200);
+    const invalidProfile = await apiRequest("/auth/me", { ...third, method: "PATCH", body: { bio: ["not text"] } });
+    assert.equal(invalidProfile.status, 400);
+    const badSupport = await apiRequest("/support", {
+      ...third, body: { subject: "Support", message: "A legitimate description with enough detail.", mediaUrls: {} },
+    });
+    assert.equal(badSupport.status, 400);
+    const badUpload = await apiRequest("/storage/uploads/request-url", {
+      ...third, body: { name: "photo.jpg", contentType: "image/jpeg", size: 12.5 },
+    });
+    assert.equal(badUpload.status, 400);
+    const savedProfile = await apiRequest("/auth/me", { ...third, method: "PATCH", body: { bio: "گھر کی مرمت\nRepair & cleaning" } });
+    assert.equal(savedProfile.status, 200);
+    assert.equal(savedProfile.payload.user.bio, "گھر کی مرمت\nRepair & cleaning");
+
     assert.equal((await apiRequest("/auth/logout-all", { ...third, method: "POST" })).status, 200);
     await checkOwnership(null);
   });

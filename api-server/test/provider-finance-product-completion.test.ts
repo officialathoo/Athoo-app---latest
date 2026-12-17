@@ -13,7 +13,7 @@ const admin = fs.readFileSync(new URL("../src/routes/admin.ts", import.meta.url)
   assert.match(payments, /SUM\(\$\{commissionPaymentsTable\.amount\}\)/);
   assert.match(
     payments,
-    /await isCleanOwnedUploadObjectPath\(screenshotUrl, providerId, \["private"\]\)/,
+    /await isCleanOwnedUploadObjectPath\(screenshotUrl, providerId, \["private"\], UPLOADED_IMAGE_TYPES\)/,
   );
   assert.match(
     payments,

@@ -1,3 +1,5 @@
+import { parsePlainText } from "../lib/contentSecurity";
+import { boundedWholeAmount } from "../domain/bookingAmounts";
 import { bookingPromoReimbursementsTable } from "@workspace/db/schema";
 import crypto from "crypto";
 import { logger } from "../lib/logger";
@@ -34,16 +36,16 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       return;
     }
     const userId = req.user!.userId;
-    const amount = Number(req.body?.amount);
-    const accountTitle = String(req.body?.accountTitle || "").trim();
-    const accountNumber = String(req.body?.accountNumber || "").trim();
-    const bankName = String(req.body?.bankName || "").trim() || null;
-    const iban = String(req.body?.iban || "").trim() || null;
-    const note = String(req.body?.note || "").trim() || null;
-    const clientRequestId = String(req.body?.clientRequestId || "").trim();
+    const amount = boundedWholeAmount(req.body?.amount, { min: 500, max: 2_147_483_647 });
+    const accountTitle = parsePlainText(req.body?.accountTitle, { min: 1, max: 120 });
+    const accountNumber = parsePlainText(req.body?.accountNumber, { min: 1, max: 80 });
+    const bankName = parsePlainText(req.body?.bankName ?? "", { min: 0, max: 120 });
+    const iban = parsePlainText(req.body?.iban ?? "", { min: 0, max: 64 });
+    const note = parsePlainText(req.body?.note ?? "", { min: 0, max: 500, multiline: true });
+    const clientRequestId = parsePlainText(req.body?.clientRequestId, { min: 1, max: 120 });
 
-    if (!Number.isFinite(amount) || amount < 500) {
-      res.status(400).json({ error: "Minimum withdrawal amount is Rs. 500" });
+    if (amount === null) {
+      res.status(400).json({ error: "Enter a whole-rupee withdrawal amount of at least Rs. 500" });
       return;
     }
     if (!accountTitle || !accountNumber) {
@@ -54,8 +56,8 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       res.status(400).json({ error: "A valid client request ID is required" });
       return;
     }
-    if (accountTitle.length > 120 || accountNumber.length > 80 || (note && note.length > 500)) {
-      res.status(400).json({ error: "Withdrawal details are too long" });
+    if (bankName === null || iban === null || note === null) {
+      res.status(400).json({ error: "Enter valid withdrawal details" });
       return;
     }
 
@@ -82,12 +84,12 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     const row = {
       id: crypto.randomUUID(),
       providerId: userId,
-      amount: Math.round(amount),
+      amount,
       accountTitle,
       accountNumber,
-      bankName,
-      iban,
-      note,
+      bankName: bankName || null,
+      iban: iban || null,
+      note: note || null,
       clientRequestId,
       status: "pending" as const,
     };

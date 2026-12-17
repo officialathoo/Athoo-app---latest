@@ -1,3 +1,4 @@
+import { boundedWholeAmount } from "../domain/bookingAmounts";
 import { calculateBillingDiscount } from "../domain/billingPromotions";
 import { hasPromoBookingRedemption, promoAudienceAllows } from "../lib/promotionEligibility";
 import { Router, type Response } from "express";
@@ -11,12 +12,13 @@ const router = Router();
 
 router.post("/validate", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const code = String(req.body?.code || "").trim().toUpperCase();
-    const bookingValue = Number(req.body?.bookingValue || 0);
-    if (!code) {
+    const code = typeof req.body?.code === "string" ? req.body.code.trim().toUpperCase() : "";
+    const bookingValue = boundedWholeAmount(req.body?.bookingValue ?? 0, { min: 0, max: 2_147_483_647 });
+    if (!/^[A-Z0-9_-]{2,40}$/.test(code)) {
       res.status(400).json({ error: "Promo code required" });
       return;
     }
+    if (bookingValue === null) return void res.status(400).json({ error: "Enter a valid whole-rupee booking value" });
     const promo = await db.query.promotionsTable.findFirst({
       where: eq(promotionsTable.code, code),
     });

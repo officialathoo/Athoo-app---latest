@@ -1,3 +1,5 @@
+import { parsePlainText } from "../lib/contentSecurity";
+import { UPLOADED_IMAGE_TYPES } from "../lib/uploadContentPolicy";
 import { Router, type Response } from "express";
 import { logger } from "../lib/logger";
 import { db } from "@workspace/db";
@@ -1183,27 +1185,17 @@ router.patch("/me", requireAuth, async (req: AuthRequest, res: Response) => {
       res.status(400).json({ error: "Profile updates must be an object" });
       return;
     }
-    for (const field of ["name", "bio", "experience", "location", "profileImage", "profileColor"]) {
-      if (body[field] !== undefined && body[field] !== null && typeof body[field] !== "string") {
-        res.status(400).json({ error: `Invalid profile field: ${field}` });
-        return;
-      }
-    }
-    if (body.name === null) {
-      res.status(400).json({ error: "Name must be between 2 and 80 characters" });
-      return;
-    }
     if (body.name !== undefined) {
-      const name = String(body.name).trim();
-      if (name.length < 2 || name.length > 80) {
+      const name = parsePlainText(body.name, { min: 2, max: 80 });
+      if (name === null) {
         res.status(400).json({ error: "Name must be between 2 and 80 characters" });
         return;
       }
       updates.name = name;
     }
     if (body.bio !== undefined) {
-      const bio = String(body.bio ?? "").trim();
-      if (bio.length > 500) {
+      const bio = parsePlainText(body.bio ?? "", { min: 0, max: 500, multiline: true });
+      if (bio === null) {
         res.status(400).json({ error: "Bio must be 500 characters or fewer" });
         return;
       }
@@ -1214,33 +1206,36 @@ router.patch("/me", requireAuth, async (req: AuthRequest, res: Response) => {
         res.status(403).json({ error: "Provider account required" });
         return;
       }
-      const experience = String(body.experience ?? "").trim();
-      if (experience.length > 120) {
+      const experience = parsePlainText(body.experience ?? "", { min: 0, max: 120 });
+      if (experience === null) {
         res.status(400).json({ error: "Experience must be 120 characters or fewer" });
         return;
       }
       updates.experience = experience || null;
     }
     if (body.location !== undefined) {
-      const location = String(body.location ?? "").trim();
-      if (location.length > 160) {
+      const location = parsePlainText(body.location ?? "", { min: 0, max: 160 });
+      if (location === null) {
         res.status(400).json({ error: "Location must be 160 characters or fewer" });
         return;
       }
       updates.location = location || null;
     }
     if (body.profileImage !== undefined) {
+      if (body.profileImage !== null && typeof body.profileImage !== "string") {
+        return void res.status(400).json({ error: "Invalid profile photo reference" });
+      }
       const profileImage = normalizeStoredObjectPath(body.profileImage);
       // Stronger successor to isOwnedUploadObjectPath(profileImage, ...): ownership alone is insufficient.
-      if (profileImage && !(await isCleanOwnedUploadObjectPath(profileImage, user.id, ["shared", "private"]))) {
+      if (profileImage && !(await isCleanOwnedUploadObjectPath(profileImage, user.id, ["shared", "private"], UPLOADED_IMAGE_TYPES))) {
         res.status(400).json({ error: "Profile photo must be uploaded through your Athoo account and pass security scanning before use" });
         return;
       }
       updates.profileImage = profileImage || null;
     }
     if (body.profileColor !== undefined) {
-      const color = String(body.profileColor || "").trim();
-      if (color && !/^#[0-9a-f]{6}$/i.test(color)) {
+      const color = parsePlainText(body.profileColor ?? "", { max: 7 });
+      if (color === null || (color !== "" && !/^#[0-9a-f]{6}$/i.test(color))) {
         res.status(400).json({ error: "Invalid profile color" });
         return;
       }

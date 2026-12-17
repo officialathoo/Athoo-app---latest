@@ -1,3 +1,4 @@
+import { parsePlainText } from "../lib/contentSecurity";
 import crypto from "node:crypto";
 import { logger } from "../lib/logger";
 import { Router, type Response } from "express";
@@ -20,20 +21,22 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user!.userId;
     const raw = (req.body || {}) as Record<string, unknown>;
-    const subject = String(raw.subject || raw.title || "").trim();
-    const message = String(raw.message || raw.description || raw.body || "").trim();
-    const bookingId = String(raw.bookingId || raw.relatedBookingId || "").trim() || null;
-    const requestedPriority = String(raw.priority || "normal").trim().toLowerCase();
+    const subject = parsePlainText(raw.subject ?? raw.title, { min: 3, max: 120 });
+    const message = parsePlainText(raw.message ?? raw.description ?? raw.body, { min: 20, max: 4000, multiline: true });
+    const bookingId = parsePlainText(raw.bookingId ?? raw.relatedBookingId ?? "", { max: 120 });
+    const requestedPriority = parsePlainText(raw.priority ?? "normal", { max: 10 })?.toLowerCase() ?? "";
     const priority = VALID_PRIORITIES.has(requestedPriority) ? requestedPriority : "normal";
 
-    if (subject.length < 3 || subject.length > 120) {
+    if (subject === null) {
       res.status(400).json({ error: "Subject must be 3-120 characters" });
       return;
     }
-    if (message.length < 20 || message.length > 4000) {
+    if (message === null) {
       res.status(400).json({ error: "Message must be 20-4000 characters" });
       return;
     }
+
+    if (bookingId === null) return void res.status(400).json({ error: "Invalid booking reference" });
 
     const mediaValidation = await validateCleanOwnedUploadObjectPaths(raw.mediaUrls, userId, { maxItems: 5 });
     if (!mediaValidation.ok) {

@@ -554,6 +554,18 @@ export default function BookServiceScreen() {
     if (!user) { showError("Login Required", "Please log in to continue."); return; }
     if (!selectedCategory) { showError("Error", "No category selected."); return; }
     if (!address.trim()) { showError("Error", "Please enter your address."); return; }
+    const hourlyInput = offerHourlyRate.trim();
+    const travelInput = travelCharge.trim();
+    const parsedOffer = hourlyInput ? Number(hourlyInput) : undefined;
+    const parsedTravelCharge = travelInput ? Number(travelInput) : 500;
+    if (parsedOffer !== undefined && (!/^\d+$/.test(hourlyInput) || !Number.isSafeInteger(parsedOffer) || parsedOffer > 10_000_000)) {
+      showError("Invalid hourly offer", "Enter a whole-rupee hourly offer between 0 and 10,000,000.");
+      return;
+    }
+    if (travelInput && (!/^\d+$/.test(travelInput) || !Number.isSafeInteger(parsedTravelCharge) || parsedTravelCharge > 1_000_000)) {
+      showError("Invalid travelling charge", "Enter a whole-rupee travelling charge between 0 and 1,000,000.");
+      return;
+    }
     if (!userLocation) { showError("Confirm location", "Choose the service address from search, GPS, a saved place, or the map pin."); return; }
     let verifiedLocationMeta = locationMeta;
     if (!verifiedLocationMeta) {
@@ -607,10 +619,6 @@ export default function BookServiceScreen() {
     }
 
     try {
-      const parsedOffer = offerHourlyRate.trim() ? parseInt(offerHourlyRate, 10) : undefined;
-
-      const parsedTravelCharge = travelCharge.trim() ? Math.max(0, parseInt(travelCharge, 10) || 0) : 500;
-
       const finalAddress = [address.trim(), manualDetails.trim()].filter(Boolean).join(" — ");
 
       if (isDirectBooking && paramProviderId) {
@@ -969,6 +977,7 @@ export default function BookServiceScreen() {
                 style={styles.textArea}
                 value={description}
                 onChangeText={setDescription}
+                maxLength={4000}
                 placeholder={"E.g. \"Kitchen pipe is leaking under the sink, started 2 days ago...\""}
                 placeholderTextColor={theme.colors.textMuted}
                 multiline
@@ -1117,6 +1126,7 @@ export default function BookServiceScreen() {
               <TextInput
                 style={styles.offerInput}
                 value={offerHourlyRate}
+                maxLength={8}
                 onChangeText={(v) => { setOfferHourlyRate(v.replace(/[^0-9]/g, "")); if (appliedPromo) { setAppliedPromo(null); setPromoError("Price changed. Apply the promo again."); } }}
                 placeholder="0"
                 placeholderTextColor={theme.colors.textMuted}
@@ -1153,6 +1163,7 @@ export default function BookServiceScreen() {
               <TextInput
                 style={styles.offerInput}
                 value={travelCharge}
+                maxLength={7}
                 onChangeText={(v) => { setTravelCharge(v.replace(/[^0-9]/g, "")); if (appliedPromo) { setAppliedPromo(null); setPromoError("Travel charge changed. Apply the promo again."); } }}
                 placeholder="0"
                 placeholderTextColor={theme.colors.textMuted}

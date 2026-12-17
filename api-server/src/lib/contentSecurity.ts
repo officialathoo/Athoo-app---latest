@@ -1,3 +1,16 @@
+/** Parse a plain-text field without coercing objects, arrays or booleans. */
+export function parsePlainText(
+  value: unknown,
+  { min = 0, max, multiline = false }: { min?: number; max: number; multiline?: boolean },
+): string | null {
+  if (typeof value !== "string") return null;
+  const forbidden = multiline ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ud800-\udfff]/u
+    : /[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u;
+  if (forbidden.test(value)) return null;
+  const text = value.trim();
+  return text.length >= min && text.length <= max ? text : null;
+}
+
 /** Security helpers for user/admin-authored content rendered outside JSON. */
 export function escapeHtml(value: unknown): string {
   return String(value ?? "")

@@ -1,3 +1,6 @@
+import { UPLOADED_IMAGE_TYPES } from "../lib/uploadContentPolicy";
+import { parsePlainText } from "../lib/contentSecurity";
+import { boundedWholeAmount } from "../domain/bookingAmounts";
 import { commissionThresholdMask, providerCommissionLimit } from "../domain/commissionDeadline";
 import { commissionBlockCleared } from "../domain/commissionDeadline";
 import { normalizeStoredObjectPath } from "../lib/storageSecurity";
@@ -84,21 +87,21 @@ router.post("/", requireAuthAllowCommissionRecovery, async (req: AuthRequest, re
       return res.status(403).json({ error: "Only providers can submit commission payments" });
     }
     const providerId = req.user!.userId;
-    const amount = Number(req.body?.amount);
-    const accountId = String(req.body?.accountId || "").trim();
-    const reference = String(req.body?.reference || "").trim();
+    const amount = boundedWholeAmount(req.body?.amount, { min: 1, max: 2_147_483_647 });
+    const accountId = parsePlainText(req.body?.accountId, { min: 1, max: 120 });
+    const reference = parsePlainText(req.body?.reference, { min: 1, max: 120 });
     const screenshotUrl = normalizeStoredObjectPath(req.body?.screenshotUrl);
-    const note = String(req.body?.note || "").trim() || null;
-    const clientRequestId = String(req.body?.clientRequestId || "").trim();
+    const note = parsePlainText(req.body?.note ?? "", { min: 0, max: 500, multiline: true });
+    const clientRequestId = parsePlainText(req.body?.clientRequestId, { min: 1, max: 120 });
 
-    if (!Number.isInteger(amount) || amount <= 0) return res.status(400).json({ error: "Amount must be a positive whole number" });
+    if (amount === null) return res.status(400).json({ error: "Amount must be a positive whole number" });
     if (!clientRequestId || clientRequestId.length > 120) return res.status(400).json({ error: "A valid client request ID is required" });
     if (!accountId) return res.status(400).json({ error: "Payment account is required" });
     if (!reference || reference.length > 120) return res.status(400).json({ error: "Transaction reference is required" });
     if (!screenshotUrl) return res.status(400).json({ error: "Payment screenshot is required" });
     // Enforce both ownership and a completed clean malware scan before accepting evidence.
-    if (!(await isCleanOwnedUploadObjectPath(screenshotUrl, providerId, ["private"]))) return res.status(400).json({ error: "Payment screenshot must be uploaded through your private Athoo storage and pass security scanning before use" });
-    if (note && note.length > 500) return res.status(400).json({ error: "Note must be 500 characters or fewer" });
+    if (!(await isCleanOwnedUploadObjectPath(screenshotUrl, providerId, ["private"], UPLOADED_IMAGE_TYPES))) return res.status(400).json({ error: "Payment screenshot must be uploaded through your private Athoo storage and pass security scanning before use" });
+    if (note === null) return res.status(400).json({ error: "Note must be 500 characters or fewer" });
 
     const account = await db.query.paymentAccountsTable.findFirst({ where: and(eq(paymentAccountsTable.id, accountId), eq(paymentAccountsTable.isActive, true)) });
     if (!account) return res.status(400).json({ error: "Selected payment account is not active" });
@@ -118,7 +121,7 @@ router.post("/", requireAuthAllowCommissionRecovery, async (req: AuthRequest, re
       if (amount > available) return { error: `Amount exceeds commission available for submission (Rs. ${available})`, available };
       const paymentId = id();
       const [payment] = await tx.insert(commissionPaymentsTable).values({
-        id: paymentId, providerId, amount, accountId, reference, screenshotUrl, note,
+        id: paymentId, providerId, amount, accountId, reference, screenshotUrl, note: note || null,
         clientRequestId, status: "pending",
       }).returning();
       return { payment, providerName: provider.name };

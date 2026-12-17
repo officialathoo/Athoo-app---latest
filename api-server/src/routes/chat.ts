@@ -1,3 +1,4 @@
+import { parsePlainText } from "../lib/contentSecurity";
 import crypto from "crypto";
 import { Router } from "express";
 import type { Response } from "express";
@@ -183,12 +184,15 @@ router.post("/:chatId/messages", requireAuth, async (req: AuthRequest, res: Resp
   try {
     const userId = req.user!.userId;
     const chatId = String(req.params.chatId);
-    const normalizedText = typeof req.body?.text === "string" ? req.body.text.trim() : "";
-    const rawMediaUrl = typeof req.body?.mediaUrl === "string" ? req.body.mediaUrl.trim() : "";
+    const normalizedText = parsePlainText(req.body?.text ?? "", { max: 4000, multiline: true });
+    const rawMediaUrl = parsePlainText(req.body?.mediaUrl ?? "", { max: 500 });
+    const requestedName = parsePlainText(req.body?.fileName ?? "", { max: 255 });
+    if (normalizedText === null || rawMediaUrl === null || requestedName === null) {
+      return res.status(400).json({ error: "Invalid message text or attachment" });
+    }
     const mediaUrl = normalizeStoredObjectPath(rawMediaUrl);
     const clientMessageId = typeof req.body?.clientMessageId === "string" ? req.body.clientMessageId.trim() : "";
     if (!normalizedText && !mediaUrl) return res.status(400).json({ error: "Message text or attachment is required" });
-    if (normalizedText.length > 4000) return res.status(400).json({ error: "Message is too long" });
     if (!clientMessageId || clientMessageId.length > 120 || !/^[A-Za-z0-9._:-]+$/.test(clientMessageId)) {
       return res.status(400).json({ error: "A valid clientMessageId is required" });
     }
@@ -221,7 +225,7 @@ router.post("/:chatId/messages", requireAuth, async (req: AuthRequest, res: Resp
       senderName,
       text: normalizedText || "Attachment", mediaUrl: mediaUrl || null,
       mediaType: mediaRecord?.detectedContentType || null,
-      fileName: mediaUrl ? safeUploadName(String(req.body?.fileName || mediaUrl.split("/").pop() || "attachment")) : null,
+      fileName: mediaUrl ? safeUploadName(requestedName || mediaUrl.split("/").pop() || "attachment") : null,
       deliveryStatus: "sent", clientMessageId,
     };
     const recipientId = chat.participant1Id === userId ? chat.participant2Id : chat.participant1Id;

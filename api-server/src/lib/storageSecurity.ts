@@ -46,7 +46,7 @@ export function userScanQuarantineKey(userId: string, name: string, id: string, 
 }
 
 export function normalizeStoredObjectPath(value: unknown): string {
-  const raw = String(value || "").trim();
+  const raw = typeof value === "string" ? value.trim() : "";
   if (!raw) return "";
   if (raw.startsWith("/objects/")) return raw;
   if (raw.startsWith("objects/")) return `/${raw}`;
@@ -54,17 +54,26 @@ export function normalizeStoredObjectPath(value: unknown): string {
   return raw;
 }
 
+export function isCanonicalStorageKey(key: string): boolean {
+  return key.length > 0 && key.length <= 1024
+    && !/[\\\u0000-\u001f\u007f]/.test(key)
+    && !/%(?:2e|2f|5c)/i.test(key)
+    && key.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
+}
+
 export function isOwnedUploadObjectPath(value: unknown, userId: string, allowedScopes: Array<"private" | "shared"> = ["private", "shared"]): boolean {
   const normalized = normalizeStoredObjectPath(value);
+  if (!normalized.startsWith("/objects/") || !isCanonicalStorageKey(normalized.slice("/objects/".length))) return false;
   return allowedScopes.some((scope) => normalized.startsWith(`/objects/uploads/${scope}/${userId}/`));
 }
 
 export function validateOwnedUploadObjectPaths(values: unknown, userId: string, options: { maxItems?: number; scopes?: Array<"private" | "shared"> } = {}): { ok: true; paths: string[] } | { ok: false; error: string } {
-  if (!Array.isArray(values)) return { ok: true, paths: [] };
+  if (values == null) return { ok: true, paths: [] };
+  if (!Array.isArray(values)) return { ok: false, error: "Media must be a list of upload references" };
   const maxItems = Math.max(0, Math.min(20, options.maxItems ?? 5));
   if (values.length > maxItems) return { ok: false, error: `A maximum of ${maxItems} media files is allowed` };
-  const paths = values.map(normalizeStoredObjectPath).filter(Boolean);
-  if (paths.length !== values.filter(Boolean).length) return { ok: false, error: "Invalid media path" };
+  const paths = values.map(normalizeStoredObjectPath);
+  if (paths.some((file) => !file)) return { ok: false, error: "Invalid media path" };
   if (paths.some((path) => !isOwnedUploadObjectPath(path, userId, options.scopes ?? ["private", "shared"]))) {
     return { ok: false, error: "Media must be uploaded through your Athoo account" };
   }
@@ -80,12 +89,14 @@ export function canReadStorageKey(key: string, user: { userId: string; role: str
 }
 
 export function validateUploadPolicy(input: UploadPolicyInput): string | null {
-  const type = String(input.contentType || "").toLowerCase().trim();
+  if (typeof input.name !== "string" || !input.name.trim() || input.name.length > 255
+      || /[/\\\u0000-\u001f\u007f]/.test(input.name)) return "A valid file name is required";
+  const type = typeof input.contentType === "string" ? input.contentType.toLowerCase().trim() : "";
   if (!type) return "contentType is required";
   const configured = String(process.env.ALLOWED_UPLOAD_MIME_TYPES || "").trim();
   const allowed = configured ? new Set(configured.split(",").map(v => v.trim()).filter(Boolean)) : DEFAULT_ALLOWED;
-  if (!allowed.has(type)) return `File type not allowed: ${type}`;
-  if (!Number.isFinite(input.size) || Number(input.size) <= 0) return "A valid positive file size is required";
+  if (!DEFAULT_ALLOWED.has(type) || !allowed.has(type)) return "File type not allowed";
+  if (!Number.isSafeInteger(input.size) || Number(input.size) <= 0) return "A valid positive file size is required";
   const globalMax = Number(process.env.MAX_UPLOAD_BYTES || 200 * 1024 * 1024);
   const categoryMax = type.startsWith("image/") ? 15 * 1024 * 1024 : type === "application/pdf" ? 25 * 1024 * 1024 : 200 * 1024 * 1024;
   const max = Math.min(Number.isFinite(globalMax) && globalMax > 0 ? globalMax : categoryMax, categoryMax);
@@ -102,6 +113,7 @@ export function validateUploadPolicy(input: UploadPolicyInput): string | null {
 
 export function isPublicStorageKey(key: string): boolean {
   const normalized = String(key || "").replace(/^\/+/, "");
+  if (!isCanonicalStorageKey(normalized) || normalized === "uploads" || normalized.startsWith("uploads/")) return false;
   const configured = String(process.env.PUBLIC_OBJECT_SEARCH_PATHS || "public").split(",")
     .map(value => value.trim().replace(/^\/+|\/+$/g, ""))
     .filter(Boolean);
