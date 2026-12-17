@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { Bell, Plus, Pencil, Trash2, Loader2, Save, X, Send, Megaphone, ChevronDown } from "lucide-react";
-import { useState } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/usePermissions";
 
@@ -38,6 +38,89 @@ const DEFAULT_TEMPLATES = [
   { key: "booking_cancelled", name: "Booking Cancelled", channel: "push", targetAudience: "all", body: "Booking #{{bookingId}} for {{service}} has been cancelled." },
   { key: "withdrawal_approved", name: "Withdrawal Approved", channel: "push", targetAudience: "provider", body: "Your withdrawal of Rs. {{amount}} has been approved and will be processed within 2 business days." },
 ];
+
+type TemplateFormValues = { key: string; name: string; channel: string; targetAudience: string; subject: string; body: string; isActive: boolean };
+
+function TemplateForm({ form, setForm, onSubmit, onCancel, loading, editing }: {
+  form: TemplateFormValues;
+  setForm: Dispatch<SetStateAction<TemplateFormValues>>;
+  onSubmit: (values: TemplateFormValues) => void;
+  onCancel: () => void;
+  loading: boolean;
+  editing: boolean;
+}) {
+  return (
+    <div className="bg-white rounded-xl border border-blue-200 p-5 shadow-sm space-y-4">
+      <div className="grid grid-cols-2 gap-4">
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Template Key * <span className="text-slate-400">(unique identifier)</span></label>
+          <input value={form.key} onChange={e => setForm(f => ({ ...f, key: e.target.value.toLowerCase().replace(/\s/g, "_") }))}
+            disabled={!!editing}
+            className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-50"
+            placeholder="booking_confirmed" />
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Display Name *</label>
+          <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
+            className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            placeholder="Booking Confirmed" />
+        </div>
+      </div>
+      <div className="grid grid-cols-3 gap-4">
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Channel *</label>
+          <select value={form.channel} onChange={e => setForm(f => ({ ...f, channel: e.target.value }))}
+            className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <option value="push">Push Notification</option>
+            <option value="sms">SMS</option>
+            <option value="email">Email</option>
+          </select>
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Audience</label>
+          <select value={form.targetAudience} onChange={e => setForm(f => ({ ...f, targetAudience: e.target.value }))}
+            className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <option value="all">All</option>
+            <option value="customer">Customer</option>
+            <option value="provider">Provider</option>
+          </select>
+        </div>
+        <div className="flex items-end pb-1">
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" checked={form.isActive} onChange={e => setForm(f => ({ ...f, isActive: e.target.checked }))} />
+            <span className="text-sm text-slate-700">Active</span>
+          </label>
+        </div>
+      </div>
+      {form.channel === "email" && (
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Email Subject</label>
+          <input value={form.subject} onChange={e => setForm(f => ({ ...f, subject: e.target.value }))}
+            className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            placeholder="Your booking is confirmed" />
+        </div>
+      )}
+      <div>
+        <label className="block text-xs font-medium text-slate-600 mb-1">
+          Body * <span className="text-slate-400">— use {"{{variableName}}"} for placeholders</span>
+        </label>
+        <textarea value={form.body} onChange={e => setForm(f => ({ ...f, body: e.target.value }))}
+          rows={4} placeholder="Your booking for {{service}} is confirmed…"
+          className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none font-mono" />
+      </div>
+      <div className="flex justify-end gap-2">
+        <button onClick={onCancel} className="px-4 py-2 text-sm text-slate-600 hover:text-slate-800">Cancel</button>
+        <button
+          onClick={() => onSubmit(form)}
+          disabled={loading || !form.key.trim() || !form.name.trim() || !form.body.trim()}
+          className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-60 flex items-center gap-1.5"
+        >
+          <Save size={14} /> {loading ? "Saving…" : "Save Template"}
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export function NotificationTemplatesPage() {
   const { toast } = useToast();
@@ -151,79 +234,6 @@ export function NotificationTemplatesPage() {
   const allTemplates = data?.templates ?? [];
   const templates = channelFilter === "all" ? allTemplates : allTemplates.filter(t => t.channel === channelFilter);
 
-  function TemplateForm({ onSubmit, onCancel, loading }: { onSubmit: (f: any) => void; onCancel: () => void; loading: boolean }) {
-    return (
-      <div className="bg-white rounded-xl border border-blue-200 p-5 shadow-sm space-y-4">
-        <div className="grid grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Template Key * <span className="text-slate-400">(unique identifier)</span></label>
-            <input value={form.key} onChange={e => setForm(f => ({ ...f, key: e.target.value.toLowerCase().replace(/\s/g, "_") }))}
-              disabled={!!editing}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-50"
-              placeholder="booking_confirmed" />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Display Name *</label>
-            <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-              placeholder="Booking Confirmed" />
-          </div>
-        </div>
-        <div className="grid grid-cols-3 gap-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Channel *</label>
-            <select value={form.channel} onChange={e => setForm(f => ({ ...f, channel: e.target.value }))}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-              <option value="push">Push Notification</option>
-              <option value="sms">SMS</option>
-              <option value="email">Email</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Audience</label>
-            <select value={form.targetAudience} onChange={e => setForm(f => ({ ...f, targetAudience: e.target.value }))}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-              <option value="all">All</option>
-              <option value="customer">Customer</option>
-              <option value="provider">Provider</option>
-            </select>
-          </div>
-          <div className="flex items-end pb-1">
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={form.isActive} onChange={e => setForm(f => ({ ...f, isActive: e.target.checked }))} />
-              <span className="text-sm text-slate-700">Active</span>
-            </label>
-          </div>
-        </div>
-        {form.channel === "email" && (
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Email Subject</label>
-            <input value={form.subject} onChange={e => setForm(f => ({ ...f, subject: e.target.value }))}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-              placeholder="Your booking is confirmed" />
-          </div>
-        )}
-        <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">
-            Body * <span className="text-slate-400">— use {"{{variableName}}"} for placeholders</span>
-          </label>
-          <textarea value={form.body} onChange={e => setForm(f => ({ ...f, body: e.target.value }))}
-            rows={4} placeholder="Your booking for {{service}} is confirmed…"
-            className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none font-mono" />
-        </div>
-        <div className="flex justify-end gap-2">
-          <button onClick={onCancel} className="px-4 py-2 text-sm text-slate-600 hover:text-slate-800">Cancel</button>
-          <button
-            onClick={() => onSubmit(form)}
-            disabled={loading || !form.key.trim() || !form.name.trim() || !form.body.trim()}
-            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-60 flex items-center gap-1.5"
-          >
-            <Save size={14} /> {loading ? "Saving…" : "Save Template"}
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="space-y-5">
@@ -322,7 +332,7 @@ export function NotificationTemplatesPage() {
       </div>
 
       {canWrite && showAdd && (
-        <TemplateForm onSubmit={f => createMutation.mutate(f)} onCancel={() => setShowAdd(false)} loading={createMutation.isPending} />
+        <TemplateForm form={form} setForm={setForm} editing={false} onSubmit={f => createMutation.mutate(f)} onCancel={() => setShowAdd(false)} loading={createMutation.isPending} />
       )}
 
       {/* Channel filter */}
@@ -351,6 +361,9 @@ export function NotificationTemplatesPage() {
             <div key={t.id}>
               {editing?.id === t.id ? (
                 <TemplateForm
+                  form={form}
+                  setForm={setForm}
+                  editing
                   onSubmit={f => updateMutation.mutate({ id: t.id, ...f })}
                   onCancel={() => setEditing(null)}
                   loading={updateMutation.isPending}

@@ -328,7 +328,6 @@ export default function CustomerMapScreen() {
               <Text style={[styles.cardTitle, { color: theme.colors.text, textAlign, writingDirection }]}>{tr("Selected Provider")}</Text>
               <ProviderCard
                 provider={selectedProvider as any}
-                distanceText={selectedProvider.distanceKm != null ? `${selectedProvider.distanceKm.toFixed(1)} km ${tr("away")}` : undefined}
                 rightAction={
                   <Pressable
                     accessibilityRole="button"
@@ -351,7 +350,6 @@ export default function CustomerMapScreen() {
                 <Pressable key={provider.id} accessibilityRole="button" onPress={() => setSelectedProvider(provider)}>
                   <ProviderCard
                     provider={provider as any}
-                    distanceText={provider.distanceKm != null ? `${provider.distanceKm.toFixed(1)} km ${tr("away")}` : undefined}
                   />
                 </Pressable>
               ))}

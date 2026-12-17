@@ -1,3 +1,4 @@
+import { readRoadDirections, UNAVAILABLE_ROAD_ROUTE, type DirectionsResult } from "@/services/roadDirections";
 /**
  * Open mapping and geocoding helpers for Athoo.
  *
@@ -266,16 +267,7 @@ export async function getProviderRouteMetricsBatch(
     return [];
   }
 }
-export interface DirectionsResult {
-  polyline: { latitude: number; longitude: number }[];
-  distanceKm: number | null;
-  durationMin: number | null;
-  source: string;
-}
-
-type DirectionsApiResponse = Omit<DirectionsResult, "source"> & {
-  source?: string;
-};
+export type { DirectionsResult } from "@/services/roadDirections";
 
 export async function getDirections(
   originLat: number,
@@ -284,30 +276,14 @@ export async function getDirections(
   destLng: number,
 ): Promise<DirectionsResult> {
   try {
-    const data = await api.request<Partial<DirectionsApiResponse>>("/api/geo/directions", {
+    const data = await api.request<Partial<DirectionsResult>>("/api/geo/directions", {
       method: "GET",
       auth: true,
       params: { originLat, originLng, destLat, destLng },
       timeoutMs: 10_000,
     });
-    return {
-      polyline: Array.isArray(data.polyline) ? data.polyline : [],
-      distanceKm: data.distanceKm ?? null,
-      durationMin: data.durationMin ?? null,
-      source:
-        typeof data.source === "string" && data.source.trim()
-          ? data.source.replace(/-cache$/, "")
-          : "straight_line",
-    };
+    return readRoadDirections(data);
   } catch {
-    return {
-      polyline: [
-        { latitude: originLat, longitude: originLng },
-        { latitude: destLat, longitude: destLng },
-      ],
-      distanceKm: null,
-      durationMin: null,
-      source: "straight_line",
-    };
+    return UNAVAILABLE_ROAD_ROUTE;
   }
 }

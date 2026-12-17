@@ -29,29 +29,14 @@ import { useAuth } from "@/context/AuthContext";
 import { useBookings, Booking } from "@/context/BookingContext";
 import { useChat } from "@/context/ChatContext";
 import { useCall } from "@/context/CallContext";
-import { getDistanceKm } from "@/utils/distance";
 import { api, realtime, getToken } from "@/services/api";
 import { PrivateImage } from "@/services/storage";
 import { shareBookingInvoice } from "@/utils/bookingInvoicePdf";
 import { buildRepeatBookingParams } from "@/utils/repeatBooking";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { getFastForegroundLocation } from "@/services/location";
-import { getDirections } from "@/services/maps";
+import { useRoadRoute } from "@/hooks/useRoadRoute";
 import { openExternalMap } from "@/services/externalMaps";
-
-// Road routing is resolved through the Athoo API map provider layer.
-async function fetchRoadRoute(
-  from: { latitude: number; longitude: number },
-  to: { latitude: number; longitude: number },
-): Promise<{ coords: Array<{ latitude: number; longitude: number }>; distanceKm: number; etaMin: number } | null> {
-  const result = await getDirections(from.latitude, from.longitude, to.latitude, to.longitude);
-  if (!result.polyline.length) return null;
-  return {
-    coords: result.polyline,
-    distanceKm: result.distanceKm ?? 0,
-    etaMin: result.durationMin ?? 0,
-  };
-}
 
 function getStatusConfig(theme: AthooTheme) {
   return {
@@ -408,37 +393,12 @@ export default function BookingDetailScreen() {
     return Date.now() - new Date(updatedAt).getTime() > 5 * 60 * 1000;
   }, [realtimeProviderCoords, dbProviderCoords, booking]);
 
-  // Road-route state (replaces straight-line distance)
-  const [routeCoords, setRouteCoords] = useState<Array<{ latitude: number; longitude: number }>>([]);
-  const [routeDistanceKm, setRouteDistanceKm] = useState<number | null>(null);
-  const [routeEtaMin, setRouteEtaMin] = useState<number | null>(null);
-
-  useEffect(() => {
-    if (!providerCoords || !customerCoords || isProviderStale) {
-      setRouteCoords([]);
-      setRouteDistanceKm(null);
-      setRouteEtaMin(null);
-      return;
-    }
-    let cancelled = false;
-    fetchRoadRoute(providerCoords, customerCoords).then((result) => {
-      if (cancelled) return;
-      if (result) {
-        setRouteCoords(result.coords);
-        setRouteDistanceKm(result.distanceKm);
-        setRouteEtaMin(result.etaMin);
-      } else {
-        // fallback: straight-line distance
-        setRouteCoords([providerCoords, customerCoords]);
-        setRouteDistanceKm(
-          getDistanceKm(providerCoords.latitude, providerCoords.longitude,
-            customerCoords.latitude, customerCoords.longitude)
-        );
-        setRouteEtaMin(null);
-      }
-    });
-    return () => { cancelled = true; };
-  }, [providerCoords, customerCoords, isProviderStale]);
+  const { polyline: routeCoords, distanceKm: routeDistanceKm, durationMin: routeEtaMin } = useRoadRoute(
+    isProviderStale ? undefined : providerCoords?.latitude,
+    isProviderStale ? undefined : providerCoords?.longitude,
+    customerCoords?.latitude,
+    customerCoords?.longitude,
+  );
 
   useEffect(() => {
     if (!mapRef.current || !customerCoords) return;
@@ -811,7 +771,7 @@ export default function BookingDetailScreen() {
               </View>
 
               <View style={styles.trackInfoBox}>
-                <Text style={styles.trackInfoLabel}>Distance</Text>
+                <Text style={styles.trackInfoLabel}>Road distance</Text>
                 <Text style={styles.trackInfoValue}>
                   {routeDistanceKm != null ? `${routeDistanceKm.toFixed(1)} km` : "--"}
                 </Text>
@@ -820,11 +780,14 @@ export default function BookingDetailScreen() {
               <View style={styles.trackInfoBox}>
                 <Text style={styles.trackInfoLabel}>ETA</Text>
                 <Text style={styles.trackInfoValue}>
-                  {routeEtaMin != null ? `~${routeEtaMin} min` : "--"}
+                  {routeEtaMin != null ? `~${Math.round(routeEtaMin)} min` : "--"}
                 </Text>
               </View>
             </View>
 
+            {providerCoords && customerCoords && !isProviderStale && routeCoords.length < 2 ? (
+              <Text style={[styles.trackInfoLabel, { marginBottom: 8 }]}>Road route unavailable</Text>
+            ) : null}
             <View style={styles.trackActions}>
               <Pressable
                 style={styles.trackActionBtn}

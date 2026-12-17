@@ -22,7 +22,7 @@ test("Phase 30.2L sends provider ids instead of precise provider destination coo
   const maps = read("athoo-app/services/maps.ts");
 
   const helper = maps.match(
-    /export async function getProviderRouteMetricsBatch\([\s\S]*?\}\s*export interface DirectionsResult/,
+    /export async function getProviderRouteMetricsBatch\([\s\S]*?\}\s*export type \{ DirectionsResult \}/,
   )?.[0] || "";
 
   assert.ok(helper, "getProviderRouteMetricsBatch helper block was not found");
@@ -36,7 +36,7 @@ test("Phase 30.2L preserves truthful route response parsing and graceful failure
   const maps = read("athoo-app/services/maps.ts");
 
   const helper = maps.match(
-    /export async function getProviderRouteMetricsBatch\([\s\S]*?\}\s*export interface DirectionsResult/,
+    /export async function getProviderRouteMetricsBatch\([\s\S]*?\}\s*export type \{ DirectionsResult \}/,
   )?.[0] || "";
 
   assert.ok(helper, "getProviderRouteMetricsBatch helper block was not found");

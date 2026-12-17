@@ -33,10 +33,9 @@ import { useChat } from "@/context/ChatContext";
 import { useCall } from "@/context/CallContext";
 import { useNotifications } from "@/context/NotificationContext";
 import { api } from "@/services/api";
-import { getDistanceKm } from "@/utils/distance";
 import { shareBookingInvoice } from "@/utils/bookingInvoicePdf";
 import { OpenStreetMapPreview } from "@/components/maps/OpenStreetMapPreview";
-import { getDirections } from "@/services/maps";
+import { useRoadRoute } from "@/hooks/useRoadRoute";
 import { getFastForegroundLocation, cacheForegroundLocation } from "@/services/location";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { PrivateImage } from "@/services/storage";
@@ -220,8 +219,6 @@ export default function JobDetailScreen() {
   const [openingChat, setOpeningChat] = useState(false);
 
   const [providerLiveCoords, setProviderLiveCoords] = useState<LiveCoords | null>(null);
-  const [roadPolyline, setRoadPolyline] = useState<{ latitude: number; longitude: number }[]>([]);
-  const [routeEtaMin, setRouteEtaMin] = useState<number | null>(null);
   const [locationPermission, setLocationPermission] = useState<
     "unknown" | "granted" | "denied"
   >("unknown");
@@ -470,38 +467,12 @@ export default function JobDetailScreen() {
     };
   }, [providerLiveCoords, booking]);
 
-  const providerDistanceKm = useMemo(() => {
-    if (!customerCoords || !providerCoords) return null;
-    return getDistanceKm(
-      customerCoords.lat,
-      customerCoords.lng,
-      providerCoords.latitude,
-      providerCoords.longitude
-    );
-  }, [customerCoords, providerCoords]);
-
-  // Fetch road-following polyline whenever provider position changes significantly.
-  // Debounced to avoid hammering the geo API on every location update.
-  const _lastPolylineFetch = useRef<{ lat: number; lng: number } | null>(null);
-  useEffect(() => {
-    if (!providerCoords || !customerCoords) return;
-    const prev = _lastPolylineFetch.current;
-    // Only re-fetch if moved > 50 m (avoids redundant API calls while stationary)
-    if (prev) {
-      const d = getDistanceKm(prev.lat, prev.lng, providerCoords.latitude, providerCoords.longitude);
-      if (d < 0.05) return;
-    }
-    _lastPolylineFetch.current = { lat: providerCoords.latitude, lng: providerCoords.longitude };
-    getDirections(
-      providerCoords.latitude,
-      providerCoords.longitude,
-      customerCoords.lat,
-      customerCoords.lng,
-    ).then((result) => {
-      if (result.polyline.length >= 2) setRoadPolyline(result.polyline);
-      if (result.durationMin !== null) setRouteEtaMin(result.durationMin);
-    }).catch(() => undefined);
-  }, [providerCoords?.latitude, providerCoords?.longitude, customerCoords]);
+  const { polyline: roadPolyline, distanceKm: providerDistanceKm, durationMin: routeEtaMin } = useRoadRoute(
+    providerCoords?.latitude,
+    providerCoords?.longitude,
+    customerCoords?.lat,
+    customerCoords?.lng,
+  );
 
   const handleOpenLocation = async () => {
     if (!booking) return;
@@ -1045,23 +1016,17 @@ export default function JobDetailScreen() {
                       label: "Your live GPS",
                     }] : []),
                   ]}
-                  polyline={
-                    roadPolyline.length >= 2
-                      ? roadPolyline
-                      : providerCoords
-                        ? [
-                            { latitude: providerCoords.latitude, longitude: providerCoords.longitude },
-                            { latitude: customerCoords.lat, longitude: customerCoords.lng },
-                          ]
-                        : []
-                  }
+                  polyline={roadPolyline}
                 />
               ) : null}
 
+              {providerCoords && customerCoords && roadPolyline.length < 2 ? (
+                <Text style={[styles.liveInfoLabel, { marginBottom: 8 }]}>Road route unavailable</Text>
+              ) : null}
               {/* Compact stats row */}
               <View style={styles.liveInfoRow}>
                 <View style={styles.liveInfoBox}>
-                  <Text style={styles.liveInfoLabel}>Distance to site</Text>
+                  <Text style={styles.liveInfoLabel}>Road distance</Text>
                   <Text style={styles.liveInfoValue}>
                     {providerDistanceKm != null ? `${providerDistanceKm.toFixed(1)} km` : "--"}
                   </Text>
@@ -1069,7 +1034,7 @@ export default function JobDetailScreen() {
                 <View style={styles.liveInfoBox}>
                   <Text style={styles.liveInfoLabel}>ETA</Text>
                   <Text style={styles.liveInfoValue}>
-                    {routeEtaMin != null ? `~${routeEtaMin} min` : providerDistanceKm != null ? `~${Math.round(providerDistanceKm * 3)} min` : "--"}
+                    {routeEtaMin != null ? `~${Math.round(routeEtaMin)} min` : "--"}
                   </Text>
                 </View>
                 <View style={styles.liveInfoBox}>
