@@ -15,6 +15,7 @@ import {
   isBiometricEnabled,
 } from "@/services/biometric";
 import { apiErrorToMessage } from "@/lib/apiError";
+import { resolveSignInProfile } from "@/lib/signInProfile";
 import { getDeviceId } from "@/services/deviceIdentity";
 import { getSecureItem, removeSecureItem, setSecureItem } from "@/services/secureSessionStorage";
 import { getFastForegroundLocation } from "@/services/location";
@@ -508,8 +509,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await setRefreshToken(res.refreshToken || null, remember);
       const savedToken = await getToken();
       if (!savedToken) return { success: false, isNewUser: false, error: "Token was not saved on device" };
-      const me = await api.getMe();
-      const rawUser = (me?.user as any) || (res.user as any) || null;
+      const rawUser = await resolveSignInProfile(res.user, role, api.getMe);
       if (!rawUser) return { success: false, isNewUser: false, error: "User profile could not be loaded" };
       const hydrated = await attachSavedProviders(sanitizeUser(rawUser));
       await setSecureItem(SESSION_USER_CACHE_KEY, JSON.stringify(hydrated)).catch(() => undefined);
@@ -560,8 +560,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await setRefreshToken(res.refreshToken || null, remember);
       const savedToken = await getToken();
       if (!savedToken) return { success: false, error: "Token was not saved on device" };
-      const me = await api.getMe();
-      const rawUser = (me?.user as any) || (res.user as any) || null;
+      const rawUser = await resolveSignInProfile(res.user, role, api.getMe);
       if (!rawUser) return { success: false, error: "User profile could not be loaded" };
       const hydrated = await attachSavedProviders(sanitizeUser(rawUser));
       await setSecureItem(SESSION_USER_CACHE_KEY, JSON.stringify(hydrated)).catch(() => undefined);
@@ -581,8 +580,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await setRefreshToken(res.refreshToken || null, remember);
       const savedToken = await getToken();
       if (!savedToken) return { success: false, error: "Token was not saved on device" };
-      const me = await api.getMe();
-      const rawUser = (me?.user as any) || (res.user as any) || null;
+      const rawUser = await resolveSignInProfile(res.user, role, api.getMe);
       if (!rawUser) return { success: false, error: "User profile could not be loaded" };
       const hydrated = await attachSavedProviders(sanitizeUser(rawUser));
       await setSecureItem(SESSION_USER_CACHE_KEY, JSON.stringify(hydrated)).catch(() => undefined);
