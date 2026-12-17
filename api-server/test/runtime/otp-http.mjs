@@ -85,6 +85,16 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
   assert.equal(verifyStatus, 200, verified.code);
   assert.equal(verified.isNewUser, true);
   assert.ok(verified.registrationToken);
+  const validRegistration = {
+    name: "آزمائشی صارف", phone: details.phone, role: "customer",
+    registrationToken: verified.registrationToken, termsAccepted: true, privacyAccepted: true,
+  };
+  assert.equal((await request("register", { ...validRegistration, termsAccepted: "true" }))[0], 400);
+  assert.equal((await request("register", { ...validRegistration, name: ["not text"] }))[0], 400);
+  const [registrationStatus, registration] = await request("register", validRegistration);
+  assert.equal(registrationStatus, 200, JSON.stringify(registration));
+  assert.equal(registration.user.name, validRegistration.name);
+
 
   const { Pool } = createRequire(new URL("../../../lib/db/package.json", import.meta.url))("pg");
   const bcrypt = createRequire(new URL("../../package.json", import.meta.url))("bcryptjs");

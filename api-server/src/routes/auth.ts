@@ -1,3 +1,4 @@
+import { boundedWholeAmount, MAX_HOURLY_OFFER_PKR } from "../domain/bookingAmounts";
 import { parsePlainText } from "../lib/contentSecurity";
 import { UPLOADED_IMAGE_TYPES } from "../lib/uploadContentPolicy";
 import { Router, type Response } from "express";
@@ -798,19 +799,33 @@ router.post("/register", async (req, res) => {
       registrationToken?: string;
     };
 
-    if (!name || !phone || !role) {
+    const displayName = parsePlainText(name, { min: 1, max: 80 });
+    const phoneText = parsePlainText(phone, { min: 1, max: 32 });
+    if (!displayName || !phoneText || !role) {
       res.status(400).json({ error: "Name, phone and role required" });
       return;
     }
 
     // v4.4 — Legal acceptance is mandatory at registration
-    if (!termsAccepted || !privacyAccepted) {
+    if (termsAccepted !== true || privacyAccepted !== true) {
       res.status(400).json({ error: "You must accept the Terms of Service and Privacy Policy to create an account." });
       return;
     }
 
-    const normalizedPhone = cleanPhone(phone);
-    const normalizedEmail = cleanEmail(email);
+    const normalizedPhone = cleanPhone(phoneText);
+    const emailText = parsePlainText(email ?? "", { max: 254 });
+    const normalizedEmail = emailText ? cleanEmail(emailText) : null;
+    if (emailText === null || (emailText && !normalizedEmail)) {
+      return void res.status(400).json({ error: "Enter a valid email address" });
+    }
+    if (password != null && (typeof password !== "string" || Buffer.byteLength(password, "utf8") > 72)) {
+      return void res.status(400).json({ error: "Password must be text and at most 72 bytes" });
+    }
+    if (registrationToken != null && (typeof registrationToken !== "string" || registrationToken.length > 4096)) {
+      return void res.status(400).json({ error: "Invalid registration token" });
+    }
+    const providedReferralCode = parsePlainText(req.body.referralCode ?? "", { max: 40 });
+    if (providedReferralCode === null) return void res.status(400).json({ error: "Invalid referral code" });
     const normalizedRole = cleanRole(role);
 
     if (!normalizedPhone || normalizedPhone.length < 10) {
@@ -839,16 +854,33 @@ router.post("/register", async (req, res) => {
     let normalizedCnic: string | null = null;
     let validatedCnicExpiry: string | null = null;
     let validatedCnicLifetime = false;
+    let providerFatherName: string | null = null;
+    let providerExperience: string | null = null;
+    let providerLocation: string | null = null;
+    let providerRate: number | null = null;
+    let providerServices: string[] = [];
     if (normalizedRole === "provider") {
-      normalizedCnic = String(cnicNumber || "").replace(/\D/g, "");
-      if (!String(fatherName || "").trim() || normalizedCnic.length !== 13) {
+      const cnic = parsePlainText(cnicNumber, { min: 13, max: 17 });
+      normalizedCnic = cnic && /^[0-9-]+$/.test(cnic) ? cnic.replace(/-/g, "") : null;
+      providerFatherName = parsePlainText(fatherName, { min: 1, max: 80 });
+      providerExperience = parsePlainText(experience ?? "", { max: 120 });
+      providerLocation = parsePlainText(location ?? "", { max: 160 });
+      providerRate = boundedWholeAmount(ratePerHour, { min: 1, max: MAX_HOURLY_OFFER_PKR });
+      if (!providerFatherName || normalizedCnic?.length !== 13) {
         res.status(400).json({ error: "Provider father name and a valid 13-digit CNIC are required" });
         return;
       }
-      if (!Array.isArray(services) || services.length === 0) {
+      if (!Array.isArray(services) || services.length === 0 || services.length > 50) {
         res.status(400).json({ error: "Select at least one provider service" });
         return;
       }
+      const serviceNames = services.map((value) => parsePlainText(value, { min: 1, max: 120 }));
+      if (serviceNames.some((value) => value === null) || providerExperience === null || providerLocation === null
+          || (ratePerHour != null && ratePerHour !== 0 && providerRate === null)
+          || (cnicLifetime !== undefined && typeof cnicLifetime !== "boolean")) {
+        return void res.status(400).json({ error: "Check provider services, location, experience, identity and hourly rate" });
+      }
+      providerServices = [...new Set(serviceNames.filter((value): value is string => value !== null))];
       try {
         const cnicValidity = validateDocumentValidity({
           documentType: "cnic_front",
@@ -925,9 +957,8 @@ router.post("/register", async (req, res) => {
 
     // Handle referredBy — if a referral code was provided, look up the referrer
     let referredByUserId: string | null = null;
-    const providedReferralCode = typeof req.body.referralCode === "string" ? req.body.referralCode.trim().toUpperCase() : null;
     if (providedReferralCode) {
-      const referrer = await db.query.usersTable.findFirst({ where: eq(usersTable.referralCode, providedReferralCode) });
+      const referrer = await db.query.usersTable.findFirst({ where: eq(usersTable.referralCode, providedReferralCode.toUpperCase()) });
       if (referrer) {
         referredByUserId = referrer.id;
         // Increment referrer's count (non-fatal)
@@ -950,18 +981,18 @@ router.post("/register", async (req, res) => {
     const newUser = {
       id: newUserId,
       publicId: publicUserId(normalizedRole, newUserId),
-      name: name.trim(),
+      name: displayName,
       phone: normalizedPhone,
       role: normalizedRole,
       email: normalizedEmail,
-      services: Array.isArray(services) ? [...new Set(services.map((value) => String(value).trim()).filter(Boolean))] : [],
-      fatherName: normalizedRole === "provider" ? String(fatherName || "").trim() : null,
+      services: providerServices,
+      fatherName: providerFatherName,
       cnicNumber: normalizedCnic,
       cnicExpiry: normalizedRole === "provider" ? validatedCnicExpiry : null,
       cnicLifetime: normalizedRole === "provider" ? validatedCnicLifetime : false,
-      experience: normalizedRole === "provider" ? String(experience || "").trim() || null : null,
-      location: normalizedRole === "provider" ? String(location || "").trim() || null : null,
-      ratePerHour: normalizedRole === "provider" && Number.isInteger(Number(ratePerHour)) && Number(ratePerHour) > 0 ? Number(ratePerHour) : null,
+      experience: providerExperience || null,
+      location: providerLocation || null,
+      ratePerHour: providerRate,
       password: hashedPassword,
       profileColor: role === "provider" ? "#FF6B1A" : "#1A6EE0",
       isVerified: autoApproved,
