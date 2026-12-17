@@ -28,6 +28,8 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
       NODE_ENV: "production",
       PORT: String(port),
       TRUST_PROXY: "1",
+      INVOICE_VERIFICATION_SECRET: "isolated-ci-invoice-verification-testing-only",
+      PUBLIC_API_BASE_URL: "https://isolated-invoice.example.test",
       OTP_DELIVERY_CHANNELS: "evolution_whatsapp",
       EVOLUTION_API_BASE_URL: `http://127.0.0.1:${transport.address().port}`,
       EVOLUTION_API_KEY: "ci-evolution-only",
@@ -270,7 +272,11 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
     const bookingPath = "/bookings/incentive-billing-job";
     const invoicePath = "/invoices/booking/incentive-billing-job";
     assert.equal((await apiRequest(bookingPath, { device: authDevice, token: signed.payload.token })).status, 200);
-    assert.equal((await apiRequest(invoicePath, { device: authDevice, token: signed.payload.token })).status, 200);
+    const ownedInvoice = await apiRequest(invoicePath, { device: authDevice, token: signed.payload.token });
+    assert.equal(ownedInvoice.status, 200, JSON.stringify(ownedInvoice.payload));
+    assert.ok(ownedInvoice.payload.invoice.verification.qrCodeDataUri.startsWith("data:image/svg+xml;base64,"));
+    const verifyUrl = new URL(ownedInvoice.payload.invoice.verification.verificationUrl);
+    assert.equal(verifyUrl.origin, "https://isolated-invoice.example.test");
     const fixtureCustomer = { token: registration.token, device: "isolated-registration-client" };
     assert.equal((await apiRequest(bookingPath, fixtureCustomer)).status, 403);
     assert.equal((await apiRequest(invoicePath, fixtureCustomer)).status, 403);
