@@ -1,0 +1,98 @@
+name: ATHOO production APK local build
+
+on:
+  push:
+    branches: [build/android-production-apk-2026-12-17]
+    paths: [".github/workflows/android-production-apk-local.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signed-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      APP_ENV: production
+      EXPO_PUBLIC_API_BASE_URL: https://athoo-api.onrender.com
+      API_BASE_URL: https://athoo-api.onrender.com
+      EXPO_PUBLIC_RELEASE_COMMIT_SHA: f317f93a2462cb0b3099186c6dae9d146be2e35e
+      EXPO_NO_TELEMETRY: "1"
+      ATHOO_ANDROID_LOCAL_BUILD: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Test the production login and build source
+        run: node --experimental-strip-types --test api-server/test/mobile-sign-in-profile.test.ts api-server/test/mobile-api-connection-errors.test.ts
+      - name: Verify production API
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 2 --retry-all-errors --max-time 80 "$EXPO_PUBLIC_API_BASE_URL/api/healthz" -o "$RUNNER_TEMP/athoo-health.json"
+          node -e 'const a=require(process.argv[1]); if(a.status!=="ok" || a.release?.environment!=="production" || a.release?.commitSha!==process.env.EXPO_PUBLIC_RELEASE_COMMIT_SHA) process.exit(1);' "$RUNNER_TEMP/athoo-health.json"
+      - name: Prepare Gradle
+        run: |
+          mkdir -p "$HOME/.gradle"
+          cat > "$HOME/.gradle/gradle.properties" <<'GRADLE'
+          org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1536m -XX:+ExitOnOutOfMemoryError -Dfile.encoding=UTF-8
+          org.gradle.workers.max=2
+          reactNativeArchitectures=arm64-v8a,armeabi-v7a
+          GRADLE
+      - name: Verify existing Expo project access
+        working-directory: athoo-app
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EAS_TOKEN }}
+          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$EXPO_TOKEN" || { echo "Existing Expo access token is missing."; exit 1; }
+          test -n "$EAS_PROJECT_ID" || { echo "Existing EAS project ID is missing."; exit 1; }
+          node -e 'const a=require("./app.config.js").expo;if(a.android.package!=="com.athoo26436.athooapp" || a.extra.API_BASE_URL!==process.env.EXPO_PUBLIC_API_BASE_URL || a.extra.eas.projectId!==process.env.EAS_PROJECT_ID) process.exit(1);'
+          npx --yes eas-cli@21 project:info
+      - name: Compile and sign on the GitHub runner
+        working-directory: athoo-app
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EAS_TOKEN }}
+          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
+          EAS_LOCAL_BUILD_WORKINGDIR: ${{ runner.temp }}/athoo-eas-local
+        run: |
+          set -euo pipefail
+          npx --yes eas-cli@21 build --local --platform android --profile production-apk --non-interactive --output "$RUNNER_TEMP/ATHOO-Android-Update.apk"
+      - name: Check release APK and package metadata
+        run: |
+          set -euo pipefail
+          apk="$RUNNER_TEMP/ATHOO-Android-Update.apk"
+          build_tools="$(find "$ANDROID_HOME/build-tools" -name apksigner -printf '%h\n' | sort -V | tail -n1)"
+          "$build_tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/athoo-apk-signature.txt"
+          if grep -Eiq 'CN=Android Debug|fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c' "$RUNNER_TEMP/athoo-apk-signature.txt"; then
+            echo "The APK has a debug certificate"; exit 1
+          fi
+          "$build_tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/athoo-apk-badging.txt"
+          grep -E "^package: name='com\.athoo26436\.athooapp' versionCode='[1-9][0-9]*'" "$RUNNER_TEMP/athoo-apk-badging.txt"
+          grep -Ei 'certificate SHA-256 digest' "$RUNNER_TEMP/athoo-apk-signature.txt"
+          python3 - "$apk" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              bundle = apk.read("assets/index.android.bundle")
+              assert b"https://athoo-api.onrender.com" in bundle
+              assert b"athoo-android-verification.onrender.com" not in bundle
+          PY
+          sha256sum "$apk"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ATHOO-Android-Update
+          path: ${{ runner.temp }}/ATHOO-Android-Update.apk
+          if-no-files-found: error
