@@ -35,7 +35,7 @@ export function PaymentAccountsPage() {
     mutationFn: (payload: Partial<Account> & { id?: string }) => {
       const { id, ...body } = payload;
       return id
-        ? api(`/api/admin/payments/accounts/${id}`, { method: "PATCH", body: JSON.stringify(body) })
+        ? api(`/api/admin/payments/accounts/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) })
         : api(`/api/admin/payments/accounts`, { method: "POST", body: JSON.stringify(body) });
     },
     onSuccess: () => {
@@ -47,8 +47,12 @@ export function PaymentAccountsPage() {
   });
 
   const remove = useMutation({
-    mutationFn: (id: string) => api(`/api/admin/payments/accounts/${id}`, { method: "DELETE" }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["admin", "payment-accounts"] }),
+    mutationFn: (id: string) => api(`/api/admin/payments/accounts/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    onSuccess: () => {
+      setConfirmDeleteId(null);
+      qc.invalidateQueries({ queryKey: ["admin", "payment-accounts"] });
+    },
+    onError: (error: Error) => toast({ title: "Could not remove account", description: error.message, variant: "destructive" }),
   });
 
   const accounts = data?.accounts ?? [];
@@ -95,14 +99,14 @@ export function PaymentAccountsPage() {
                       {a.isActive ? "Active" : "Inactive"}
                     </span>
                   </div>
-                  {a.bankName && <p className="text-sm text-slate-500">{a.bankName}</p>}
+                  {a.bankName && <p className="text-sm text-slate-500 break-words">{a.bankName}</p>}
                 </div>
               </div>
               <div className="flex items-center gap-1">
                 <button onClick={() => { setEditing(a); setShowForm(true); }} className="p-2 text-slate-500 hover:bg-slate-100 rounded-lg"><Pencil size={16} /></button>
                 {confirmDeleteId === a.id ? (
                   <span className="inline-flex items-center gap-1">
-                    <button onClick={() => { remove.mutate(a.id); setConfirmDeleteId(null); }} className="px-2 py-1 text-xs bg-red-600 text-white rounded-lg hover:bg-red-700">Confirm</button>
+                    <button onClick={() => remove.mutate(a.id)} disabled={remove.isPending} className="px-2 py-1 text-xs bg-red-600 text-white rounded-lg hover:bg-red-700">Confirm</button>
                     <button onClick={() => setConfirmDeleteId(null)} className="px-2 py-1 text-xs text-slate-500 hover:bg-slate-100 rounded-lg">Cancel</button>
                   </span>
                 ) : (
@@ -111,9 +115,9 @@ export function PaymentAccountsPage() {
               </div>
             </div>
             <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
-              <div><div className="text-xs text-slate-500">Title</div><div className="text-slate-800">{a.accountTitle}</div></div>
-              <div><div className="text-xs text-slate-500">Number</div><div className="text-slate-800 font-mono">{a.accountNumber}</div></div>
-              {a.iban && <div className="col-span-2"><div className="text-xs text-slate-500">IBAN</div><div className="text-slate-800 font-mono text-xs">{a.iban}</div></div>}
+              <div><div className="text-xs text-slate-500">Title</div><div className="text-slate-800 break-words">{a.accountTitle}</div></div>
+              <div><div className="text-xs text-slate-500">Number</div><div className="text-slate-800 font-mono break-all">{a.accountNumber}</div></div>
+              {a.iban && <div className="col-span-2"><div className="text-xs text-slate-500">IBAN</div><div className="text-slate-800 font-mono text-xs break-all">{a.iban}</div></div>}
               {a.instructions && <div className="col-span-2"><div className="text-xs text-slate-500">Instructions</div><div className="text-slate-700 text-sm">{a.instructions}</div></div>}
               {a.qrCodeUrl && <div className="col-span-2"><div className="text-xs text-slate-500 mb-2">Payment QR code</div><StorageImage objectPath={a.qrCodeUrl} alt={`${a.label} payment QR code`} className="h-40 w-40 rounded-lg border border-slate-200 object-contain bg-white p-2" /></div>}
             </div>

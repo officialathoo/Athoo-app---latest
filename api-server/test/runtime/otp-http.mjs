@@ -415,6 +415,16 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
     const ownedInvoice = await apiRequest(invoicePath, { device: authDevice, token: signed.payload.token });
     assert.equal(ownedInvoice.status, 200, JSON.stringify(ownedInvoice.payload));
     assert.ok(ownedInvoice.payload.invoice.verification.qrCodeDataUri.startsWith("data:image/svg+xml;base64,"));
+    const adminQrRoute = `/admin/invoices/${ownedInvoice.payload.invoice.id}/verification`;
+    const adminInvoiceQr = await apiRequest(adminQrRoute, { device, token: admin.payload.token });
+    assert.equal(adminInvoiceQr.status, 200);
+    assert.deepEqual(adminInvoiceQr.payload.verification, ownedInvoice.payload.invoice.verification);
+    assert.equal((await apiRequest(adminQrRoute, { device: authDevice, token: signed.payload.token })).status, 403);
+    const invalidPaymentAccount = await apiRequest("/admin/payments/accounts", {
+      device, token: admin.payload.token,
+      body: { label: "Example account", accountTitle: "Example", accountNumber: "https://example.test" },
+    });
+    assert.equal(invalidPaymentAccount.status, 400);
     const verifyUrl = new URL(ownedInvoice.payload.invoice.verification.verificationUrl);
     assert.equal(verifyUrl.origin, "https://isolated-invoice.example.test");
     const fixtureCustomer = { token: registration.token, device: "isolated-registration-client" };

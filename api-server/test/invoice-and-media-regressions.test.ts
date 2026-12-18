@@ -30,3 +30,15 @@ test("legacy image keys resolve to the same protected object reference", () => {
   assert.equal(normalizeStoredMediaPath("https://example.test/avatar.png"), "https://example.test/avatar.png");
   assert.equal(normalizeStoredMediaPath(null), "");
 });
+
+test("payment account fields reject external destinations and preserve ordinary bank details", async () => {
+  const { paymentAccountTextFields } = await import("../src/domain/paymentAccountFields.ts");
+  const ordinary = {
+    label: "Bank transfer", accountTitle: "Athoo Services", accountNumber: "0000 1234",
+    iban: "PK00 BANK 0000 1234", instructions: "Share receipt after transfer.\nInclude your reference.",
+  };
+  assert.deepEqual(paymentAccountTextFields(ordinary, true), { values: ordinary });
+  assert.deepEqual(paymentAccountTextFields({ accountNumber: "https://example.test" }, false), { invalid: "accountNumber" });
+  assert.deepEqual(paymentAccountTextFields({ instructions: "Open suspicious.onion" }, false), { invalid: "instructions" });
+  assert.deepEqual(paymentAccountTextFields({ ...ordinary, label: ["bank"] }, true), { invalid: "label" });
+});

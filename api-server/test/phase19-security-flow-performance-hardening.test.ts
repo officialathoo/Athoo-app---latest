@@ -129,7 +129,7 @@ test("invoice verification is signed, rate-limited, non-PII and rendered as a re
   assert.match(route, /frame-ancestors 'none'/);
   assert.match(app, /INVOICE_VERIFY_RATE_LIMIT_MAX/);
   assert.match(pdf, /qrCodeDataUri/);
-  assert.match(pdf, /official Athoo system|official Athoo verification/i);
+  assert.match(pdf, /Scan to verify/i);
   assert.doesNotMatch(route, /customerName:\s*invoice\.customerName/);
   assert.doesNotMatch(route, /address:\s*invoice\.address/);
 });

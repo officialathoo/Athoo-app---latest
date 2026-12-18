@@ -28,6 +28,7 @@ import {
   requirePermission,
   type AuthRequest,
 } from "../middlewares/auth";
+import { paymentAccountTextFields } from "../domain/paymentAccountFields";
 import { canReviewCommissionPayment } from "../domain/financialPolicy";
 
 const router = Router();
@@ -158,11 +159,9 @@ adminRouter.get("/accounts", requirePermission("finance.read"), async (_req, res
 
 adminRouter.post("/accounts", requirePermission("finance.write"), async (req: AuthRequest, res) => {
   try {
-    const { label, bankName, accountTitle, accountNumber, iban, instructions, qrCodeUrl, isActive, sortOrder } =
-      req.body ?? {};
-    if (!label || !accountTitle || !accountNumber) {
-      return res.status(400).json({ error: "label, accountTitle, accountNumber are required" });
-    }
+    const { qrCodeUrl, isActive, sortOrder } = req.body ?? {};
+    const parsed = paymentAccountTextFields(req.body ?? {}, true);
+    if (!parsed.values) return res.status(400).json({ error: `Invalid payment account field: ${parsed.invalid}. Enter text without links.` });
     const normalizedQrCodeUrl = normalizeStoredObjectPath(qrCodeUrl);
     if (normalizedQrCodeUrl && !(await isCleanOwnedUploadObjectPath(normalizedQrCodeUrl, req.user!.userId, ["shared"]))) {
       return res.status(400).json({ error: "QR code must be uploaded through the admin Athoo storage uploader" });
@@ -170,12 +169,10 @@ adminRouter.post("/accounts", requirePermission("finance.write"), async (req: Au
     const newId = id();
     await db.insert(paymentAccountsTable).values({
       id: newId,
-      label: String(label).trim(),
-      bankName: bankName ? String(bankName).trim() : null,
-      accountTitle: String(accountTitle).trim(),
-      accountNumber: String(accountNumber).trim(),
-      iban: iban ? String(iban).trim() : null,
-      instructions: instructions ? String(instructions) : null,
+      ...parsed.values,
+      label: parsed.values.label!,
+      accountTitle: parsed.values.accountTitle!,
+      accountNumber: parsed.values.accountNumber!,
       qrCodeUrl: normalizedQrCodeUrl || null,
       isActive: isActive !== false,
       sortOrder: Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : 0,
@@ -206,15 +203,10 @@ adminRouter.patch("/accounts/:id", requirePermission("finance.write"), async (re
       where: eq(paymentAccountsTable.id, req.params.id),
     });
     if (!acct) return res.status(404).json({ error: "Account not found" });
-    const patch: Record<string, unknown> = { updatedAt: new Date() };
-    const { label, bankName, accountTitle, accountNumber, iban, instructions, qrCodeUrl, isActive, sortOrder } =
-      req.body ?? {};
-    if (typeof label === "string" && label.trim()) patch.label = label.trim();
-    if (typeof bankName === "string") patch.bankName = bankName.trim() || null;
-    if (typeof accountTitle === "string" && accountTitle.trim()) patch.accountTitle = accountTitle.trim();
-    if (typeof accountNumber === "string" && accountNumber.trim()) patch.accountNumber = accountNumber.trim();
-    if (typeof iban === "string") patch.iban = iban.trim() || null;
-    if (typeof instructions === "string") patch.instructions = instructions;
+    const { qrCodeUrl, isActive, sortOrder } = req.body ?? {};
+    const parsed = paymentAccountTextFields(req.body ?? {}, false);
+    if (!parsed.values) return res.status(400).json({ error: `Invalid payment account field: ${parsed.invalid}. Enter text without links.` });
+    const patch: Record<string, unknown> = { ...parsed.values, updatedAt: new Date() };
     if (qrCodeUrl === null || qrCodeUrl === "") patch.qrCodeUrl = null;
     if (typeof qrCodeUrl === "string" && qrCodeUrl.trim()) {
       const normalizedQrCodeUrl = normalizeStoredObjectPath(qrCodeUrl);

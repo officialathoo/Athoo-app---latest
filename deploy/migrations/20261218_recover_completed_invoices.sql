@@ -37,5 +37,6 @@ SELECT
   job_started_at, job_completed_at, price, COALESCE(visit_charge, 0), 0,
   customer_discount_amount, customer_discount_amount,
   (price::bigint + COALESCE(visit_charge, 0) - customer_discount_amount)::integer,
-  commission_amount, commission_discount_amount, provider_amount, 'issued'
+  commission_amount, commission_discount_amount, provider_amount,
+  CASE WHEN payment_status IN ('paid', 'received') THEN 'paid' ELSE 'issued' END
 FROM numbered;
