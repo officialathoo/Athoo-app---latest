@@ -18,14 +18,17 @@ test("storage verifies actual objects and callers declare private evidence scope
   const storage = readRepo("api-server/src/routes/storage.ts");
   assert.match(storage, /actualPolicyError = validateUploadPolicy/);
   assert.match(storage, /size: metadata\.contentLength/);
-  assert.match(storage, /await provider\.deleteObject\(objectPath\)/);
+  const missingRecord = storage.slice(storage.indexOf("if (!record) {"), storage.indexOf("securityRecordPath = record.objectPath;"));
+  assert.ok(missingRecord.includes("UPLOAD_NOT_REGISTERED"));
+  assert.doesNotMatch(missingRecord, /deleteObject|deleteTemporaryUploadObjects/);
+  assert.match(storage, /deleteTemporaryUploadObjects\(provider, \[record.quarantinePath, record.scanPath\], req\)/);
   assert.match(storage, /scope\?: "private" \| "shared"/);
   for (const file of [
     "athoo-app/components/screens/ContactSupportScreen.tsx",
     "athoo-app/app/auth/provider-register.tsx",
     "athoo-app/app/(provider)/verification-documents.tsx",
-    "athoo-app/app/(customer)/subscription.tsx",
-    "athoo-app/app/(provider)/subscription.tsx",
+    "athoo-app/components/screens/SubscriptionScreen.tsx",
+    "athoo-app/components/screens/SubscriptionScreen.tsx",
     "athoo-app/app/(provider)/pay-commission.tsx",
   ]) {
     assert.match(readRepo(file), /"private"/);
@@ -78,7 +81,7 @@ test("print and spreadsheet exports neutralize injected content", () => {
   const leads = readRepo("api-server/src/routes/leads.ts");
   assert.match(invoices, /escapeHtml\(inv\.customerName\)/);
   assert.match(invoices, /document\.createElement\("iframe"\)/);
-  assert.match(invoices, /frame\.srcdoc = buildInvoiceHtml\(inv\)/);
+  assert.match(invoices, /frame\.srcdoc = buildInvoiceHtml\(inv, verification\.qrCodeDataUri, publicSettings\?\.settings\)/);
   assert.doesNotMatch(invoices, /<script>window\.onload/);
   assert.match(csv, /\[=\+@-\]/);
   assert.match(leads, /csvCell/);

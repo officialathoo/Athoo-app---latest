@@ -49,7 +49,7 @@ export interface SendEmailResult {
   errorCode?: string;
 }
 
-let transporter: nodemailer.Transporter | null = null;
+let transporter: ReturnType<typeof nodemailer.createTransport> | null = null;
 let transporterFingerprint = "";
 let missingConfigurationLogged = false;
 
@@ -164,7 +164,7 @@ export async function getRuntimeEmailConfigurationStatus(): Promise<EmailProvide
   return getEmailConfigurationStatus(runtimeProviderValue(runtime.enabled, runtime.emailProvider));
 }
 
-function getTransport(providerOverride = ""): nodemailer.Transporter | null {
+function getTransport(providerOverride = ""): ReturnType<typeof nodemailer.createTransport> | null {
   if (resolveEmailProvider(providerOverride) !== "smtp") return null;
   const smtp = getSmtpConfig();
   const status = getEmailConfigurationStatus(providerOverride);

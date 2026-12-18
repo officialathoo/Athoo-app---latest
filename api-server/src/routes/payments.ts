@@ -1,4 +1,10 @@
-import { isOwnedUploadObjectPath, normalizeStoredObjectPath } from "../lib/storageSecurity";
+import { UPLOADED_IMAGE_TYPES } from "../lib/uploadContentPolicy";
+import { parsePlainText } from "../lib/contentSecurity";
+import { boundedWholeAmount } from "../domain/bookingAmounts";
+import { commissionThresholdMask, providerCommissionLimit } from "../domain/commissionDeadline";
+import { commissionBlockCleared } from "../domain/commissionDeadline";
+import { normalizeStoredObjectPath } from "../lib/storageSecurity";
+import { isCleanOwnedUploadObjectPath } from "../lib/verifiedUploads";
 import { Router } from "express";
 import { logger } from "../lib/logger";
 import crypto from "crypto";
@@ -7,6 +13,7 @@ import { notifyUser } from "../lib/notifications";
 import { createAdminNotification } from "../lib/adminNotifications";
 import { db } from "@workspace/db";
 import {
+  bookingPromoReimbursementsTable,
   commissionPaymentsTable,
   paymentAccountsTable,
   usersTable,
@@ -16,19 +23,19 @@ import {
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import {
   requireAuth,
+  requireAuthAllowCommissionRecovery,
   requireAdmin,
   requirePermission,
   type AuthRequest,
 } from "../middlewares/auth";
+import { paymentAccountTextFields } from "../domain/paymentAccountFields";
 import { canReviewCommissionPayment } from "../domain/financialPolicy";
 
 const router = Router();
 const id = () => crypto.randomUUID();
 
-router.use(requireAuth);
-
 // LIST active payment accounts (any logged-in user can see where to pay)
-router.get("/accounts", async (_req, res) => {
+router.get("/accounts", requireAuthAllowCommissionRecovery, async (_req, res) => {
   const rows = await db
     .select()
     .from(paymentAccountsTable)
@@ -38,7 +45,7 @@ router.get("/accounts", async (_req, res) => {
 });
 
 // LIST my commission payments
-router.get("/me", async (req: AuthRequest, res) => {
+router.get("/me", requireAuthAllowCommissionRecovery, async (req: AuthRequest, res) => {
   const providerId = req.user!.userId;
   const [rows, provider, reservedRows] = await Promise.all([
     db.select().from(commissionPaymentsTable)
@@ -59,30 +66,43 @@ router.get("/me", async (req: AuthRequest, res) => {
   });
 });
 
+router.get("/promo-reimbursements", requireAuthAllowCommissionRecovery, async (req: AuthRequest, res) => {
+  if (req.user!.role !== "provider") return res.status(403).json({ error: "Provider account required" });
+  try {
+    const rows = await db.select({
+      status: bookingPromoReimbursementsTable.status,
+      amount: sql<number>`coalesce(sum(${bookingPromoReimbursementsTable.amount}), 0)`,
+    }).from(bookingPromoReimbursementsTable).where(eq(bookingPromoReimbursementsTable.providerId, req.user!.userId))
+      .groupBy(bookingPromoReimbursementsTable.status);
+    return res.json({ promoReimbursements: Object.fromEntries(rows.map(row => [row.status, Number(row.amount)])) });
+  } catch (error) {
+    logger.error({ err: error }, "provider promo reimbursements failed");
+    return res.status(500).json({ error: "Failed to load promo reimbursements" });
+  }
+});
+
 // SUBMIT a new commission payment
-router.post("/", async (req: AuthRequest, res) => {
+router.post("/", requireAuthAllowCommissionRecovery, async (req: AuthRequest, res) => {
   try {
     if (req.user!.role !== "provider") {
       return res.status(403).json({ error: "Only providers can submit commission payments" });
     }
     const providerId = req.user!.userId;
-    const amount = Number(req.body?.amount);
-    const accountId = String(req.body?.accountId || "").trim();
-    const reference = String(req.body?.reference || "").trim();
+    const amount = boundedWholeAmount(req.body?.amount, { min: 1, max: 2_147_483_647 });
+    const accountId = parsePlainText(req.body?.accountId, { min: 1, max: 120 });
+    const reference = parsePlainText(req.body?.reference, { min: 1, max: 120 });
     const screenshotUrl = normalizeStoredObjectPath(req.body?.screenshotUrl);
-    const note = String(req.body?.note || "").trim() || null;
-    const clientRequestId = String(req.body?.clientRequestId || "").trim();
+    const note = parsePlainText(req.body?.note ?? "", { min: 0, max: 500, multiline: true });
+    const clientRequestId = parsePlainText(req.body?.clientRequestId, { min: 1, max: 120 });
 
-    if (!Number.isInteger(amount) || amount <= 0) return res.status(400).json({ error: "Amount must be a positive whole number" });
+    if (amount === null) return res.status(400).json({ error: "Amount must be a positive whole number" });
     if (!clientRequestId || clientRequestId.length > 120) return res.status(400).json({ error: "A valid client request ID is required" });
     if (!accountId) return res.status(400).json({ error: "Payment account is required" });
     if (!reference || reference.length > 120) return res.status(400).json({ error: "Transaction reference is required" });
     if (!screenshotUrl) return res.status(400).json({ error: "Payment screenshot is required" });
-    if (!isOwnedUploadObjectPath(screenshotUrl, providerId, ["private"])) return res.status(400).json({ error: "Payment screenshot must be uploaded through your private Athoo storage" });
-    if (note && note.length > 500) return res.status(400).json({ error: "Note must be 500 characters or fewer" });
-
-    const account = await db.query.paymentAccountsTable.findFirst({ where: and(eq(paymentAccountsTable.id, accountId), eq(paymentAccountsTable.isActive, true)) });
-    if (!account) return res.status(400).json({ error: "Selected payment account is not active" });
+    // Enforce both ownership and a completed clean malware scan before accepting evidence.
+    if (!(await isCleanOwnedUploadObjectPath(screenshotUrl, providerId, ["private"], UPLOADED_IMAGE_TYPES))) return res.status(400).json({ error: "Payment screenshot must be uploaded through your private Athoo storage and pass security scanning before use" });
+    if (note === null) return res.status(400).json({ error: "Note must be 500 characters or fewer" });
 
     const result = await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT id FROM users WHERE id = ${providerId} FOR UPDATE`);
@@ -90,6 +110,11 @@ router.post("/", async (req: AuthRequest, res) => {
         where: and(eq(commissionPaymentsTable.providerId, providerId), eq(commissionPaymentsTable.clientRequestId, clientRequestId)),
       });
       if (existing) return { existing };
+      const [account] = await tx.select({ id: paymentAccountsTable.id })
+        .from(paymentAccountsTable)
+        .where(and(eq(paymentAccountsTable.id, accountId), eq(paymentAccountsTable.isActive, true)))
+        .for("share");
+      if (!account) return { error: "Selected payment account is not active" };
       const provider = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, providerId) });
       if (!provider) throw new Error("PROVIDER_NOT_FOUND");
       const [reserved] = await tx.select({ total: sql<number>`COALESCE(SUM(${commissionPaymentsTable.amount}), 0)` })
@@ -99,7 +124,7 @@ router.post("/", async (req: AuthRequest, res) => {
       if (amount > available) return { error: `Amount exceeds commission available for submission (Rs. ${available})`, available };
       const paymentId = id();
       const [payment] = await tx.insert(commissionPaymentsTable).values({
-        id: paymentId, providerId, amount, accountId, reference, screenshotUrl, note,
+        id: paymentId, providerId, amount, accountId, reference, screenshotUrl, note: note || null,
         clientRequestId, status: "pending",
       }).returning();
       return { payment, providerName: provider.name };
@@ -136,24 +161,20 @@ adminRouter.get("/accounts", requirePermission("finance.read"), async (_req, res
 
 adminRouter.post("/accounts", requirePermission("finance.write"), async (req: AuthRequest, res) => {
   try {
-    const { label, bankName, accountTitle, accountNumber, iban, instructions, qrCodeUrl, isActive, sortOrder } =
-      req.body ?? {};
-    if (!label || !accountTitle || !accountNumber) {
-      return res.status(400).json({ error: "label, accountTitle, accountNumber are required" });
-    }
+    const { qrCodeUrl, isActive, sortOrder } = req.body ?? {};
+    const parsed = paymentAccountTextFields(req.body ?? {}, true);
+    if (!parsed.values) return res.status(400).json({ error: `Invalid payment account field: ${parsed.invalid}. Enter text without links.` });
     const normalizedQrCodeUrl = normalizeStoredObjectPath(qrCodeUrl);
-    if (normalizedQrCodeUrl && !isOwnedUploadObjectPath(normalizedQrCodeUrl, req.user!.userId, ["shared"])) {
+    if (normalizedQrCodeUrl && !(await isCleanOwnedUploadObjectPath(normalizedQrCodeUrl, req.user!.userId, ["shared"], UPLOADED_IMAGE_TYPES))) {
       return res.status(400).json({ error: "QR code must be uploaded through the admin Athoo storage uploader" });
     }
     const newId = id();
     await db.insert(paymentAccountsTable).values({
       id: newId,
-      label: String(label).trim(),
-      bankName: bankName ? String(bankName).trim() : null,
-      accountTitle: String(accountTitle).trim(),
-      accountNumber: String(accountNumber).trim(),
-      iban: iban ? String(iban).trim() : null,
-      instructions: instructions ? String(instructions) : null,
+      ...parsed.values,
+      label: parsed.values.label!,
+      accountTitle: parsed.values.accountTitle!,
+      accountNumber: parsed.values.accountNumber!,
       qrCodeUrl: normalizedQrCodeUrl || null,
       isActive: isActive !== false,
       sortOrder: Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : 0,
@@ -184,22 +205,19 @@ adminRouter.patch("/accounts/:id", requirePermission("finance.write"), async (re
       where: eq(paymentAccountsTable.id, req.params.id),
     });
     if (!acct) return res.status(404).json({ error: "Account not found" });
-    const patch: Record<string, unknown> = { updatedAt: new Date() };
-    const { label, bankName, accountTitle, accountNumber, iban, instructions, qrCodeUrl, isActive, sortOrder } =
-      req.body ?? {};
-    if (typeof label === "string" && label.trim()) patch.label = label.trim();
-    if (typeof bankName === "string") patch.bankName = bankName.trim() || null;
-    if (typeof accountTitle === "string" && accountTitle.trim()) patch.accountTitle = accountTitle.trim();
-    if (typeof accountNumber === "string" && accountNumber.trim()) patch.accountNumber = accountNumber.trim();
-    if (typeof iban === "string") patch.iban = iban.trim() || null;
-    if (typeof instructions === "string") patch.instructions = instructions;
+    const { qrCodeUrl, isActive, sortOrder } = req.body ?? {};
+    const parsed = paymentAccountTextFields(req.body ?? {}, false);
+    if (!parsed.values) return res.status(400).json({ error: `Invalid payment account field: ${parsed.invalid}. Enter text without links.` });
+    const patch: Record<string, unknown> = { ...parsed.values, updatedAt: new Date() };
     if (qrCodeUrl === null || qrCodeUrl === "") patch.qrCodeUrl = null;
     if (typeof qrCodeUrl === "string" && qrCodeUrl.trim()) {
       const normalizedQrCodeUrl = normalizeStoredObjectPath(qrCodeUrl);
-      if (!isOwnedUploadObjectPath(normalizedQrCodeUrl, req.user!.userId, ["shared"])) {
-        return res.status(400).json({ error: "QR code must be uploaded through the admin Athoo storage uploader" });
+      if (normalizedQrCodeUrl !== acct.qrCodeUrl) {
+        if (!(await isCleanOwnedUploadObjectPath(normalizedQrCodeUrl, req.user!.userId, ["shared"], UPLOADED_IMAGE_TYPES))) {
+          return res.status(400).json({ error: "Upload a verified image for the payment QR code." });
+        }
+        patch.qrCodeUrl = normalizedQrCodeUrl;
       }
-      patch.qrCodeUrl = normalizedQrCodeUrl;
     }
     if (typeof isActive === "boolean") patch.isActive = isActive;
     if (Number.isFinite(Number(sortOrder))) patch.sortOrder = Number(sortOrder);
@@ -221,22 +239,40 @@ adminRouter.patch("/accounts/:id", requirePermission("finance.write"), async (re
 });
 
 adminRouter.delete("/accounts/:id", requirePermission("finance.write"), async (req: AuthRequest, res) => {
-  const account = await db.query.paymentAccountsTable.findFirst({ where: eq(paymentAccountsTable.id, req.params.id) });
-  if (!account) return res.status(404).json({ error: "Payment account not found" });
-  if (!account.isActive) return res.json({ success: true, duplicate: true });
-  const activeCount = await db.$count(paymentAccountsTable, eq(paymentAccountsTable.isActive, true));
-  if (Number(activeCount) <= 1) return res.status(409).json({ error: "At least one active payment account is required" });
-  await db.update(paymentAccountsTable).set({ isActive: false, updatedAt: new Date() }).where(eq(paymentAccountsTable.id, account.id));
-  const adminUser = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
-  await db.insert(auditLogTable).values({
-    id: id(), adminId: req.user!.userId, adminName: adminUser?.name ?? "Admin",
-    action: "payment_account.deactivate", target: "payment_account", targetId: account.id,
-    details: { label: account.label }, ip: req.ip ?? null,
-  });
-  return res.json({ success: true, duplicate: false });
+  try {
+    const accountId = String(req.params.id);
+    const result = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('athoo-payment-account-removal'))`);
+      const [account] = await tx.select().from(paymentAccountsTable)
+        .where(eq(paymentAccountsTable.id, accountId)).for("update");
+      if (!account) return { success: true, duplicate: true, outcome: "deleted" } as const;
+      if (account.isActive && (await tx.$count(paymentAccountsTable, eq(paymentAccountsTable.isActive, true))) <= 1) {
+        return { error: "Activate another payment account before removing the last active account." } as const;
+      }
+      const used = (await tx.$count(commissionPaymentsTable, eq(commissionPaymentsTable.accountId, account.id))) > 0;
+      if (used && !account.isActive) return { success: true, duplicate: true, outcome: "deactivated" } as const;
+      if (used) {
+        await tx.update(paymentAccountsTable).set({ isActive: false, updatedAt: new Date() }).where(eq(paymentAccountsTable.id, account.id));
+      } else {
+        await tx.delete(paymentAccountsTable).where(eq(paymentAccountsTable.id, account.id));
+      }
+      const adminUser = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
+      await tx.insert(auditLogTable).values({
+        id: id(), adminId: req.user!.userId, adminName: adminUser?.name ?? "Admin",
+        action: used ? "payment_account.deactivate" : "payment_account.delete",
+        target: "payment_account", targetId: account.id,
+        details: { label: account.label }, ip: req.ip ?? null,
+      });
+      return { success: true, duplicate: false, outcome: used ? "deactivated" : "deleted" } as const;
+    });
+    return "error" in result ? res.status(409).json(result) : res.json(result);
+  } catch (error) {
+    logger.error({ err: error }, "payments.account.delete error");
+    return res.status(500).json({ error: "Failed to remove account" });
+  }
 });
 
-// Commission payments — list/approve/reject
+// Commission payments â€” list/approve/reject
 adminRouter.get("/commission", requirePermission("finance.read"), async (req, res) => {
   const status = String(req.query.status ?? "");
   const where = status ? eq(commissionPaymentsTable.status, status) : undefined;
@@ -277,19 +313,18 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
     });
     if (!provider) return res.status(404).json({ error: "Provider not found" });
 
-    const newPending = Math.max(0, (provider.pendingCommission ?? 0) - pay.amount);
-    const settings = await getPlatformSettings();
-    const commissionLimit = Number(provider.commissionLimit || settings.defaultCommissionLimit || 5000);
-    const shouldUnblock = provider.isBlocked && newPending < commissionLimit;
+    const settings = await getPlatformSettings({ fresh: true });
 
     const adminUser = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
-    await db.transaction(async (tx) => {
+    const shouldUnblock = await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT id FROM users WHERE id = ${provider.id} FOR UPDATE`);
       const lockedProvider = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, provider.id) });
       if (!lockedProvider) throw new Error("PROVIDER_NOT_FOUND");
       const lockedPending = lockedProvider.pendingCommission ?? 0;
-      const lockedNewPending = Math.max(0, lockedPending - pay.amount);
-      const lockedShouldUnblock = lockedProvider.isBlocked && lockedNewPending < commissionLimit;
+      if (pay.amount > lockedPending) throw new Error("COMMISSION_PAYMENT_EXCEEDS_BALANCE");
+      const lockedNewPending = lockedPending - pay.amount;
+      const commissionLimit = providerCommissionLimit(lockedProvider, settings);
+      const lockedShouldUnblock = commissionBlockCleared(lockedProvider, lockedNewPending);
       const changed = await tx
         .update(commissionPaymentsTable)
         .set({
@@ -305,6 +340,7 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
         .update(usersTable)
         .set({
           pendingCommission: lockedNewPending,
+          commissionThresholdMask: lockedProvider.commissionThresholdMask & commissionThresholdMask(lockedNewPending, commissionLimit),
           isBlocked: lockedShouldUnblock ? false : lockedProvider.isBlocked,
           blockedReason: lockedShouldUnblock ? null : lockedProvider.blockedReason,
           lastCommissionPaymentAt: new Date(),
@@ -326,11 +362,12 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
         providerId: provider.id, amount: pay.amount, paymentReference: pay.reference,
         note: pay.note, createdBy: req.user!.userId, occurredAt: new Date(),
       }).onConflictDoNothing({ target: [financeLedgerTable.referenceType, financeLedgerTable.referenceId] });
+      return lockedShouldUnblock;
     });
     // Notify provider in real-time (DB insert + WS emit + push notification)
     await notifyUser({
       userId: provider.id,
-      title: "Payment approved ✅",
+      title: "Payment approved âœ…",
       body: `Your commission payment of Rs ${pay.amount} has been approved.${shouldUnblock ? " Your account has been unblocked." : ""}`,
       type: "commission_payment",
       link: "/provider/pay-commission",
@@ -342,6 +379,9 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
   } catch (e) {
     if (e instanceof Error && e.message === "COMMISSION_PAYMENT_CONFLICT") {
       return res.status(409).json({ error: "Payment was processed by another request" });
+    }
+    if (e instanceof Error && e.message === "COMMISSION_PAYMENT_EXCEEDS_BALANCE") {
+      return res.status(409).json({ error: "This payment exceeds the remaining commission balance. Reconcile it before approval." });
     }
     logger.error({ err: e }, "payments.approve error");
     return res.status(500).json({ error: "Failed to approve payment" });
@@ -372,7 +412,7 @@ adminRouter.post("/commission/:id/reject", requirePermission("finance.write"), a
     // Notify provider in real-time (DB insert + WS emit + push notification)
     await notifyUser({
       userId: pay.providerId,
-      title: "Payment rejected ❌",
+      title: "Payment rejected âŒ",
       body: reason || "Your commission payment was rejected. Please contact support.",
       type: "commission_payment",
       link: "/provider/pay-commission",
@@ -400,4 +440,3 @@ adminRouter.post("/commission/:id/reject", requirePermission("finance.write"), a
 
 export { adminRouter as paymentsAdminRouter };
 export default router;
-

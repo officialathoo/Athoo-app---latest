@@ -10,7 +10,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "doctor": "expo-doctor",
     "export": "expo export --platform all --output-dir dist-export --clear",
-    "export:web": "expo export --platform web --output-dir dist-web --clear"
+    "export:web": "expo export --platform web --output-dir dist-web --clear",
+    "update:preview": "eas update --channel preview --environment preview --auto",
+    "update:production": "eas update --channel production --environment production --auto",
+    "eas-build-post-install": "node ./scripts/prepare-local-android-build.cjs"
   },
   "dependencies": {
     "@config-plugins/react-native-webrtc": "^13.0.0",
@@ -26,6 +29,7 @@
     "expo-av": "~16.0.8",
     "expo-blur": "~15.0.8",
     "expo-constants": "~18.0.13",
+    "expo-crypto": "~15.0.9",
     "expo-file-system": "~19.0.23",
     "expo-font": "~14.0.12",
     "expo-haptics": "~15.0.8",

@@ -55,3 +55,45 @@ test("health endpoints expose safe push diagnostics", () => {
   assert.match(app, /getRuntimePushConfigurationStatus/);
   assert.match(health, /getRuntimePushConfigurationStatus/);
 });
+
+test("Android builds embed the Firebase file for the selected app only", async (t) => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const dir = mkdtempSync(join(tmpdir(), "athoo-firebase-config-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const configPath = fileURLToPath(new URL("../../athoo-app/app.config.js", import.meta.url));
+  const fixture = join(dir, "google-services.json");
+  const run = (file: string) => spawnSync(process.execPath, [
+    "-e", "console.log(JSON.stringify(require(process.argv[1]).expo.android.googleServicesFile ?? null));", configPath,
+  ], {
+    encoding: "utf8",
+    env: { ...process.env, GOOGLE_SERVICES_JSON: file, ANDROID_PACKAGE: "com.athoo.fixture" },
+  });
+
+  const absent = run("");
+  assert.equal(absent.status, 0, absent.stderr);
+  assert.equal(absent.stdout.trim(), "null");
+
+  writeFileSync(fixture, JSON.stringify({
+    project_info: { project_number: "12345" },
+    client: [{ client_info: {
+      android_client_info: { package_name: "com.athoo.fixture" }, mobilesdk_app_id: "1:12345:android:fixture",
+    } }],
+  }));
+  const matched = run(fixture);
+  assert.equal(matched.status, 0, matched.stderr);
+  assert.equal(JSON.parse(matched.stdout), fixture);
+
+  writeFileSync(fixture, JSON.stringify({
+    project_info: { project_number: "12345" },
+    client: [{ client_info: {
+      android_client_info: { package_name: "com.other.fixture" }, mobilesdk_app_id: "1:12345:android:fixture",
+    } }],
+  }));
+  const different = run(fixture);
+  assert.notEqual(different.status, 0);
+  assert.match(different.stderr, /does not match the selected Android package/);
+});

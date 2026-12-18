@@ -33,9 +33,9 @@ test("customer profile corrections cannot bypass verified identity changes", () 
 });
 
 test("customer activity is permission-aware", () => {
-  assert.match(adminRoutes, /hasAdminPermission\(req\.user!, "finance\.read"\)/);
-  assert.match(adminRoutes, /hasAdminPermission\(req\.user!, "audit\.read"\)/);
-  assert.match(adminRoutes, /capabilities:/);
+  assert.match(adminRoutes, /finance: hasAdminPermission\(admin, "finance\.read"\)/);
+  assert.match(adminRoutes, /audit: hasAdminPermission\(admin, "audit\.read"\)/);
+  assert.match(adminRoutes, /const capabilities = userActivityCapabilities\(req\.user!\)/);
   assert.match(activityPage, /data\.capabilities/);
   assert.match(activityPage, /show: caps\.finance/);
   assert.match(activityPage, /show: caps\.audit/);

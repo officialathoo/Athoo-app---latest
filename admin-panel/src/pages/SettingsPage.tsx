@@ -36,17 +36,35 @@ function TestEmailButton() {
   );
 }
 
+const INVOICE_BUSINESS_FIELDS = {
+  name: "Invoice business name",
+  address: "Business address",
+  website: "Website",
+  instagram: "Instagram",
+  facebook: "Facebook",
+  x: "X",
+  whatsapp: "WhatsApp",
+} as const;
+const invoiceBusinessKeys = Object.keys(INVOICE_BUSINESS_FIELDS) as Array<keyof typeof INVOICE_BUSINESS_FIELDS>;
+const emptyInvoiceBusiness = { name: "", address: "", website: "", instagram: "", facebook: "", x: "", whatsapp: "" };
+
 type Form = {
   commissionRate: string;
   defaultCommissionLimit: string;
+  commissionLimitSchedule: Array<{ effectiveAt: string; limit: number }>;
   platformName: string;
   supportPhone: string;
   supportEmail: string;
+  invoiceBusiness: typeof emptyInvoiceBusiness;
   maintenanceMode: boolean;
   defaultVisitCharge: string;
   maxBookingsPerDay: string;
   appVersion: string;
   minBookingNoticeHours: string;
+  bookingBeforeBufferMinutes: string;
+  bookingAfterBufferMinutes: string;
+  bookingMaxAdvanceDays: string;
+  bookingSameDayEnabled: boolean;
   allowGuestBrowsing: boolean;
   providerAutoApprove: boolean;
   bookingCancellationWindowHours: string;
@@ -314,14 +332,20 @@ export function SettingsPage() {
   const [form, setForm] = useState<Form>({
     commissionRate: "10",
     defaultCommissionLimit: "5000",
+    commissionLimitSchedule: [],
     platformName: "Athoo",
     supportPhone: "+92 339 0051068",
     supportEmail: "support@athoo.pk",
+    invoiceBusiness: emptyInvoiceBusiness,
     maintenanceMode: false,
     defaultVisitCharge: "200",
     maxBookingsPerDay: "10",
-    appVersion: "1.0.0",
+    appVersion: "2.0.0",
     minBookingNoticeHours: "1",
+    bookingBeforeBufferMinutes: "60",
+    bookingAfterBufferMinutes: "30",
+    bookingMaxAdvanceDays: "90",
+    bookingSameDayEnabled: true,
     allowGuestBrowsing: true,
     providerAutoApprove: false,
     bookingCancellationWindowHours: "1",
@@ -377,15 +401,21 @@ export function SettingsPage() {
       }
       setForm({
         commissionRate: String(s.commissionRate),
-        defaultCommissionLimit: String(s.defaultCommissionLimit),
+        defaultCommissionLimit: String(s.effectiveCommissionLimit ?? s.defaultCommissionLimit),
+        commissionLimitSchedule: s.commissionLimitSchedule || [],
         platformName: s.platformName || "Athoo",
         supportPhone: s.supportPhone || "+92 339 0051068",
         supportEmail: s.supportEmail || "support@athoo.pk",
+        invoiceBusiness: { ...emptyInvoiceBusiness, ...s.invoiceBusiness },
         maintenanceMode: Boolean(s.maintenanceMode),
         defaultVisitCharge: String(s.defaultVisitCharge ?? 200),
         maxBookingsPerDay: String(s.maxBookingsPerDay ?? 10),
-        appVersion: s.appVersion || "1.0.0",
+        appVersion: s.appVersion || "2.0.0",
         minBookingNoticeHours: String(s.minBookingNoticeHours ?? 1),
+        bookingBeforeBufferMinutes: String(s.bookingBeforeBufferMinutes ?? 60),
+        bookingAfterBufferMinutes: String(s.bookingAfterBufferMinutes ?? 30),
+        bookingMaxAdvanceDays: String(s.bookingMaxAdvanceDays ?? 90),
+        bookingSameDayEnabled: s.bookingSameDayEnabled !== false,
         allowGuestBrowsing: s.allowGuestBrowsing !== false,
         providerAutoApprove: Boolean(s.providerAutoApprove),
         bookingCancellationWindowHours: String(s.bookingCancellationWindowHours ?? 1),
@@ -454,14 +484,20 @@ export function SettingsPage() {
         body: JSON.stringify({
           commissionRate: rate,
           defaultCommissionLimit: limit,
+          commissionLimitSchedule: form.commissionLimitSchedule,
           platformName: form.platformName.trim(),
           supportPhone: form.supportPhone.trim(),
           supportEmail: form.supportEmail.trim(),
+          invoiceBusiness: form.invoiceBusiness,
           maintenanceMode: form.maintenanceMode,
           defaultVisitCharge: Number(form.defaultVisitCharge),
           maxBookingsPerDay: Number(form.maxBookingsPerDay),
           appVersion: form.appVersion.trim(),
           minBookingNoticeHours: Number(form.minBookingNoticeHours),
+          bookingBeforeBufferMinutes: Number(form.bookingBeforeBufferMinutes),
+          bookingAfterBufferMinutes: Number(form.bookingAfterBufferMinutes),
+          bookingMaxAdvanceDays: Number(form.bookingMaxAdvanceDays),
+          bookingSameDayEnabled: form.bookingSameDayEnabled,
           allowGuestBrowsing: form.allowGuestBrowsing,
           providerAutoApprove: form.providerAutoApprove,
           bookingCancellationWindowHours: Number(form.bookingCancellationWindowHours),
@@ -616,7 +652,7 @@ export function SettingsPage() {
         </Field>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <Field label="App Version" hint="Current production release.">
-            <TInput value={form.appVersion} onChange={v => set("appVersion", v)} placeholder="1.0.0" />
+            <TInput value={form.appVersion} onChange={v => set("appVersion", v)} placeholder="2.0.0" />
           </Field>
           <Field label="Maintenance Mode" hint="Immediately blocks all new bookings.">
             <Toggle
@@ -778,13 +814,30 @@ export function SettingsPage() {
           <Field label="Commission Rate" hint={`Deducted from each completed job. Currently ${settings?.commissionRate ?? 0}%.`}>
             <TInput value={form.commissionRate} onChange={v => set("commissionRate", v)} type="number" suffix="%" />
           </Field>
-          <Field label="Commission Due Limit (Rs.)" hint="Providers blocked when dues exceed this.">
+          <Field label="Commission Due Limit (Rs.)" hint="Applies at or above this amount. Provider-specific limits take precedence.">
             <TInput value={form.defaultCommissionLimit} onChange={v => set("defaultCommissionLimit", v)} type="number" prefix="Rs." />
           </Field>
         </div>
+        <Field label="Scheduled Commission Limits" hint="Times use your browser’s time zone. Save settings to confirm changes.">
+          <CommissionScheduleInput changes={form.commissionLimitSchedule} onChange={changes => set("commissionLimitSchedule", changes)} />
+        </Field>
       </Section>
 
-      <Section title="Booking Rules" icon={Clock}>
+      <Section title="Booking & Availability Settings" icon={Clock}>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <Field label="Before Booking Buffer">
+            <BookingBufferInput label="Before booking buffer" value={form.bookingBeforeBufferMinutes} onChange={v => set("bookingBeforeBufferMinutes", v)} />
+          </Field>
+          <Field label="After Booking Buffer">
+            <BookingBufferInput label="After booking buffer" value={form.bookingAfterBufferMinutes} onChange={v => set("bookingAfterBufferMinutes", v)} />
+          </Field>
+          <Field label="Maximum Advance Booking Period">
+            <TInput value={form.bookingMaxAdvanceDays} onChange={v => set("bookingMaxAdvanceDays", v)} type="number" suffix="days" />
+          </Field>
+          <Field label="Same-Day Booking">
+            <Toggle value={form.bookingSameDayEnabled} onChange={v => set("bookingSameDayEnabled", v)} onLabel="On" offLabel="Off" />
+          </Field>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <Field label="Minimum Booking Notice" hint="Earliest booking a customer can place.">
             <TInput value={form.minBookingNoticeHours} onChange={v => set("minBookingNoticeHours", v)} type="number" suffix="hours" />
@@ -829,6 +882,25 @@ export function SettingsPage() {
           </Field>
         </div>
         {canTestEmail && <TestEmailButton />}
+      </Section>
+
+      <Section title="Invoice Business Details" icon={Phone}>
+        <p className="text-sm text-slate-600">New invoice PDFs use these details and the support phone and email above. Leave optional fields blank to omit them.</p>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {invoiceBusinessKeys.map((key) => (
+            <Field key={key} label={INVOICE_BUSINESS_FIELDS[key]}>
+              {key === "address" ? (
+                <textarea rows={2} maxLength={240} value={form.invoiceBusiness.address}
+                  onChange={event => set("invoiceBusiness", { ...form.invoiceBusiness, address: event.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              ) : (
+                <TInput value={form.invoiceBusiness[key]}
+                  onChange={value => set("invoiceBusiness", { ...form.invoiceBusiness, [key]: value })}
+                  type={key === "name" ? "text" : "url"} placeholder={key === "name" ? form.platformName : "https://"} />
+              )}
+            </Field>
+          ))}
+        </div>
       </Section>
 
       <Section title="Broadcast & Service Area" icon={Megaphone}>
@@ -943,5 +1015,69 @@ export function SettingsPage() {
         </button>
       </div>
     </form>
+  );
+}
+
+const bookingBufferPresets = ["15", "30", "45", "60", "90", "120"];
+
+function BookingBufferInput({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+  const [custom, setCustom] = useState(false);
+  const useCustom = custom || !bookingBufferPresets.includes(value);
+  return (
+    <div className="grid gap-2">
+      <select aria-label={label} value={useCustom ? "custom" : value}
+        className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+        onChange={(event) => {
+          setCustom(event.target.value === "custom");
+          if (event.target.value !== "custom") onChange(event.target.value);
+        }}>
+        {bookingBufferPresets.map(minutes => <option key={minutes} value={minutes}>{minutes} minutes</option>)}
+        <option value="custom">Custom minutes</option>
+      </select>
+      {useCustom && <input aria-label={`${label} in minutes`} type="number" min={0} max={1440} step={1}
+        className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+        value={value} onChange={event => onChange(event.target.value)} />}
+    </div>
+  );
+}
+
+function CommissionScheduleInput({ changes, onChange }: {
+  changes: Array<{ effectiveAt: string; limit: number }>;
+  onChange: (changes: Array<{ effectiveAt: string; limit: number }>) => void;
+}) {
+  const [effectiveAt, setEffectiveAt] = useState("");
+  const [amount, setAmount] = useState("");
+  const time = new Date(effectiveAt).getTime();
+  const limit = Number(amount);
+  const allowed = Number.isFinite(time) && time > Date.now() &&
+    Number.isInteger(limit) && limit >= 100 && limit <= 10_000_000 &&
+    !changes.some(change => Date.parse(change.effectiveAt) === time);
+
+  return (
+    <div className="grid gap-3">
+      {changes.map(change => (
+        <div key={change.effectiveAt} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-input px-3 py-2 text-sm">
+          <span>{new Date(change.effectiveAt).toLocaleString()} · Rs. {change.limit.toLocaleString()}</span>
+          {Date.parse(change.effectiveAt) > Date.now() &&
+            <button type="button" className="font-medium text-destructive"
+              onClick={() => onChange(changes.filter(item => item.effectiveAt !== change.effectiveAt))}>Remove</button>}
+        </div>
+      ))}
+      <div className="flex flex-wrap gap-2">
+        <input type="datetime-local" aria-label="Commission limit effective date and time"
+          className="rounded-lg border border-input bg-background px-3 py-2 text-sm"
+          value={effectiveAt} onChange={e => setEffectiveAt(e.target.value)} />
+        <input type="number" min={100} max={10_000_000} step={1} aria-label="Scheduled commission limit in rupees"
+          className="rounded-lg border border-input bg-background px-3 py-2 text-sm"
+          value={amount} onChange={e => setAmount(e.target.value)} placeholder="Limit in rupees" />
+        <button type="button" disabled={!allowed || changes.length >= 50}
+          className="rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50"
+          onClick={() => {
+            onChange([...changes, { effectiveAt: new Date(time).toISOString(), limit }]);
+            setEffectiveAt("");
+            setAmount("");
+          }}>Add schedule</button>
+      </div>
+    </div>
   );
 }

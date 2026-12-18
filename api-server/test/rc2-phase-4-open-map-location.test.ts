@@ -38,7 +38,7 @@ test("geo API uses bounded provider adapters with cache and safe fallbacks", () 
   assert.match(osrm, /router\.project-osrm\.org/);
   assert.match(utils, /AbortController/);
   assert.match(geo, /geoCache/);
-  assert.match(geo, /source: "straight_line"/);
+  assert.match(geo, /polyline: \[\],\s*distanceKm: null,\s*durationMin: null,\s*source: "straight_line"/);
   assert.doesNotMatch(geo, /maps\.googleapis\.com|GOOGLE_KEY/);
   assert.doesNotMatch(readiness, /GOOGLE_MAPS_API_KEY/);
 });

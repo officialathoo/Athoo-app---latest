@@ -1,3 +1,5 @@
+import { EMPTY_INVOICE_BUSINESS, parseInvoiceBusiness, type InvoiceBusiness } from "../domain/invoiceBusiness";
+import { currentCommissionLimit, type CommissionLimitChange } from "../domain/commissionDeadline";
 import crypto from "crypto";
 import { db } from "@workspace/db";
 import { appSettingsTable, usersTable, type User } from "@workspace/db/schema";
@@ -20,14 +22,21 @@ export function bustSettingsCache(): void {
 export type PlatformSettings = {
   commissionRate: number;
   defaultCommissionLimit: number;
+  commissionLimitUpdatedAt?: string;
+  commissionLimitSchedule: CommissionLimitChange[];
   platformName: string;
   supportPhone: string;
   supportEmail: string;
+  invoiceBusiness: InvoiceBusiness;
   maintenanceMode: boolean;
   defaultVisitCharge: number;
   maxBookingsPerDay: number;
   appVersion: string;
   minBookingNoticeHours: number;
+  bookingBeforeBufferMinutes: number;
+  bookingAfterBufferMinutes: number;
+  bookingMaxAdvanceDays: number;
+  bookingSameDayEnabled: boolean;
   allowGuestBrowsing: boolean;
   providerAutoApprove: boolean;
   bookingCancellationWindowHours: number;
@@ -76,14 +85,20 @@ export function generateId(): string {
 export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   commissionRate: 10,
   defaultCommissionLimit: 5000,
+  commissionLimitSchedule: [],
   platformName: "Athoo",
   supportPhone: "+92 339 0051068",
   supportEmail: "support@athoo.pk",
+  invoiceBusiness: EMPTY_INVOICE_BUSINESS,
   maintenanceMode: false,
   defaultVisitCharge: 200,
   maxBookingsPerDay: 10,
-  appVersion: "1.0.0",
+  appVersion: "2.0.0",
   minBookingNoticeHours: 1,
+  bookingBeforeBufferMinutes: 60,
+  bookingAfterBufferMinutes: 30,
+  bookingMaxAdvanceDays: 90,
+  bookingSameDayEnabled: true,
   allowGuestBrowsing: true,
   providerAutoApprove: false,
   bookingCancellationWindowHours: 1,
@@ -121,18 +136,21 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   pushProvider: "environment",
 };
 
-export async function getPlatformSettings(): Promise<PlatformSettings> {
+export async function getPlatformSettings({ fresh = false, reader = db }: {
+  fresh?: boolean;
+  reader?: Pick<typeof db, "query">;
+} = {}): Promise<PlatformSettings> {
   // Return cached value if fresh
-  if (isInProcessCacheEnabled() && _settingsCache && Date.now() - _settingsCache.fetchedAt < SETTINGS_CACHE_TTL_MS) {
+  if (!fresh && isInProcessCacheEnabled() && _settingsCache && Date.now() - _settingsCache.fetchedAt < SETTINGS_CACHE_TTL_MS) {
     return _settingsCache.value;
   }
 
-  const row = await db.query.appSettingsTable.findFirst({
+  const row = await reader.query.appSettingsTable.findFirst({
     where: eq(appSettingsTable.key, SETTINGS_KEY),
   });
 
   if (!row || typeof row.value !== "object" || row.value === null) {
-    await db.insert(appSettingsTable).values({
+    if (reader === db) await db.insert(appSettingsTable).values({
       key: SETTINGS_KEY,
       value: DEFAULT_PLATFORM_SETTINGS,
       updatedAt: new Date(),
@@ -159,14 +177,21 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
   const computed: PlatformSettings = {
     commissionRate: num("commissionRate", DEFAULT_PLATFORM_SETTINGS.commissionRate),
     defaultCommissionLimit: num("defaultCommissionLimit", DEFAULT_PLATFORM_SETTINGS.defaultCommissionLimit),
+    commissionLimitUpdatedAt: typeof v.commissionLimitUpdatedAt === "string" ? v.commissionLimitUpdatedAt : undefined,
+    commissionLimitSchedule: Array.isArray(v.commissionLimitSchedule) ? v.commissionLimitSchedule as CommissionLimitChange[] : [],
     platformName: str("platformName", DEFAULT_PLATFORM_SETTINGS.platformName),
     supportPhone: str("supportPhone", DEFAULT_PLATFORM_SETTINGS.supportPhone),
     supportEmail: str("supportEmail", DEFAULT_PLATFORM_SETTINGS.supportEmail),
+    invoiceBusiness: parseInvoiceBusiness(v.invoiceBusiness) ?? EMPTY_INVOICE_BUSINESS,
     maintenanceMode: bool("maintenanceMode", DEFAULT_PLATFORM_SETTINGS.maintenanceMode),
     defaultVisitCharge: num("defaultVisitCharge", DEFAULT_PLATFORM_SETTINGS.defaultVisitCharge),
     maxBookingsPerDay: num("maxBookingsPerDay", DEFAULT_PLATFORM_SETTINGS.maxBookingsPerDay),
     appVersion: str("appVersion", DEFAULT_PLATFORM_SETTINGS.appVersion),
     minBookingNoticeHours: num("minBookingNoticeHours", DEFAULT_PLATFORM_SETTINGS.minBookingNoticeHours),
+    bookingBeforeBufferMinutes: num("bookingBeforeBufferMinutes", DEFAULT_PLATFORM_SETTINGS.bookingBeforeBufferMinutes),
+    bookingAfterBufferMinutes: num("bookingAfterBufferMinutes", DEFAULT_PLATFORM_SETTINGS.bookingAfterBufferMinutes),
+    bookingMaxAdvanceDays: num("bookingMaxAdvanceDays", DEFAULT_PLATFORM_SETTINGS.bookingMaxAdvanceDays),
+    bookingSameDayEnabled: bool("bookingSameDayEnabled", DEFAULT_PLATFORM_SETTINGS.bookingSameDayEnabled),
     allowGuestBrowsing: bool("allowGuestBrowsing", DEFAULT_PLATFORM_SETTINGS.allowGuestBrowsing),
     providerAutoApprove: bool("providerAutoApprove", DEFAULT_PLATFORM_SETTINGS.providerAutoApprove),
     bookingCancellationWindowHours: num("bookingCancellationWindowHours", DEFAULT_PLATFORM_SETTINGS.bookingCancellationWindowHours),
@@ -240,6 +265,13 @@ function validatePlatformSettings(settings: PlatformSettings): void {
   assertRange("defaultVisitCharge", settings.defaultVisitCharge, 0, 100_000);
   assertRange("maxBookingsPerDay", settings.maxBookingsPerDay, 1, 100);
   assertRange("minBookingNoticeHours", settings.minBookingNoticeHours, 0, 168);
+  assertRange("bookingBeforeBufferMinutes", settings.bookingBeforeBufferMinutes, 0, 1440);
+  if (!Number.isInteger(settings.bookingBeforeBufferMinutes)) throw new PlatformSettingsValidationError("bookingBeforeBufferMinutes must be a whole number");
+  assertRange("bookingAfterBufferMinutes", settings.bookingAfterBufferMinutes, 0, 1440);
+  if (!Number.isInteger(settings.bookingAfterBufferMinutes)) throw new PlatformSettingsValidationError("bookingAfterBufferMinutes must be a whole number");
+  assertRange("bookingMaxAdvanceDays", settings.bookingMaxAdvanceDays, 1, 365);
+  if (!Number.isInteger(settings.bookingMaxAdvanceDays)) throw new PlatformSettingsValidationError("bookingMaxAdvanceDays must be a whole number");
+
   assertRange("bookingCancellationWindowHours", settings.bookingCancellationWindowHours, 0, 168);
   assertRange("broadcastTTLMinutes", settings.broadcastTTLMinutes, 1, 60);
   assertRange("broadcastInitialRadiusKm", settings.broadcastInitialRadiusKm, 1, 100);
@@ -283,7 +315,7 @@ function validatePlatformSettings(settings: PlatformSettings): void {
 }
 
 export async function savePlatformSettings(input: Partial<PlatformSettings>): Promise<PlatformSettings> {
-  const current = await getPlatformSettings();
+  const current = await getPlatformSettings({ fresh: true });
 
   function takeNum(key: keyof PlatformSettings): number {
     const v = input[key];
@@ -297,17 +329,49 @@ export async function savePlatformSettings(input: Partial<PlatformSettings>): Pr
     return input[key] !== undefined ? String(input[key]) : (current[key] as string);
   }
 
+  const requestedLimit = input.defaultCommissionLimit === undefined ? null : Number(input.defaultCommissionLimit);
+  const limitChanged = requestedLimit !== null && requestedLimit !== currentCommissionLimit(current);
+  let schedule = current.commissionLimitSchedule;
+  if (input.commissionLimitSchedule !== undefined) {
+    if (!Array.isArray(input.commissionLimitSchedule) || input.commissionLimitSchedule.length > 50) {
+      throw new PlatformSettingsValidationError("Enter up to 50 scheduled commission limit changes");
+    }
+    schedule = input.commissionLimitSchedule.map(entry => {
+      if (!entry || typeof entry.effectiveAt !== "string" || !/(Z|[+-]\d{2}:\d{2})$/.test(entry.effectiveAt) ||
+          !Number.isFinite(Date.parse(entry.effectiveAt)) || !Number.isInteger(entry.limit)) {
+        throw new PlatformSettingsValidationError("Enter a valid commission limit and effective time with a time zone");
+      }
+      assertRange("scheduled commission limit", entry.limit, 100, 10_000_000);
+      return { effectiveAt: new Date(entry.effectiveAt).toISOString(), limit: entry.limit };
+    }).sort((a, b) => a.effectiveAt.localeCompare(b.effectiveAt));
+    if (new Set(schedule.map(entry => entry.effectiveAt)).size !== schedule.length) {
+      throw new PlatformSettingsValidationError("Only one commission limit change can take effect at a given time");
+    }
+  }
+
+  const invoiceBusiness = input.invoiceBusiness === undefined
+    ? current.invoiceBusiness
+    : parseInvoiceBusiness(input.invoiceBusiness, current.invoiceBusiness);
+  if (!invoiceBusiness) throw new PlatformSettingsValidationError("Enter valid invoice details and HTTPS links for the selected website or social network.");
+
   const next: PlatformSettings = {
     commissionRate: takeNum("commissionRate"),
-    defaultCommissionLimit: takeNum("defaultCommissionLimit"),
+    defaultCommissionLimit: limitChanged ? requestedLimit! : current.defaultCommissionLimit,
+    commissionLimitUpdatedAt: limitChanged ? new Date().toISOString() : current.commissionLimitUpdatedAt,
+    commissionLimitSchedule: schedule,
     platformName: takeStr("platformName"),
     supportPhone: takeStr("supportPhone"),
     supportEmail: takeStr("supportEmail"),
+    invoiceBusiness,
     maintenanceMode: takeBool("maintenanceMode"),
     defaultVisitCharge: takeNum("defaultVisitCharge"),
     maxBookingsPerDay: takeNum("maxBookingsPerDay"),
     appVersion: takeStr("appVersion"),
     minBookingNoticeHours: takeNum("minBookingNoticeHours"),
+    bookingBeforeBufferMinutes: takeNum("bookingBeforeBufferMinutes"),
+    bookingAfterBufferMinutes: takeNum("bookingAfterBufferMinutes"),
+    bookingMaxAdvanceDays: takeNum("bookingMaxAdvanceDays"),
+    bookingSameDayEnabled: takeBool("bookingSameDayEnabled"),
     allowGuestBrowsing: takeBool("allowGuestBrowsing"),
     providerAutoApprove: takeBool("providerAutoApprove"),
     bookingCancellationWindowHours: takeNum("bookingCancellationWindowHours"),
@@ -385,9 +449,9 @@ export function toPublicProvider(user: User | null | undefined) {
   };
 }
 
-export function toSafeUser<T extends Record<string, any>>(user: T | null | undefined) {
+export function safeUserAllowlist<T extends Record<string, any>>(user: T | null | undefined) {
   if (!user) return null;
-  const { password, expoPushToken, adminFailedLoginCount, adminLockedUntil, ...safeUser } = user;
+  const { password, expoPushToken, adminFailedLoginCount, adminLockedUntil, adminTotpLastStep, phone, email, cnicNumber, fatherName, location, birthDate, idDocument, idDocumentFront, idDocumentBack, resetCode, otpCode, ...safeUser } = user;
   return safeUser;
 }
 

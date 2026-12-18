@@ -4,6 +4,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -18,6 +19,7 @@ import { api, realtime } from "@/services/api";
 import { resolveNotificationTarget } from "@/services/notificationRouting";
 import { isExpoGoRuntime } from "@/lib/runtimeEnvironment";
 import { notificationService } from "@/services/NotificationService";
+import { useNavigationGuard } from "@/hooks/useNavigationGuard";
 
 
 
@@ -93,11 +95,8 @@ type NotifContextType = {
 
 const NotifContext = createContext<NotifContextType | null>(null);
 
-const STORAGE_KEY = "athoo_notifications_v2";
-
-function getStorageKey(userId?: string | null) {
-  return userId ? `${STORAGE_KEY}_${userId}` : STORAGE_KEY;
-}
+// Older caches could contain another account's notifications.
+const STORAGE_KEY = "athoo_notifications_v3";
 
 const ICON_MAP: Record<NotifType, string> = {
   booking: "calendar",
@@ -329,8 +328,6 @@ function ToastBanner({
   );
 }
 
-const SEED_NOTIFICATIONS: AppNotif[] = [];
-
 export function NotificationProvider({ children }: { children: React.ReactNode }) {
   const { user, isLoading: authLoading } = useAuth();
   const { theme } = useTheme();
@@ -338,20 +335,44 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   const [notifications, setNotifications] = useState<AppNotif[]>([]);
   const [queue, setQueue] = useState<AppNotif[]>([]);
   const [active, setActive] = useState<AppNotif | null>(null);
-  const loadedRef = useRef(false);
-  const remoteFetchInFlightRef = useRef(false);
+  const userId = user?.id;
+  const currentRole = user?.role === "provider" ? "provider" : user?.role === "customer" ? "customer" : null;
+  const session = useMemo(() => ({
+    storageKey: !authLoading && userId && currentRole ? `${STORAGE_KEY}_${userId}_${currentRole}` : null,
+    remoteFetchInFlight: false,
+    lastRemoteSyncAt: 0,
+  }), [authLoading, userId, currentRole]);
+  const currentSessionRef = useRef<typeof session | null>(null);
+  const [hydratedSession, setHydratedSession] = useState<typeof session | null>(null);
   const handledResponseIdsRef = useRef<Set<string>>(new Set());
   const notificationNavigationArmedAtRef = useRef<number>(Number.POSITIVE_INFINITY);
   const coldStartCheckedRef = useRef(false);
   const knownNotificationIdsRef = useRef<Set<string>>(new Set());
+  useLayoutEffect(() => {
+    currentSessionRef.current = session;
+    knownNotificationIdsRef.current.clear();
+    handledResponseIdsRef.current.clear();
+    setNotifications([]);
+    setQueue([]);
+    setActive(null);
+    setHydratedSession(null);
+    return () => {
+      currentSessionRef.current = null;
+    };
+  }, [session]);
 
-  const currentRole = user?.role === "provider" ? "provider" : user?.role === "customer" ? "customer" : null;
+  const isCurrentSession = useCallback(
+    () => session.storageKey !== null && currentSessionRef.current === session,
+    [session],
+  );
 
   useEffect(() => {
+    if (hydratedSession !== session) return;
     knownNotificationIdsRef.current = new Set(notifications.map((notification) => notification.id));
-  }, [notifications]);
+  }, [hydratedSession, notifications, session]);
 
   const ingestNotification = useCallback((notification: AppNotif, showToast = true) => {
+    if (!isCurrentSession()) return;
     const alreadyKnown = knownNotificationIdsRef.current.has(notification.id);
     knownNotificationIdsRef.current.add(notification.id);
     setNotifications((previous) => {
@@ -361,44 +382,48 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     if (showToast && !alreadyKnown) {
       setQueue((previous) => previous.some((item) => item.id === notification.id) ? previous : [...previous, notification]);
     }
-  }, []);
-
+  }, [isCurrentSession]);
 
   useEffect(() => {
+    const { storageKey } = session;
+    if (!storageKey) return;
     let mounted = true;
 
     (async () => {
+      let cached: AppNotif[] = [];
       try {
-        const scopedKey = getStorageKey(user?.id);
-        const raw = await AsyncStorage.getItem(scopedKey);
-        if (!mounted) return;
-        if (raw) {
-          const parsed = JSON.parse(raw) as AppNotif[];
-          setNotifications(Array.isArray(parsed) ? parsed : []);
-        } else {
-          setNotifications([]);
-        }
+        const raw = await AsyncStorage.getItem(storageKey);
+        const parsed: unknown = raw ? JSON.parse(raw) : null;
+        if (Array.isArray(parsed)) cached = parsed;
       } catch {
-        if (mounted) setNotifications([]);
-      } finally {
-        loadedRef.current = true;
+        // The remote inbox can refill an unreadable cache.
       }
+      if (!mounted || !isCurrentSession()) return;
+      setNotifications((previous) => {
+        const existingIds = new Set(previous.map((notification) => notification.id));
+        return [...previous, ...cached.filter((notification) => !existingIds.has(notification.id))].slice(0, 100);
+      });
+      setHydratedSession(session);
     })();
 
     return () => {
       mounted = false;
     };
-  }, [user?.id]);
+  }, [session, isCurrentSession]);
 
   useEffect(() => {
-    if (!loadedRef.current) return;
-    AsyncStorage.setItem(getStorageKey(user?.id), JSON.stringify(notifications)).catch(() => {});
-  }, [notifications, user?.id]);
-  const syncRemoteNotifications = useCallback(async () => {
-    if (!user || !currentRole || remoteFetchInFlightRef.current) return;
-    remoteFetchInFlightRef.current = true;
+    if (hydratedSession !== session || !isCurrentSession() || !session.storageKey) return;
+    AsyncStorage.setItem(session.storageKey, JSON.stringify(notifications)).catch(() => {});
+  }, [hydratedSession, isCurrentSession, notifications, session]);
+
+  const syncRemoteNotifications = useCallback(async (force = false) => {
+    if (!isCurrentSession() || hydratedSession !== session || !currentRole || session.remoteFetchInFlight) return;
+    const now = Date.now();
+    if (!force && now - session.lastRemoteSyncAt < 60_000) return;
+    session.remoteFetchInFlight = true;
     try {
       const response = await api.getNotifications();
+      if (!isCurrentSession()) return;
       const remote = (response.notifications || []).map((record: any) =>
         notificationFromRemoteRecord(record, currentRole),
       );
@@ -410,30 +435,30 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
           .sort((left, right) => new Date(right.timestamp).getTime() - new Date(left.timestamp).getTime())
           .slice(0, 100);
       });
+      session.lastRemoteSyncAt = Date.now();
     } catch {
-      // Remote notification sync must not destabilize local notification state.
     } finally {
-      remoteFetchInFlightRef.current = false;
+      session.remoteFetchInFlight = false;
     }
-  }, [currentRole, user]);
+  }, [currentRole, hydratedSession, isCurrentSession, session]);
 
   useEffect(() => {
-    void syncRemoteNotifications();
+    void syncRemoteNotifications(true);
   }, [syncRemoteNotifications]);
 
   useEffect(() => {
     if (!user) return;
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") void syncRemoteNotifications();
+      if (state === "active") void syncRemoteNotifications(false);
     });
     return () => subscription.remove();
   }, [syncRemoteNotifications, user]);
 
 
   const visibleNotifications = useMemo(() => {
-    if (!currentRole) return [];
+    if (!currentRole || hydratedSession !== session) return [];
     return notifications.filter((n) => !n.role || n.role === currentRole);
-  }, [notifications, currentRole]);
+  }, [currentRole, hydratedSession, notifications, session]);
 
   const unreadCount = useMemo(() => {
     return visibleNotifications.filter((n) => !n.read).length;
@@ -442,16 +467,15 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   useEffect(() => {
     if (Platform.OS === "web" || isExpoGoRuntime()) return;
     import("expo-notifications")
-      .then((Notifications) => Notifications.setBadgeCountAsync(user ? unreadCount : 0))
+      .then((Notifications) => {
+        if (currentSessionRef.current === session) return Notifications.setBadgeCountAsync(unreadCount);
+      })
       .catch(() => undefined);
-  }, [unreadCount, user]);
+  }, [session, unreadCount]);
 
   useEffect(() => {
-    if (!user) {
+    if (!userId) {
       notificationNavigationArmedAtRef.current = Number.POSITIVE_INFINITY;
-      handledResponseIdsRef.current.clear();
-      setQueue([]);
-      setActive(null);
       return;
     }
 
@@ -459,20 +483,18 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     // restoring or immediately after login. Fresh user taps are enabled once
     // the authenticated navigator has settled.
     notificationNavigationArmedAtRef.current = Date.now() + 1500;
-  }, [user?.id]);
+  }, [session, userId]);
+
+  const { push: guardedPush } = useNavigationGuard();
 
   const handleNotificationPress = useCallback(
     (notif: AppNotif) => {
+      if (!isCurrentSession() || !currentRole) return;
       setNotifications((previous) =>
         previous.map((item) => item.id === notif.id ? { ...item, read: true } : item),
       );
       if (!String(notif.id).startsWith("local-")) {
         api.markNotificationRead(notif.id).catch(() => {});
-      }
-
-      if (!user || !currentRole) {
-        router.replace("/auth/welcome");
-        return;
       }
 
       const role = (notif.role || currentRole) === "provider" ? "provider" : "customer";
@@ -490,13 +512,14 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         ticketId: notif.ticketId,
         invoiceId: notif.invoiceId,
       }, role);
-      router.push(target as any);
+      guardedPush(target as any);
     },
-    [currentRole, user],
+    [currentRole, guardedPush, isCurrentSession],
   );
 
   const push = useCallback(
     (n: Omit<AppNotif, "id" | "timestamp" | "read">) => {
+      if (!isCurrentSession()) return;
       const notif: AppNotif = {
         ...n,
         id: `local-${Date.now().toString()}${Math.random().toString(36).slice(2, 7)}`,
@@ -508,7 +531,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       setNotifications((prev) => [notif, ...prev.slice(0, 99)]);
       setQueue((prev) => [...prev, notif]);
     },
-    [currentRole]
+    [currentRole, isCurrentSession]
   );
 
   const addNotification = useCallback(
@@ -554,17 +577,18 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   );
 
   useEffect(() => {
-    if (!active && queue.length > 0) {
+    if (hydratedSession === session && !active && queue.length > 0) {
       setActive(queue[0]);
       setQueue((prev) => prev.slice(1));
     }
-  }, [active, queue]);
+  }, [active, hydratedSession, queue, session]);
 
 
   // ── Real-time in-app notification delivery via WebSocket ──
   useEffect(() => {
     if (!user || !currentRole) return;
     const off = realtime.on((message) => {
+      if (!isCurrentSession()) return;
       if (message.type !== "notification:new" && message.type !== "notification:push-failed") return;
       const payload = message.payload as any;
       if (!payload?.title) return;
@@ -612,7 +636,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       }
     });
     return off;
-  }, [user, currentRole, ingestNotification]);
+  }, [user, currentRole, ingestNotification, isCurrentSession]);
 
   useEffect(() => {
     let mounted = true;
@@ -627,7 +651,8 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         if (!mounted) return;
 
         const openResponse = (response: any) => {
-          if (!user || !currentRole) return;
+          if (!mounted || !user || !currentRole) return;
+          if (!isCurrentSession()) return;
           if (Date.now() < notificationNavigationArmedAtRef.current) return;
 
           const request = response?.notification?.request;
@@ -653,22 +678,12 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
           });
         };
 
-        // Cold-start navigation is checked exactly once after initial auth
-        // restoration. If the first resolved state is signed out, consume and
-        // clear any cached Android response so a later manual login always opens
-        // Home rather than an old Notifications destination.
-        if (!coldStartCheckedRef.current) {
-          coldStartCheckedRef.current = true;
-          const lastResponse = await Notifications.getLastNotificationResponseAsync();
-          if (user && currentRole && lastResponse) {
-            notificationNavigationArmedAtRef.current = Date.now();
-            openResponse(lastResponse);
-          }
-          await (Notifications as any).clearLastNotificationResponseAsync?.().catch(() => undefined);
-        }
-
         if (user && currentRole) {
+          if (!coldStartCheckedRef.current) {
+            notificationNavigationArmedAtRef.current = Date.now();
+          }
           receivedSubscription = Notifications.addNotificationReceivedListener((notification: any) => {
+            if (!isCurrentSession()) return;
             const content = notification?.request?.content;
             if (!content) return;
             const receivedData = content.data as Record<string, unknown>;
@@ -686,6 +701,18 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
           });
           responseSubscription = Notifications.addNotificationResponseReceivedListener(openResponse);
         }
+
+        // Listen before reading the cached response so a tap during startup
+        // reaches the same deduplicated handler. A retired effect leaves the
+        // cached response for its replacement to consume.
+        if (!coldStartCheckedRef.current) {
+          const lastResponse = await Notifications.getLastNotificationResponseAsync();
+          if (!mounted) return;
+          coldStartCheckedRef.current = true;
+          if (lastResponse) openResponse(lastResponse);
+          // Clear signed-out launches as well so a later login opens Home.
+          await (Notifications as any).clearLastNotificationResponseAsync?.().catch(() => undefined);
+        }
       } catch {}
     })();
 
@@ -694,41 +721,47 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       responseSubscription?.remove();
       receivedSubscription?.remove();
     };
-  }, [authLoading, currentRole, handleNotificationPress, ingestNotification, user]);
+  }, [authLoading, currentRole, handleNotificationPress, ingestNotification, isCurrentSession, user]);
 
-  const dismissActive = useCallback(() => setActive(null), []);
+  const dismissActive = useCallback(() => {
+    if (isCurrentSession()) setActive(null);
+  }, [isCurrentSession]);
 
   const markRead = useCallback((id: string) => {
+    if (!isCurrentSession()) return;
     setNotifications((prev) =>
       prev.map((n) => (n.id === id ? { ...n, read: true } : n))
     );
     if (!String(id).startsWith("local-")) {
       api.markNotificationRead(id).catch(() => {});
     }
-  }, []);
+  }, [isCurrentSession]);
 
   const markAllRead = useCallback(() => {
+    if (!isCurrentSession()) return;
     setNotifications((prev) =>
       prev.map((n) =>
         !n.role || n.role === currentRole ? { ...n, read: true } : n
       )
     );
     api.markAllNotificationsRead().catch(() => {});
-  }, [currentRole]);
+  }, [currentRole, isCurrentSession]);
 
   const dismiss = useCallback((id: string) => {
+    if (!isCurrentSession()) return;
     setNotifications((prev) => prev.filter((n) => n.id !== id));
     if (!String(id).startsWith("local-")) {
       api.deleteNotification(id).catch(() => {});
     }
-  }, []);
+  }, [isCurrentSession]);
 
   const clearAll = useCallback(() => {
+    if (!isCurrentSession()) return;
     setNotifications((prev) =>
       prev.filter((n) => n.role && n.role !== currentRole)
     );
     api.deleteAllNotifications().catch(() => {});
-  }, [currentRole]);
+  }, [currentRole, isCurrentSession]);
 
   const unreadMessageCount = useMemo(() => {
     return visibleNotifications.filter((n) => !n.read && n.type === "message").length;
@@ -751,7 +784,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     >
       {children}
 
-      {active && (!active.role || active.role === currentRole) ? (
+      {hydratedSession === session && active && (!active.role || active.role === currentRole) ? (
         <View style={styles.overlay} pointerEvents="box-none">
           <ToastBanner
             key={active.id}

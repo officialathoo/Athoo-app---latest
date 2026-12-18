@@ -18,7 +18,9 @@ test("earnings translation mapping does not pass Array.map index as translation 
 
 test("directions wire response accepts configured providers and normalizes cache suffixes", () => {
   const source = read("athoo-app/services/maps.ts");
-  assert.match(source, /source\?: string/);
-  assert.match(source, /data\.source\.replace\(\/-cache\$\/, ""\)/);
-  assert.match(source, /source: string/);
+  const directions = read("athoo-app/services/roadDirections.ts");
+  assert.match(source, /request<Partial<DirectionsResult>>/);
+  assert.match(source, /return readRoadDirections\(data\)/);
+  assert.match(directions, /data\.source\.trim\(\)\.replace\(\/-cache\$\/, ""\)/);
+  assert.match(directions, /source: string/);
 });

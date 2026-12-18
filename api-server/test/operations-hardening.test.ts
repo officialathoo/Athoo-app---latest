@@ -24,8 +24,10 @@ test("background queue has backoff and graceful shutdown wiring", () => {
 
 test("booking sweeper prevents overlap across replicas and exposes health", () => {
   const source = readFileSync(new URL("../src/lib/bookingSweeper.ts", import.meta.url), "utf8");
-  assert.match(source, /pg_try_advisory_lock/);
-  assert.match(source, /pg_advisory_unlock/);
+  const lock = readFileSync(new URL("../src/lib/bookingSweepLock.ts", import.meta.url), "utf8");
+  assert.match(source, /await withBookingSweepLock/);
+  assert.match(lock, /maintenanceLockDb\.transaction/);
+  assert.match(lock, /pg_try_advisory_xact_lock/);
   assert.match(source, /sweepRunning/);
   assert.match(source, /bookingSweeperStats/);
 });

@@ -10,11 +10,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { router, Stack, usePathname, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { StyleSheet, View } from "react-native";
-import { AthooLoader } from "@/components/ui/AthooLoader";
+import { STARTUP_SPLASH_MS, StartupSplash } from "@/components/ui/StartupSplash";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { SafeAreaProvider, initialWindowMetrics } from "react-native-safe-area-context";
 
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { ResponsiveViewport } from "@/components/ResponsiveViewport";
@@ -53,12 +53,12 @@ const queryClient = new QueryClient({
   },
 });
 
-
 function SessionRouteGuard() {
   const { user, isLoading, requiresBiometric } = useAuth();
   const pathname = usePathname();
   const segments = useSegments();
   const pendingDestinationRef = useRef<string | null>(null);
+  const retryDestinationTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   useEffect(() => {
     if (isLoading) return;
@@ -74,6 +74,10 @@ function SessionRouteGuard() {
       if (pathname !== "/auth/welcome") destination = "/auth/welcome";
     } else if (!user) {
       if (!publicPath) destination = "/auth/welcome";
+    } else if (user.commissionRestricted) {
+      if (pathname !== "/commission-required" && pathname !== "/commission-recovery-payment") {
+        destination = "/commission-required";
+      }
     } else {
       const home = user.role === "provider"
         ? "/(provider)/(tabs)/dashboard"
@@ -82,29 +86,52 @@ function SessionRouteGuard() {
       const wrongRolePath = user.role === "provider"
         ? rootSegment === "(customer)"
         : rootSegment === "(provider)";
-      if (pathname === "/" || pathname.startsWith("/auth") || wrongRolePath) {
+      const authenticatedAuthPathAllowed =
+        pathname === "/auth/email-verification" ||
+        pathname === "/auth/forgot-password";
+      if (pathname.startsWith("/commission-") || pathname === "/" || (pathname.startsWith("/auth") && !authenticatedAuthPathAllowed) || wrongRolePath) {
         destination = home;
       }
     }
 
     if (!destination || destination === pathname) {
       pendingDestinationRef.current = null;
+      retryDestinationTimersRef.current.forEach((timer) => clearTimeout(timer));
+      retryDestinationTimersRef.current = [];
       return;
     }
-    if (pendingDestinationRef.current === destination) return;
+
     pendingDestinationRef.current = destination;
     router.replace(destination as never);
+
+    retryDestinationTimersRef.current.forEach((timer) => clearTimeout(timer));
+    retryDestinationTimersRef.current = [80, 240, 520].map((delayMs) =>
+      setTimeout(() => {
+        if (pendingDestinationRef.current === destination && pathname !== destination) {
+          router.replace(destination as never);
+        }
+      }, delayMs),
+    );
   }, [isLoading, pathname, requiresBiometric, segments, user]);
 
   useEffect(() => {
     pendingDestinationRef.current = null;
+    retryDestinationTimersRef.current.forEach((timer) => clearTimeout(timer));
+    retryDestinationTimersRef.current = [];
   }, [pathname]);
+
+  useEffect(() => () => {
+    retryDestinationTimersRef.current.forEach((timer) => clearTimeout(timer));
+    retryDestinationTimersRef.current = [];
+  }, []);
 
   return null;
 }
 
 function RootLayoutNav() {
   const { theme } = useTheme();
+  const { user, requiresBiometric } = useAuth();
+  const recoveryOnly = Boolean(user?.commissionRestricted);
   return (
     <>
       <SessionRouteGuard />
@@ -116,18 +143,25 @@ function RootLayoutNav() {
         }}
       >
         <Stack.Screen name="index" />
-        <Stack.Screen name="(tabs)" />
         <Stack.Screen name="auth" />
-        <Stack.Screen name="(customer)" />
-        <Stack.Screen name="(provider)" />
-        <Stack.Screen name="appearance" />
-        <Stack.Screen name="language" />
-        <Stack.Screen name="legal" />
-        <Stack.Screen name="call" />
+        <Stack.Protected guard={!recoveryOnly}>
+          <Stack.Screen name="(customer)" />
+          <Stack.Screen name="(provider)" />
+          <Stack.Screen name="appearance" />
+          <Stack.Screen name="language" />
+          <Stack.Screen name="legal" />
+          <Stack.Screen name="call" />
+          <Stack.Screen name="notification-preferences" />
+          <Stack.Screen name="email-preferences" />
+        </Stack.Protected>
+        <Stack.Protected guard={recoveryOnly && !requiresBiometric}>
+          <Stack.Screen name="commission-required" />
+          <Stack.Screen name="commission-recovery-payment" />
+        </Stack.Protected>
         <Stack.Screen name="+not-found" />
       </Stack>
       <OfflineBanner />
-      <LegalConsentGate />
+      {!recoveryOnly && <LegalConsentGate />}
     </>
   );
 }
@@ -154,11 +188,6 @@ const configurationStyles = StyleSheet.create({
 
 function ConfiguredApplication() {
   const { theme } = useTheme();
-  const { ready: languageReady } = useLang();
-
-  if (!languageReady) {
-    return <AthooLoader />;
-  }
 
   return !api.isConfigured ? (
     <ApiConfigurationScreen />
@@ -202,42 +231,33 @@ function ConfiguredApplication() {
   );
 }
 
-function ThemedApplication() {
-  const { ready } = useTheme();
-
-  if (!ready) {
-    return <AthooLoader />;
-  }
-
-  return (
-    <LanguageProvider>
-      <ConfiguredApplication />
-    </LanguageProvider>
-  );
-}
-
 export default function RootLayout() {
-  const [fontsLoaded, fontError] = useFonts({
+  useFonts({
     Inter_400Regular,
     Inter_500Medium,
     Inter_600SemiBold,
     Inter_700Bold,
   });
+  const [showSplash, setShowSplash] = useState(true);
 
   useEffect(() => {
-    if (fontsLoaded || fontError) {
-      SplashScreen.hideAsync().catch(() => {});
-    }
-  }, [fontsLoaded, fontError]);
+    const timeout = setTimeout(() => setShowSplash(false), STARTUP_SPLASH_MS);
+    return () => clearTimeout(timeout);
+  }, []);
 
-  if (!fontsLoaded && !fontError) {
-    return <AthooLoader />;
+  function onRootLayout() {
+    SplashScreen.hideAsync().catch(() => {});
   }
 
   return (
-    <SafeAreaProvider>
+    <SafeAreaProvider initialMetrics={initialWindowMetrics}>
       <ThemeProvider>
-        <ThemedApplication />
+        <LanguageProvider>
+          <View style={{ flex: 1 }} onLayout={onRootLayout}>
+            <ConfiguredApplication />
+            {showSplash && <StartupSplash />}
+          </View>
+        </LanguageProvider>
       </ThemeProvider>
     </SafeAreaProvider>
   );

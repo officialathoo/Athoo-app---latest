@@ -1,6 +1,7 @@
-import { lazy, Suspense } from "react";
+import { createContext, lazy, Suspense, useContext, useEffect } from "react";
 import { hasAdminUiPermission } from "@/lib/permissions";
-import { Switch, Route, Router as WouterRouter, useLocation } from "wouter";
+import { api } from "@/lib/api";
+import { Switch, Route, Router as WouterRouter, useLocation, useSearch } from "wouter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -43,6 +44,7 @@ const LiveJobsPage = lazy(() => import("@/pages/LiveJobsPage").then((m) => ({ de
 const ReportedIssuesPage = lazy(() => import("@/pages/ReportedIssuesPage").then((m) => ({ default: m.ReportedIssuesPage })));
 const RateRequestsPage = lazy(() => import("@/pages/RateRequestsPage").then((m) => ({ default: m.RateRequestsPage })));
 const EmergencyContactsPage = lazy(() => import("@/pages/EmergencyContactsPage").then((m) => ({ default: m.EmergencyContactsPage })));
+const PushNotificationsPage = lazy(() => import("@/pages/PushNotificationsPage").then((m) => ({ default: m.PushNotificationsPage })));
 const NotificationTemplatesPage = lazy(() => import("@/pages/NotificationTemplatesPage").then((m) => ({ default: m.NotificationTemplatesPage })));
 const LoginHistoryPage = lazy(() => import("@/pages/LoginHistoryPage").then((m) => ({ default: m.LoginHistoryPage })));
 const BlacklistPage = lazy(() => import("@/pages/BlacklistPage").then((m) => ({ default: m.BlacklistPage })));
@@ -80,9 +82,51 @@ function AccessDenied() {
   );
 }
 
+const AdminPermissionContext = createContext<ReturnType<typeof useAdmin>["admin"]>(null);
+
+function Guard({ perm, children }: { perm: string; children: React.ReactNode }) {
+  const admin = useContext(AdminPermissionContext);
+  return hasAdminUiPermission(admin, perm) ? children : <AccessDenied />;
+}
+
+function GuardAny({ perms, children }: { perms: string[]; children: React.ReactNode }) {
+  const admin = useContext(AdminPermissionContext);
+  return perms.some((perm) => hasAdminUiPermission(admin, perm)) ? children : <AccessDenied />;
+}
+
+function SuperAdminGuard({ children }: { children: React.ReactNode }) {
+  const admin = useContext(AdminPermissionContext);
+  return admin?.adminRole === "super_admin" ? children : <AccessDenied />;
+}
+
+// Warm the react-query cache for the heaviest landing queries while the
+// browser is idle, so first navigation into each area renders instantly.
+const IDLE_PREFETCH: { key: unknown[]; perm: string; load: () => Promise<unknown> }[] = [
+  { key: ["admin", "dashboard"], perm: "dashboard.read", load: () => api<{ dashboard: unknown }>("/api/admin/dashboard") },
+  { key: ["sidebar-counts"], perm: "dashboard.read", load: () => api<{ counts: unknown }>("/api/admin/sidebar-counts") },
+  { key: ["support-tickets", "all", "all", "", "", "", "", 1], perm: "support.read", load: () => api<{ tickets: unknown }>("/api/admin/support", { params: { status: "all", priority: "all", page: 1, limit: 25 } }) },
+  { key: ["reported-issues"], perm: "support.read", load: () => api<{ reports: unknown }>("/api/admin/report-issues") },
+];
+
+function IdlePrefetch({ admin, enabled }: { admin: any; enabled: boolean }) {
+  const adminId = admin?.id;
+  useEffect(() => {
+    if (!enabled || !adminId) return;
+    const timer = window.setTimeout(() => {
+      for (const entry of IDLE_PREFETCH) {
+        if (!hasAdminUiPermission(admin, entry.perm)) continue;
+        void queryClient.prefetchQuery({ queryKey: entry.key, queryFn: entry.load, staleTime: 30000 }).catch(() => undefined);
+      }
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [admin, adminId, enabled]);
+  return null;
+}
+
 function AppShell() {
-  const { token, admin, loading, login, logout } = useAdmin();
+  const { token, admin, loading, login, logout, refresh, sessionError } = useAdmin();
   const [location] = useLocation();
+  const search = useSearch();
 
   if (loading) {
     return (
@@ -96,35 +140,32 @@ function AppShell() {
     return <LoginPage onLogin={login} />;
   }
 
-  function can(perm: string) {
-    return hasAdminUiPermission(admin, perm);
+  if (!admin && sessionError) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
+        <section className="w-full max-w-sm rounded-xl border bg-white p-6 shadow-sm">
+          <h1 className="text-lg font-semibold">Reconnect to Athoo</h1>
+          <p role="alert" className="mt-2 text-sm text-slate-600">{sessionError}</p>
+          <div className="mt-5 flex items-center gap-4">
+            <button type="button" onClick={() => void refresh()} className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white">Try again</button>
+            <button type="button" onClick={() => void logout()} className="text-sm font-medium text-slate-600">Sign out</button>
+          </div>
+        </section>
+      </main>
+    );
   }
 
-  function Guard({ perm, children }: { perm: string; children: React.ReactNode }) {
-    if (!can(perm)) return <AccessDenied />;
-    return <>{children}</>;
-  }
-
-  function GuardAny({ perms, children }: { perms: string[]; children: React.ReactNode }) {
-    if (!perms.some(can)) return <AccessDenied />;
-    return <>{children}</>;
-  }
-
-  function SuperAdminGuard({ children }: { children: React.ReactNode }) {
-    if (admin?.adminRole !== "super_admin") return <AccessDenied />;
-    return <>{children}</>;
-  }
-
-  return (
+  const shell = (
     <div className="flex h-screen bg-slate-50 overflow-hidden">
       <a href="#admin-main-content" className="skip-link">Skip to main content</a>
+      <IdlePrefetch admin={admin} enabled={Boolean(token)} />
       <Sidebar admin={admin} onLogout={logout} />
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         <Header pathname={location} />
         <main id="admin-main-content" tabIndex={-1} className="flex-1 overflow-y-auto p-4 sm:p-6">
           <Suspense fallback={<PageFallback />}>
             <Switch>
-              <Route path="/" component={DashboardPage} />
+              <Route path="/"><Guard perm="dashboard.read"><DashboardPage /></Guard></Route>
               <Route path="/operations-inbox">
                 <Guard perm="dashboard.read"><OperationsInboxPage /></Guard>
               </Route>
@@ -132,22 +173,22 @@ function AppShell() {
                 <Guard perm="users.read"><UsersPage /></Guard>
               </Route>
               <Route path="/users/:id/activity">
-                <Guard perm="users.read"><UserActivityPage /></Guard>
+                <Guard perm="users.read"><UserActivityPage key={search} /></Guard>
               </Route>
               <Route path="/inactive-accounts">
                 <Guard perm="users.read"><InactiveAccountsPage /></Guard>
               </Route>
               <Route path="/providers">
-                <Guard perm="users.read"><ProvidersPage /></Guard>
+                <Guard perm="users.read"><ProvidersPage key={search} /></Guard>
               </Route>
               <Route path="/bookings">
-                <Guard perm="operations.read"><BookingsPage /></Guard>
+                <Guard perm="operations.read"><BookingsPage key={search} /></Guard>
               </Route>
               <Route path="/negotiations">
-                <Guard perm="operations.read"><NegotiationsPage /></Guard>
+                <Guard perm="operations.read"><NegotiationsPage key={search} /></Guard>
               </Route>
               <Route path="/verification">
-                <Guard perm="verification.write"><VerificationPage /></Guard>
+                <Guard perm="verification.write"><VerificationPage key={search} /></Guard>
               </Route>
               <Route path="/document-renewals">
                 <Guard perm="verification.write"><DocumentRenewalsPage /></Guard>
@@ -159,10 +200,10 @@ function AppShell() {
                 <Guard perm="finance.read"><CommissionPaymentsPage /></Guard>
               </Route>
               <Route path="/withdrawals">
-                <Guard perm="finance.write"><WithdrawalsPage /></Guard>
+                <Guard perm="finance.write"><WithdrawalsPage key={search} /></Guard>
               </Route>
               <Route path="/refunds">
-                <Guard perm="finance.write"><RefundsPage /></Guard>
+                <Guard perm="finance.write"><RefundsPage key={search} /></Guard>
               </Route>
               <Route path="/requests">
                 <Guard perm="operations.read"><RequestsPage /></Guard>
@@ -171,7 +212,7 @@ function AppShell() {
                 <Guard perm="broadcast.write"><BroadcastsPage /></Guard>
               </Route>
               <Route path="/complaints">
-                <Guard perm="complaints.write"><ComplaintsPage /></Guard>
+                <Guard perm="complaints.write"><ComplaintsPage key={search} /></Guard>
               </Route>
               <Route path="/chat-moderation">
                 <Guard perm="complaints.read"><ChatModerationPage /></Guard>
@@ -186,7 +227,7 @@ function AppShell() {
                 <Guard perm="marketing.read"><FaqsPage /></Guard>
               </Route>
               <Route path="/promotions">
-                <Guard perm="promotions.write"><PromotionsPage /></Guard>
+                <Guard perm="promotions.write"><PromotionsPage key={search} /></Guard>
               </Route>
               <Route path="/reports">
                 <Guard perm="reports.read"><ReportsPage /></Guard>
@@ -220,13 +261,14 @@ function AppShell() {
                 <Guard perm="verification.write"><RateRequestsPage /></Guard>
               </Route>
               <Route path="/emergency-contacts"><Guard perm="settings.read"><EmergencyContactsPage /></Guard></Route>
+              <Route path="/push-notifications"><GuardAny perms={["notifications.read", "notifications.write"]}><PushNotificationsPage /></GuardAny></Route>
               <Route path="/notification-templates"><Guard perm="settings.read"><NotificationTemplatesPage /></Guard></Route>
               <Route path="/email-center"><Guard perm="notifications.read"><EmailCenterPage /></Guard></Route>
               <Route path="/login-history">
                 <Guard perm="audit.read"><LoginHistoryPage /></Guard>
               </Route>
               <Route path="/invoices">
-                <Guard perm="finance.read"><InvoicesPage /></Guard>
+                <Guard perm="finance.read"><InvoicesPage key={search} /></Guard>
               </Route>
               <Route path="/leads">
                 <Guard perm="users.read"><LeadsPage /></Guard>
@@ -243,6 +285,7 @@ function AppShell() {
       </div>
     </div>
   );
+  return <AdminPermissionContext.Provider value={admin}>{shell}</AdminPermissionContext.Provider>;
 }
 
 function App() {

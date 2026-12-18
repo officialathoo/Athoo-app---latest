@@ -55,7 +55,7 @@ test("push token ownership is one device to one account at API and database leve
 test("admin broadcasts use safe audiences and report actual delivery channels", () => {
   const admin = read("api-server/src/routes/admin.ts");
   const primaryUi = read("admin-panel/src/pages/BroadcastsPage.tsx");
-  const legacyUi = read("admin-panel/src/pages/NotificationTemplatesPage.tsx");
+  const pushUi = read("admin-panel/src/pages/PushNotificationsPage.tsx");
   assert.match(admin, /customer: "customers"/);
   assert.match(admin, /provider: "providers"/);
   assert.match(admin, /allowedAudiences = new Set\(\["all", "customers", "providers"\]\)/);
@@ -65,7 +65,7 @@ test("admin broadcasts use safe audiences and report actual delivery channels", 
   assert.match(admin, /link: "\/notifications"/);
   assert.match(admin, /delivery\.pushAccepted/);
   assert.match(primaryUi, /push accepted/);
-  assert.match(legacyUi, /inAppCount/);
+  assert.match(pushUi, /inAppCount/);
 });
 
 test("provider job broadcasts share strict service, account, location, and radius rules", () => {

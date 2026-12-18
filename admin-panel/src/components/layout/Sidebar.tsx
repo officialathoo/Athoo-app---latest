@@ -89,6 +89,7 @@ const NAV_SECTIONS: NavSection[] = [
       { to: "/service-areas", label: "Service Areas (Cities)", icon: MapPin, perm: "settings.read" },
       { to: "/plans?tab=plans", label: "Premium Plans", icon: Crown, perm: "settings.read" },
       { to: "/emergency-contacts", label: "Emergency Contacts", icon: Phone, perm: "settings.read" },
+      { to: "/push-notifications", label: "Push Notifications", icon: Bell, perm: "notifications.read" },
       { to: "/notification-templates", label: "Notification Templates", icon: Bell, perm: "settings.read" },
       { to: "/email-center", label: "Email Center", icon: Mail, perm: "notifications.read" },
       { to: "/policies", label: "Policy Center", icon: BookOpenCheck, perm: "settings.read" },

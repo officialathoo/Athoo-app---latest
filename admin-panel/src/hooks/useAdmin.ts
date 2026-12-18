@@ -6,10 +6,11 @@ interface AdminState {
   token: string;
   admin: AdminUser | null;
   loading: boolean;
+  sessionError?: string;
 }
 
 interface UseAdminReturn extends AdminState {
-  login: (identifier: string, password: string, apiBase: string) => Promise<void>;
+  login: (identifier: string, password: string, apiBase: string, mfaCode?: string) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
 }
@@ -27,12 +28,23 @@ export function useAdmin(): UseAdminReturn {
       setState({ token: "", admin: null, loading: false });
       return;
     }
+    setState((previous) => ({ ...previous, loading: !previous.admin, sessionError: undefined }));
     try {
       const data = await api<{ admin: AdminUser }>("/api/admin/me");
       setState({ token: getToken(), admin: data.admin ?? null, loading: false });
-    } catch {
-      clearToken();
-      setState({ token: "", admin: null, loading: false });
+    } catch (error) {
+      const token = getToken();
+      if (!token || (token === t && (error as { status?: number }).status === 403)) {
+        if (token) clearToken();
+        setState({ token: "", admin: null, loading: false });
+        return;
+      }
+      setState((previous) => ({
+        ...previous,
+        token,
+        loading: false,
+        sessionError: "Could not reconnect to the admin server. Try again.",
+      }));
     }
   }, []);
 
@@ -41,11 +53,11 @@ export function useAdmin(): UseAdminReturn {
   }, [refresh]);
 
   const login = useCallback(
-    async (identifier: string, password: string, apiBaseUrl: string) => {
+    async (identifier: string, password: string, apiBaseUrl: string, mfaCode?: string) => {
       setApiBase(apiBaseUrl);
       const data = await api<{ token: string; refreshToken: string; user: AdminUser }>("/api/auth/admin-login", {
         method: "POST",
-        body: JSON.stringify({ identifier, password }),
+        body: JSON.stringify({ identifier, password, mfaCode }),
       });
       if (!data.user || data.user.role !== "admin") {
         throw new Error("This account does not have admin access.");

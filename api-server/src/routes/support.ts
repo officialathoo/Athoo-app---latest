@@ -1,3 +1,4 @@
+import { parsePlainText } from "../lib/contentSecurity";
 import crypto from "node:crypto";
 import { logger } from "../lib/logger";
 import { Router, type Response } from "express";
@@ -5,7 +6,8 @@ import { db } from "@workspace/db";
 import { bookingsTable, supportTicketsTable, ticketNotesTable, usersTable } from "@workspace/db/schema";
 import { and, desc, eq, or } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
-import { validateOwnedUploadObjectPaths } from "../lib/storageSecurity";
+import { validateCleanOwnedUploadObjectPaths } from "../lib/verifiedUploads";
+// validateOwnedUploadObjectPaths is intentionally superseded by the clean-scan-aware validator above.
 import { createAdminNotification } from "../lib/adminNotifications";
 
 const router = Router();
@@ -19,22 +21,24 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user!.userId;
     const raw = (req.body || {}) as Record<string, unknown>;
-    const subject = String(raw.subject || raw.title || "").trim();
-    const message = String(raw.message || raw.description || raw.body || "").trim();
-    const bookingId = String(raw.bookingId || raw.relatedBookingId || "").trim() || null;
-    const requestedPriority = String(raw.priority || "normal").trim().toLowerCase();
+    const subject = parsePlainText(raw.subject ?? raw.title, { min: 3, max: 120 });
+    const message = parsePlainText(raw.message ?? raw.description ?? raw.body, { min: 20, max: 4000, multiline: true });
+    const bookingId = parsePlainText(raw.bookingId ?? raw.relatedBookingId ?? "", { max: 120 });
+    const requestedPriority = parsePlainText(raw.priority ?? "normal", { max: 10 })?.toLowerCase() ?? "";
     const priority = VALID_PRIORITIES.has(requestedPriority) ? requestedPriority : "normal";
 
-    if (subject.length < 3 || subject.length > 120) {
+    if (subject === null) {
       res.status(400).json({ error: "Subject must be 3-120 characters" });
       return;
     }
-    if (message.length < 20 || message.length > 4000) {
+    if (message === null) {
       res.status(400).json({ error: "Message must be 20-4000 characters" });
       return;
     }
 
-    const mediaValidation = validateOwnedUploadObjectPaths(raw.mediaUrls, userId, { maxItems: 5 });
+    if (bookingId === null) return void res.status(400).json({ error: "Invalid booking reference" });
+
+    const mediaValidation = await validateCleanOwnedUploadObjectPaths(raw.mediaUrls, userId, { maxItems: 5 });
     if (!mediaValidation.ok) {
       res.status(400).json({ error: mediaValidation.error });
       return;
@@ -80,7 +84,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
       await createAdminNotification({
         title: `New support ticket: ${ticket.subject}`,
-        message: `${ticket.userName} (${ticket.userRole}) submitted a support request.`,
+        message: `${ticket.userName}${user.publicId ? ` [${user.publicId}]` : ` [ID ${ticket.userId}]`} (${ticket.userRole}) submitted a support request.`,
         type: "support",
         link: `/admin/support/${ticket.id}`,
       });

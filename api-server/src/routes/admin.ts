@@ -1,4 +1,10 @@
-import { Router } from "express";
+import { createHash } from "node:crypto";
+import { invoiceVerificationPayload } from "../lib/invoiceVerification";
+import { providerCommissionIncentivesTable } from "@workspace/db/schema";
+import { calculateBillingDiscount } from "../domain/billingPromotions";
+import { commissionBlockCleared, commissionThresholdMask, currentCommissionLimit, providerCommissionLimit, COMMISSION_LIMIT_REASON } from "../domain/commissionDeadline";
+import { hasPromoBookingRedemption, promoAudienceAllows, releaseBookingPromotion } from "../lib/promotionEligibility";
+import { Router, type Response } from "express";
 import { logger } from "../lib/logger";
 import { db } from "@workspace/db";
 import {
@@ -7,6 +13,7 @@ import {
   adminNotificationsTable,
   auditLogTable,
   bookingsTable,
+  bookingPromoReimbursementsTable,
   notificationsTable,
   promotionsTable,
   providerDocumentsTable,
@@ -35,7 +42,7 @@ import {
   reportIssuesTable,
   adminWorkItemViewsTable,
 } from "@workspace/db/schema";
-import { and, between, desc, eq, gte, ilike, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, between, desc, eq, gte, ilike, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import {
   requireAdmin,
   requireAuth,
@@ -44,15 +51,13 @@ import {
   type AuthRequest,
 } from "../middlewares/auth";
 import {
-  DEFAULT_PLATFORM_SETTINGS,
   generateId,
   getPlatformSettings,
   savePlatformSettings,
   PlatformSettingsValidationError,
-  toSafeUser,
+  safeUserAllowlist,
 } from "../lib/admin";
 import { notifyUser, notifyUsers } from "../lib/notifications";
-import { restoreProviderAvailabilityIfCompliant } from "../lib/documentCompliance";
 import { createAdminNotification } from "../lib/adminNotifications";
 import { sendEmail, renderVerificationEmail } from "../lib/email";
 import { ADMIN_ROLES, validateAdminPermissions, hasAdminPermission } from "../lib/adminPermissions";
@@ -71,6 +76,8 @@ import { getOtpDeliveryConfigurationStatus } from "../lib/otpDelivery";
 import { getStorageConfigurationStatus, testConfiguredStorageProvider } from "../lib/storageProvider";
 import { getInfrastructureProviderStatus } from "../lib/infrastructureConfiguration";
 import { queueStats } from "../lib/queue";
+import { getUploadScannerStatus, testConfiguredUploadScanner } from "../lib/uploadScanner";
+import { uploadSecurityMaintenanceStats } from "../lib/uploadSecurityMaintenance";
 import { publicUserId } from "../lib/publicIds";
 
 
@@ -117,25 +124,48 @@ router.get("/me", async (req: AuthRequest, res) => {
       return res.status(404).json({ error: "Admin not found" });
     }
 
-    return res.json({ admin: toSafeUser(admin) });
+    return res.json({ admin: safeUserAllowlist(admin) });
   } catch (error) {
     logger.error({ err: error }, "admin me error");
     return res.status(500).json({ error: "Failed to load admin profile" });
   }
 });
 
+const availableProvider = and(
+  eq(usersTable.isAvailable, true),
+  eq(usersTable.isBlocked, false),
+  eq(usersTable.isDeactivated, false),
+);
+const unresolvedSupportTicket = inArray(supportTicketsTable.status, ["open", "in_progress"]);
+const openNegotiation = inArray(negotiationsTable.status, ["customer_offer", "provider_counter"]);
+
+function overdueNegotiation(now: Date) {
+  return and(openNegotiation, lte(negotiationsTable.expiresAt, now));
+}
+
+function activePromotion(now: Date) {
+  return and(
+    eq(promotionsTable.isActive, true),
+    or(sql`${promotionsTable.validFrom} is null`, lte(promotionsTable.validFrom, now)),
+    or(sql`${promotionsTable.validUntil} is null`, gte(promotionsTable.validUntil, now)),
+    sql`(${promotionsTable.maxUses} IS NULL OR coalesce(${promotionsTable.usedCount}, 0) < ${promotionsTable.maxUses})`,
+  );
+}
+
+function staleAcceptedBooking(now: Date) {
+  return and(eq(bookingsTable.status, "accepted"), lte(bookingsTable.updatedAt, new Date(now.getTime() - 2 * 60 * 60 * 1000)));
+}
+
+const completedJobValue = sql`coalesce(${bookingsTable.price}, 0) + coalesce(${bookingsTable.visitCharge}, 0)`;
+const pendingProviderDues = and(eq(usersTable.role, "provider"), sql`${usersTable.pendingCommission} > 0`);
+
 router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) => {
   try {
     const now = new Date();
-    const staleAcceptedCutoff = new Date(now.getTime() - 2 * 60 * 60 * 1000);
 
     const [
       userStats,
       bookingStats,
-      pendingVerification,
-      approvedVerification,
-      onlineProviders,
-      blockedProviders,
       openSupportTickets,
       activePromotions,
       activeCategories,
@@ -149,7 +179,6 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
       activeSubscriptions,
       activeNegotiations,
       overdueNegotiations,
-      staleAcceptedBookings,
       recentBookings,
       settings,
     ] = await Promise.all([
@@ -158,9 +187,13 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
         providers: sql<number>`count(*) filter (where ${usersTable.role} = 'provider')::int`,
         customers: sql<number>`count(*) filter (where ${usersTable.role} = 'customer')::int`,
         admins: sql<number>`count(*) filter (where ${usersTable.role} = 'admin')::int`,
+        pendingVerification: sql<number>`count(*) filter (where ${usersTable.role} = 'provider' and ${usersTable.isDeactivated} = false and ${eq(usersTable.verificationStatus, "pending")})::int`,
+        approvedVerification: sql<number>`count(*) filter (where ${usersTable.role} = 'provider' and ${usersTable.isDeactivated} = false and ${eq(usersTable.verificationStatus, "approved")})::int`,
+        onlineProviders: sql<number>`count(*) filter (where ${usersTable.role} = 'provider' and ${availableProvider})::int`,
+        blockedProviders: sql<number>`count(*) filter (where ${usersTable.role} = 'provider' and ${usersTable.isBlocked} = true)::int`,
         premiumUsers: sql<number>`count(*) filter (where ${usersTable.isPremium} = true)::int`,
         totalCommission: sql<number>`coalesce(sum(${usersTable.totalCommission}) filter (where ${usersTable.role} = 'provider'), 0)`,
-        pendingCommission: sql<number>`coalesce(sum(${usersTable.pendingCommission}) filter (where ${usersTable.role} = 'provider'), 0)`,
+        pendingCommission: sql<number>`coalesce(sum(${usersTable.pendingCommission}) filter (where ${pendingProviderDues}), 0)`,
       }).from(usersTable),
       db.select({
         pendingBookings: sql<number>`count(*) filter (where ${bookingsTable.status} = 'pending')::int`,
@@ -168,15 +201,12 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
         inProgressBookings: sql<number>`count(*) filter (where ${bookingsTable.status} = 'in_progress')::int`,
         completedBookings: sql<number>`count(*) filter (where ${bookingsTable.status} = 'completed')::int`,
         cancelledBookings: sql<number>`count(*) filter (where ${bookingsTable.status} = 'cancelled')::int`,
-        completedJobValue: sql<number>`coalesce(sum(${bookingsTable.price}) filter (where ${bookingsTable.status} = 'completed'), 0)`,
+        staleAcceptedBookings: sql<number>`count(*) filter (where ${staleAcceptedBooking(now)})::int`,
+        completedJobValue: sql<number>`coalesce(sum(${completedJobValue}) filter (where ${bookingsTable.status} = 'completed'), 0)`,
         earnedCommission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}) filter (where ${bookingsTable.status} = 'completed'), 0)`,
       }).from(bookingsTable),
-      db.$count(usersTable, and(eq(usersTable.role, "provider"), eq(usersTable.verificationStatus, "pending"), eq(usersTable.isDeactivated, false))),
-      db.$count(usersTable, and(eq(usersTable.role, "provider"), eq(usersTable.verificationStatus, "approved"), eq(usersTable.isDeactivated, false))),
-      db.$count(usersTable, and(eq(usersTable.role, "provider"), eq(usersTable.isAvailable, true), eq(usersTable.isBlocked, false), eq(usersTable.isDeactivated, false))),
-      db.$count(usersTable, and(eq(usersTable.role, "provider"), eq(usersTable.isBlocked, true))),
-      db.$count(supportTicketsTable, inArray(supportTicketsTable.status, ["open", "in_progress"])),
-      db.$count(promotionsTable, and(eq(promotionsTable.isActive, true), or(sql`${promotionsTable.validUntil} IS NULL`, gte(promotionsTable.validUntil, now)))),
+      db.$count(supportTicketsTable, unresolvedSupportTicket),
+      db.$count(promotionsTable, activePromotion(now)),
       db.$count(serviceCategoriesTable, eq(serviceCategoriesTable.isActive, true)),
       db.$count(commissionPaymentsTable, eq(commissionPaymentsTable.status, "pending")),
       db.$count(withdrawalRequestsTable, eq(withdrawalRequestsTable.status, "pending")),
@@ -187,12 +217,7 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
       db.$count(userSubscriptionsTable, eq(userSubscriptionsTable.status, "pending")),
       db.$count(userSubscriptionsTable, eq(userSubscriptionsTable.status, "active")),
       db.$count(negotiationsTable, inArray(negotiationsTable.status, ["customer_offer", "provider_counter"])),
-      db.$count(negotiationsTable, and(
-        inArray(negotiationsTable.status, ["customer_offer", "provider_counter"]),
-        sql`${negotiationsTable.expiresAt} IS NOT NULL`,
-        lte(negotiationsTable.expiresAt, now),
-      )),
-      db.$count(bookingsTable, and(eq(bookingsTable.status, "accepted"), lte(bookingsTable.updatedAt, staleAcceptedCutoff))),
+      db.$count(negotiationsTable, overdueNegotiation(now)),
       db.execute<{ id: string; service: string; status: string; price: number | null; customer_name: string | null; provider_name: string | null; created_at: Date }>(
         sql`SELECT b.id, b.service, b.status, b.price, cu.name AS customer_name, pu.name AS provider_name, b.created_at FROM bookings b LEFT JOIN users cu ON cu.id = b.customer_id LEFT JOIN users pu ON pu.id = b.provider_id ORDER BY b.created_at DESC LIMIT 8`
       ),
@@ -202,13 +227,15 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
     const users = userStats[0] || {} as any;
     const bookings = bookingStats[0] || {} as any;
     const activeBookings = Number(bookings.acceptedBookings || 0) + Number(bookings.inProgressBookings || 0);
+    const { pendingVerification, approvedVerification, onlineProviders, blockedProviders } = users;
+    const { staleAcceptedBookings } = bookings;
     const alerts = [
-      { key: "verification", label: "Provider verifications waiting", count: Number(pendingVerification), severity: Number(pendingVerification) >= 10 ? "high" : "medium", to: "/verification" },
-      { key: "withdrawals", label: "Withdrawal requests waiting", count: Number(pendingWithdrawals), severity: Number(pendingWithdrawals) >= 10 ? "high" : "medium", to: "/withdrawals" },
-      { key: "refunds", label: "Refund requests waiting", count: Number(pendingRefunds), severity: Number(pendingRefunds) >= 5 ? "high" : "medium", to: "/refunds" },
-      { key: "negotiations", label: "Overdue negotiations", count: Number(overdueNegotiations), severity: "high", to: "/negotiations" },
-      { key: "accepted", label: "Accepted jobs idle for 2+ hours", count: Number(staleAcceptedBookings), severity: "high", to: "/bookings" },
-      { key: "support", label: "Open support tickets", count: Number(openSupportTickets), severity: Number(openSupportTickets) >= 20 ? "high" : "medium", to: "/complaints" },
+      { key: "verification", label: "Provider verifications waiting", count: Number(pendingVerification), severity: Number(pendingVerification) >= 10 ? "high" : "medium", to: "/verification?status=pending" },
+      { key: "withdrawals", label: "Withdrawal requests waiting", count: Number(pendingWithdrawals), severity: Number(pendingWithdrawals) >= 10 ? "high" : "medium", to: "/withdrawals?status=pending" },
+      { key: "refunds", label: "Refund requests waiting", count: Number(pendingRefunds), severity: Number(pendingRefunds) >= 5 ? "high" : "medium", to: "/refunds?status=pending" },
+      { key: "negotiations", label: "Overdue negotiations", count: Number(overdueNegotiations), severity: "high", to: "/negotiations?status=overdue" },
+      { key: "accepted", label: "Accepted jobs idle for 2+ hours", count: Number(staleAcceptedBookings), severity: "high", to: "/bookings?status=stale_accepted" },
+      { key: "support", label: "Open support tickets", count: Number(openSupportTickets), severity: Number(openSupportTickets) >= 20 ? "high" : "medium", to: "/complaints?status=unresolved" },
     ].filter((alert) => alert.count > 0);
 
     return res.json({
@@ -330,6 +357,46 @@ type AdminWorkItem = {
   href: string;
   seen?: boolean;
 };
+
+const workItemNotificationRoutes = {
+  payments: "commission_payment",
+  subscriptions: "subscription",
+  support: "support_ticket",
+  "rate-requests": "rate_request",
+  "document-renewals": "document_renewal",
+  "reported-issues": "reported_issue",
+} as const;
+
+function linkedOperationKey(href: string): string | null {
+  if (!href.startsWith("/") || href.startsWith("//")) return null;
+  const url = new URL(href, "https://admin.invalid");
+  if (url.origin !== "https://admin.invalid") return null;
+  const [section, pathId] = url.pathname.replace(/^\/(?:admin\/)?/, "").split("/");
+  const focus = pathId || url.searchParams.get("focus");
+  if (!focus) return null;
+  if (section === "requests") {
+    const tab = url.searchParams.get("tab");
+    if (tab === "deletions") return `deletion_request:${focus}`;
+    if (tab === "services") return `service_request:${focus}`;
+  }
+  const type = workItemNotificationRoutes[section as keyof typeof workItemNotificationRoutes];
+  return type ? `${type}:${focus}` : null;
+}
+
+function distinctOperationItems(items: AdminWorkItem[]): AdminWorkItem[] {
+  const workKeys = new Set(items.filter(item => item.resourceType !== "admin_notification")
+    .map(item => `${item.resourceType}:${item.id}`));
+  const seen = new Set<string>();
+  return items.filter(item => {
+    const key = item.resourceType === "admin_notification"
+      ? linkedOperationKey(item.href) || `admin_notification:${item.id}`
+      : `${item.resourceType}:${item.id}`;
+    if (item.resourceType === "admin_notification" && workKeys.has(key)) return false;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 router.get("/operations-inbox", requirePermission("dashboard.read"), async (req: AuthRequest, res) => {
   try {
@@ -500,6 +567,7 @@ router.get("/operations-inbox", requirePermission("dashboard.read"), async (req:
       logger.warn({ err: result.reason, source, adminId: req.user!.userId }, "admin operations inbox source unavailable");
     });
 
+    items = distinctOperationItems(items);
     const personIds = [...new Set(items.map((item) => item.personId).filter((value): value is string => Boolean(value)))];
     let people: Array<{ id: string; name: string; publicId: string }> = [];
     if (personIds.length) {
@@ -636,7 +704,7 @@ router.get("/customers", requirePermission("users.read"), async (req: AuthReques
       db.select().from(usersTable).where(where).orderBy(direction === "asc" ? sql`${orderColumn} asc` : sql`${orderColumn} desc`).limit(limit).offset(offset),
       db.select({ total: sql<number>`count(*)::int` }).from(usersTable).where(where),
     ]);
-    return res.json({ customers: rows.map(toSafeUser), total: Number(countRow?.total || 0), page, limit });
+    return res.json({ customers: rows.map(safeUserAllowlist), total: Number(countRow?.total || 0), page, limit });
   } catch (error) { logger.error({ err: error }, "admin customer list error"); return res.status(500).json({ error: "Failed to load customers" }); }
 });
 
@@ -695,32 +763,41 @@ router.patch("/customers/:id/profile", requirePermission("users.write"), async (
   return res.json({ success: true });
 });
 
+function userActivityCapabilities(admin: NonNullable<AuthRequest["user"]>) {
+  return {
+    bookings: hasAdminPermission(admin, "bookings.read"),
+    finance: hasAdminPermission(admin, "finance.read"),
+    support: hasAdminPermission(admin, "complaints.read"),
+    audit: hasAdminPermission(admin, "audit.read"),
+    verification: hasAdminPermission(admin, "verification.read"),
+    broadcasts: hasAdminPermission(admin, "broadcasts.read"),
+    notifications: hasAdminPermission(admin, "notifications.read"),
+  };
+}
+
 router.get("/customers/:id/activity", requirePermission("users.read"), async (req: AuthRequest, res) => {
   try {
     const userId = String(req.params.id);
     const customer = await findCustomer(userId);
     if (!customer) return res.status(404).json({ error: "Customer not found" });
-    const canBookings = hasAdminPermission(req.user!, "bookings.read");
-    const canFinance = hasAdminPermission(req.user!, "finance.read");
-    const canSupport = hasAdminPermission(req.user!, "support.read") || hasAdminPermission(req.user!, "complaints.read");
-    const canAudit = hasAdminPermission(req.user!, "audit.read");
+    const capabilities = userActivityCapabilities(req.user!);
     const [bookings, negotiations, notifications, tickets, reviewsGiven, invoices, refunds, logins, broadcasts] = await Promise.all([
-      canBookings ? db.select().from(bookingsTable).where(eq(bookingsTable.customerId, userId)).orderBy(desc(bookingsTable.createdAt)).limit(200) : Promise.resolve([]),
-      canBookings ? db.select().from(negotiationsTable).where(eq(negotiationsTable.customerId, userId)).orderBy(desc(negotiationsTable.createdAt)).limit(100) : Promise.resolve([]),
-      db.select().from(notificationsTable).where(eq(notificationsTable.userId, userId)).orderBy(desc(notificationsTable.createdAt)).limit(100),
-      canSupport ? db.select().from(supportTicketsTable).where(eq(supportTicketsTable.userId, userId)).orderBy(desc(supportTicketsTable.createdAt)).limit(50) : Promise.resolve([]),
-      db.select().from(reviewsTable).where(eq(reviewsTable.reviewerId, userId)).orderBy(desc(reviewsTable.createdAt)).limit(50),
-      canFinance ? db.select().from(invoicesTable).where(eq(invoicesTable.customerId, userId)).orderBy(desc(invoicesTable.createdAt)).limit(100) : Promise.resolve([]),
-      canFinance ? db.select().from(refundRequestsTable).where(eq(refundRequestsTable.customerId, userId)).orderBy(desc(refundRequestsTable.createdAt)).limit(50) : Promise.resolve([]),
-      canAudit ? db.select().from(loginHistoryTable).where(eq(loginHistoryTable.userId, userId)).orderBy(desc(loginHistoryTable.createdAt)).limit(50) : Promise.resolve([]),
-      db.select().from(broadcastRequestsTable).where(eq(broadcastRequestsTable.customerId, userId)).orderBy(desc(broadcastRequestsTable.createdAt)).limit(100),
+      capabilities.bookings ? db.select().from(bookingsTable).where(eq(bookingsTable.customerId, userId)).orderBy(desc(bookingsTable.createdAt)).limit(200) : Promise.resolve([]),
+      capabilities.bookings ? db.select().from(negotiationsTable).where(eq(negotiationsTable.customerId, userId)).orderBy(desc(negotiationsTable.createdAt)).limit(100) : Promise.resolve([]),
+      capabilities.notifications ? db.select().from(notificationsTable).where(eq(notificationsTable.userId, userId)).orderBy(desc(notificationsTable.createdAt)).limit(100) : [],
+      capabilities.support ? db.select().from(supportTicketsTable).where(eq(supportTicketsTable.userId, userId)).orderBy(desc(supportTicketsTable.createdAt)).limit(50) : Promise.resolve([]),
+      capabilities.support ? db.select().from(reviewsTable).where(eq(reviewsTable.reviewerId, userId)).orderBy(desc(reviewsTable.createdAt)).limit(50) : [],
+      capabilities.finance ? db.select().from(invoicesTable).where(eq(invoicesTable.customerId, userId)).orderBy(desc(invoicesTable.createdAt)).limit(100) : Promise.resolve([]),
+      capabilities.finance ? db.select().from(refundRequestsTable).where(eq(refundRequestsTable.customerId, userId)).orderBy(desc(refundRequestsTable.createdAt)).limit(50) : Promise.resolve([]),
+      capabilities.audit ? db.select().from(loginHistoryTable).where(eq(loginHistoryTable.userId, userId)).orderBy(desc(loginHistoryTable.createdAt)).limit(50) : Promise.resolve([]),
+      capabilities.broadcasts ? db.select().from(broadcastRequestsTable).where(eq(broadcastRequestsTable.customerId, userId)).orderBy(desc(broadcastRequestsTable.createdAt)).limit(100) : [],
     ]);
     const completed = bookings.filter((b: any) => b.status === "completed");
-    return res.json({ user: toSafeUser(customer), capabilities: { bookings: canBookings, finance: canFinance, support: canSupport, audit: canAudit }, stats: { totalBookings: bookings.length, active: bookings.filter((b: any) => ["pending", "accepted", "in_progress"].includes(b.status)).length, completed: completed.length, cancelled: bookings.filter((b: any) => b.status === "cancelled").length, totalAmount: completed.reduce((sum: number, b: any) => sum + Number(b.price || 0), 0), offersSubmitted: negotiations.length, offersAccepted: negotiations.filter((n: any) => n.status === "accepted").length, offersRejected: negotiations.filter((n: any) => n.status === "rejected").length, notifications: notifications.length, complaints: tickets.length }, bookings, negotiations, notifications, complaints: tickets, reviewsGiven, reviewsReceived: [], invoices, commissions: [], withdrawals: [], refunds, loginHistory: logins, broadcasts, documents: [] });
+    return res.json({ user: safeUserAllowlist(customer), capabilities, stats: { totalBookings: bookings.length, active: bookings.filter((b: any) => ["pending", "accepted", "in_progress"].includes(b.status)).length, completed: completed.length, cancelled: bookings.filter((b: any) => b.status === "cancelled").length, totalAmount: completed.reduce((sum: number, b: any) => sum + Number(b.price || 0), 0), offersSubmitted: negotiations.length, offersAccepted: negotiations.filter((n: any) => n.status === "accepted").length, offersRejected: negotiations.filter((n: any) => n.status === "rejected").length, notifications: notifications.length, complaints: tickets.length }, bookings, negotiations, notifications, complaints: tickets, reviewsGiven, reviewsReceived: [], invoices, commissions: [], withdrawals: [], refunds, loginHistory: logins, broadcasts, documents: [] });
   } catch (error) { logger.error({ err: error }, "admin customer activity error"); return res.status(500).json({ error: "Failed to load customer activity" }); }
 });
 
-router.get("/users", requirePermission("users.read"), async (req, res) => {
+router.get("/users", requirePermission("users.read"), async (req: AuthRequest, res) => {
   try {
     const role =
       typeof req.query.role === "string" && req.query.role.trim()
@@ -732,6 +809,7 @@ router.get("/users", requirePermission("users.read"), async (req, res) => {
         : undefined;
 
     const conditions = [] as any[];
+    if (req.user!.adminRole !== "super_admin") conditions.push(ne(usersTable.role, "admin"));
     if (role) conditions.push(eq(usersTable.role, role));
     if (search) {
       conditions.push(
@@ -756,24 +834,27 @@ router.get("/users", requirePermission("users.read"), async (req, res) => {
       .limit(limit)
       .offset(offset);
 
-    return res.json({ users: users.map((user) => toSafeUser(user)), page, limit });
+    return res.json({ users: users.map((user) => safeUserAllowlist(user)), page, limit });
   } catch (error) {
     logger.error({ err: error }, "admin users error");
     return res.status(500).json({ error: "Failed to load users" });
   }
 });
 
-router.get("/users/:id", requirePermission("users.read"), async (req, res) => {
+router.get("/users/:id", requirePermission("users.read"), async (req: AuthRequest, res) => {
   try {
     const user = await db.query.usersTable.findFirst({
-      where: eq(usersTable.id, String(req.params.id)),
+      where: and(
+        eq(usersTable.id, String(req.params.id)),
+        req.user!.adminRole === "super_admin" ? undefined : ne(usersTable.role, "admin"),
+      ),
     });
 
     if (!user) {
       return res.status(404).json({ error: "User not found" });
     }
 
-    return res.json({ user: toSafeUser(user) });
+    return res.json({ user: safeUserAllowlist(user) });
   } catch (error) {
     logger.error({ err: error }, "admin user detail error");
     return res.status(500).json({ error: "Failed to load user details" });
@@ -808,7 +889,7 @@ router.get("/providers", requirePermission("users.read"), async (req, res) => {
     if (status === "blocked") conditions.push(eq(usersTable.isBlocked, true));
     if (status === "verified") conditions.push(eq(usersTable.isVerified, true));
     if (status === "unverified") conditions.push(eq(usersTable.isVerified, false));
-    if (status === "available") conditions.push(eq(usersTable.isAvailable, true));
+    if (status === "available") conditions.push(availableProvider);
     if (status === "offline") conditions.push(eq(usersTable.isAvailable, false));
     if (status === "deactivated") conditions.push(eq(usersTable.isDeactivated, true));
 
@@ -817,7 +898,7 @@ router.get("/providers", requirePermission("users.read"), async (req, res) => {
       db.select().from(usersTable).where(where).orderBy(desc(usersTable.updatedAt)).limit(limit).offset(offset),
       db.select({ total: sql<number>`count(*)::int` }).from(usersTable).where(where),
     ]);
-    return res.json({ providers: providers.map((provider) => toSafeUser(provider)), page, limit, total: Number(summary?.total || 0) });
+    return res.json({ providers: providers.map((provider) => safeUserAllowlist(provider)), page, limit, total: Number(summary?.total || 0) });
   } catch (error) {
     logger.error({ err: error }, "admin providers error");
     return res.status(500).json({ error: "Failed to load providers" });
@@ -827,7 +908,7 @@ router.get("/providers", requirePermission("users.read"), async (req, res) => {
 router.patch("/providers/:id/commission-limit", requirePermission("finance.write"), async (req: AuthRequest, res) => {
   try {
     const limit = Number((req.body as any).commissionLimit);
-    if (!Number.isFinite(limit) || limit < 0) {
+    if (!Number.isInteger(limit) || limit < 100 || limit > 10_000_000) {
       return res.status(400).json({ error: "Valid commissionLimit is required" });
     }
 
@@ -838,15 +919,16 @@ router.patch("/providers/:id/commission-limit", requirePermission("finance.write
       return res.status(404).json({ error: "Provider not found" });
     }
 
-    const shouldBlock = Number(provider.pendingCommission || 0) >= limit;
+    const shouldBlock = sql<boolean>`((coalesce(${usersTable.pendingCommission}, 0) >= ${limit}
+      AND NOT EXISTS (SELECT 1 FROM bookings WHERE provider_id = ${usersTable.id} AND status IN ('started', 'in_progress')))
+      OR (${usersTable.blockedReason} = ${COMMISSION_LIMIT_REASON} AND coalesce(${usersTable.pendingCommission}, 0) > 0)) IS TRUE`;
     await db
       .update(usersTable)
       .set({
         commissionLimit: limit,
-        isBlocked: shouldBlock,
-        blockedReason: shouldBlock
-          ? "Commission due limit reached. Please clear your Athoo dues."
-          : null,
+        isAvailable: sql<boolean>`CASE WHEN ${shouldBlock} THEN FALSE ELSE ${usersTable.isAvailable} END`,
+        isBlocked: sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${COMMISSION_LIMIT_REASON} THEN TRUE ELSE ${shouldBlock} END`,
+        blockedReason: sql<string | null>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${COMMISSION_LIMIT_REASON} THEN ${usersTable.blockedReason} WHEN ${shouldBlock} THEN ${COMMISSION_LIMIT_REASON} ELSE NULL END`,
         updatedAt: new Date(),
       })
       .where(eq(usersTable.id, String(req.params.id)));
@@ -855,7 +937,7 @@ router.patch("/providers/:id/commission-limit", requirePermission("finance.write
       where: eq(usersTable.id, String(req.params.id)),
     });
     await logAdminAction(req, "provider_commission_limit_updated", "user", req.params.id, { commissionLimit: limit });
-    return res.json({ provider: toSafeUser(updated) });
+    return res.json({ provider: safeUserAllowlist(updated) });
   } catch (error) {
     logger.error({ err: error }, "admin commission limit error");
     return res.status(500).json({ error: "Failed to update commission limit" });
@@ -865,7 +947,7 @@ router.patch("/providers/:id/commission-limit", requirePermission("finance.write
 router.post("/providers/:id/commission-payment", requirePermission("finance.write"), async (req: AuthRequest, res) => {
   try {
     const amount = Number((req.body as any).amount);
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 2147483647) {
       return res.status(400).json({ error: "Valid payment amount is required" });
     }
 
@@ -876,29 +958,52 @@ router.post("/providers/:id/commission-payment", requirePermission("finance.writ
       return res.status(404).json({ error: "Provider not found" });
     }
 
-    const nextPending = Math.max(0, Number(provider.pendingCommission || 0) - amount);
-    const shouldBlock =
-      nextPending >=
-      Number(provider.commissionLimit || DEFAULT_PLATFORM_SETTINGS.defaultCommissionLimit);
-
-    await db
-      .update(usersTable)
+    const rawReference = req.get("Idempotency-Key") ?? req.body?.paymentReference;
+    if (rawReference != null && (typeof rawReference !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(rawReference))) {
+      return res.status(400).json({ error: "Invalid payment reference" });
+    }
+    const referenceId = rawReference ? `${provider.id}:${rawReference}` : generateId();
+    const outcome = await db.transaction(async (tx) => {
+      await tx.execute(sql`select id from users where id = ${provider.id} for update`);
+      const current = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, provider.id) });
+      if (!current || current.role !== "provider") return { error: "Provider not found" };
+      const prior = await tx.query.financeLedgerTable.findFirst({ where: and(eq(financeLedgerTable.referenceType, "manual_commission_payment"), eq(financeLedgerTable.referenceId, referenceId)) });
+      if (prior) {
+        if (prior.amount !== amount || prior.providerId !== provider.id) return { error: "Payment reference already used with different details" };
+        return { updated: current, duplicate: true };
+      }
+      if (amount > Number(current.pendingCommission || 0)) return { error: "Payment exceeds pending commission" };
+      const nextPending = Number(current.pendingCommission || 0) - amount;
+      const currentLimit = providerCommissionLimit(current, await getPlatformSettings({ fresh: true, reader: tx }));
+      const working = await tx.query.bookingsTable.findFirst({
+        columns: { id: true },
+        where: and(eq(bookingsTable.providerId, current.id), inArray(bookingsTable.status, ["started", "in_progress"])),
+      });
+      const shouldBlock = (!working && nextPending >= currentLimit) ||
+        (nextPending > 0 && current.blockedReason === COMMISSION_LIMIT_REASON);
+      const clearedCommissionBlock = commissionBlockCleared(current, nextPending);
+      const [updated] = await tx.update(usersTable)
       .set({
         pendingCommission: nextPending,
-        isBlocked: shouldBlock,
-        blockedReason: shouldBlock
-          ? "Commission due limit reached. Please clear your Athoo dues."
-          : null,
+        commissionThresholdMask: current.commissionThresholdMask & commissionThresholdMask(nextPending, currentLimit),
+        isBlocked: clearedCommissionBlock ? false : sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${COMMISSION_LIMIT_REASON} THEN TRUE ELSE ${shouldBlock} END`,
+        blockedReason: sql<string | null>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${COMMISSION_LIMIT_REASON} THEN ${usersTable.blockedReason} WHEN ${shouldBlock} THEN ${COMMISSION_LIMIT_REASON} ELSE NULL END`,
+        ...(clearedCommissionBlock ? { blockedReason: null } : {}),
         lastCommissionPaymentAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(eq(usersTable.id, String(req.params.id)));
-
-    const updated = await db.query.usersTable.findFirst({
-      where: eq(usersTable.id, String(req.params.id)),
+      .where(eq(usersTable.id, provider.id)).returning();
+      await tx.insert(financeLedgerTable).values({
+        id: generateId(), entryType: "commission_received", referenceType: "manual_commission_payment",
+        referenceId, providerId: provider.id, amount, paymentReference: rawReference ?? null,
+        createdBy: req.user!.userId, occurredAt: new Date(),
+      });
+      return { updated, duplicate: false };
     });
-    await logAdminAction(req, "provider_commission_payment_recorded", "user", req.params.id, { amount });
-    return res.json({ provider: toSafeUser(updated) });
+    if ("error" in outcome) return res.status(409).json({ error: outcome.error });
+    const updated = outcome.updated;
+    if (!outcome.duplicate) await logAdminAction(req, "provider_commission_payment_recorded", "user", req.params.id, { amount, referenceId });
+    return res.json({ provider: safeUserAllowlist(updated) });
   } catch (error) {
     logger.error({ err: error }, "admin commission payment error");
     return res.status(500).json({ error: "Failed to record commission payment" });
@@ -915,8 +1020,10 @@ router.get("/bookings", requirePermission("bookings.read"), async (req, res) => 
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
     const offset = (page - 1) * limit;
     const conditions = [];
-    if (status === "active") conditions.push(inArray(bookingsTable.status, ["accepted", "in_progress"]));
-    else if (status) conditions.push(eq(bookingsTable.status, status));
+    const statusCondition = status === "active"
+      ? inArray(bookingsTable.status, ["accepted", "in_progress"])
+      : status === "stale_accepted" ? staleAcceptedBooking(new Date())
+      : status ? eq(bookingsTable.status, status) : undefined;
     if (dateFrom) conditions.push(gte(bookingsTable.scheduledDate, dateFrom));
     if (dateTo) conditions.push(lte(bookingsTable.scheduledDate, dateTo));
     if (q) {
@@ -932,11 +1039,12 @@ router.get("/bookings", requirePermission("bookings.read"), async (req, res) => 
         eq(bookingsTable.publicId, q),
       ));
     }
-    const where = conditions.length ? and(...conditions) : undefined;
+    const filters = and(...conditions);
+    const where = and(filters, statusCondition);
     const [bookings, countRows, statusRows] = await Promise.all([
       db.select().from(bookingsTable).where(where).orderBy(desc(bookingsTable.createdAt)).limit(limit).offset(offset),
       db.select({ count: sql<number>`count(*)::int` }).from(bookingsTable).where(where),
-      db.select({ status: bookingsTable.status, count: sql<number>`count(*)::int` }).from(bookingsTable).groupBy(bookingsTable.status),
+      db.select({ status: bookingsTable.status, count: sql<number>`count(*)::int` }).from(bookingsTable).where(filters).groupBy(bookingsTable.status),
     ]);
     const counts: Record<string, number> = { all: 0, pending: 0, accepted: 0, in_progress: 0, completed: 0, cancelled: 0 };
     for (const row of statusRows) {
@@ -977,6 +1085,7 @@ router.patch("/bookings/:id/cancel", requirePermission("bookings.write"), async 
       const [updated] = await tx.update(bookingsTable).set({ status: "cancelled", updatedAt: new Date() })
         .where(and(eq(bookingsTable.id, bookingId), eq(bookingsTable.status, existing.status))).returning();
       if (!updated) return null;
+      if (existing.status !== "completed") await releaseBookingPromotion(tx, updated.id, new Date());
       await tx.insert(bookingOperationsTable).values({
         id: generateId(), bookingId, adminId: req.user!.userId, adminName: admin?.name || "Athoo Admin",
         action: "cancelled", reason: reason.slice(0, 500), fromProviderId: existing.providerId,
@@ -985,9 +1094,6 @@ router.patch("/bookings/:id/cancel", requirePermission("bookings.write"), async 
       return updated;
     });
     if (!result) return res.status(409).json({ error: "Booking changed on another device. Refresh and try again." });
-    if (["accepted", "in_progress"].includes(existing.status)) {
-      await restoreProviderAvailabilityIfCompliant(existing.providerId, "admin_cancelled");
-    }
     await logAdminAction(req, "booking_cancelled_by_operations", "booking", bookingId, { reason, previousStatus: existing.status });
     emitToUser(result.customerId, "booking:cancelled", { booking: result, reason });
     emitToUser(result.providerId, "booking:cancelled", { booking: result, reason });
@@ -1020,7 +1126,7 @@ router.patch("/bookings/:id/reassign", requirePermission("bookings.write"), asyn
     }
     const services = Array.isArray(provider.services) ? provider.services.map(String) : [];
     if (existing.categorySlug && !services.includes(existing.categorySlug)) return res.status(400).json({ error: "The replacement provider is not approved for this service" });
-    const block = await getProviderActiveWorkBlock(providerId);
+    const block = await getProviderActiveWorkBlock(providerId, { slot: existing });
     if (block.blocked) return res.status(409).json({ error: block.message || "The replacement provider is busy" });
     if (!(await providerScheduleAllows(providerId, existing.scheduledDate, existing.scheduledTime))) return res.status(400).json({ error: "The replacement provider is unavailable at the scheduled time" });
     const customerLat = Number(existing.customerLat ?? existing.pickedLat);
@@ -1061,8 +1167,8 @@ router.patch("/bookings/:id/reassign", requirePermission("bookings.write"), asyn
 
 router.get("/settings", requirePermission("settings.read"), async (_req, res) => {
   try {
-    const settings = await getPlatformSettings();
-    return res.json({ settings });
+    const settings = await getPlatformSettings({ fresh: true });
+    return res.json({ settings: { ...settings, effectiveCommissionLimit: currentCommissionLimit(settings) } });
   } catch (error) {
     logger.error({ err: error }, "admin settings error");
     return res.status(500).json({ error: "Failed to load settings" });
@@ -1076,7 +1182,7 @@ router.patch("/settings", requirePermission("settings.write"), async (req: AuthR
     const updateEvent = { resource: "settings", action: "updated" };
     emitToRole("customer", "admin:event", updateEvent);
     emitToRole("provider", "admin:event", updateEvent);
-    return res.json({ settings });
+    return res.json({ settings: { ...settings, effectiveCommissionLimit: currentCommissionLimit(settings) } });
   } catch (error) {
     if (error instanceof PlatformSettingsValidationError) {
       return res.status(400).json({ error: error.message });
@@ -1144,6 +1250,8 @@ router.get("/settings/integrations/status", requirePermission("settings.read"), 
     const maps = getMapConfigurationStatus(runtimeMapOverrides);
     const queue = queueStats();
     const cache = infrastructure.cache;
+    const uploadScanner = getUploadScannerStatus();
+    const uploadMaintenance = uploadSecurityMaintenanceStats();
 
     return res.json({
       runtimeConfigurationEnabled: communicationOverrides.enabled === true,
@@ -1207,6 +1315,26 @@ router.get("/settings/integrations/status", requirePermission("settings.read"), 
           },
           error: storage.error,
         },
+        uploadScanner: {
+          provider: "external_https",
+          mode: uploadScanner.mode,
+          configured: uploadScanner.configured,
+          productionSafe: uploadScanner.productionSafe,
+          runtimeSwitchable: false,
+          restartRequired: true,
+        },
+        uploadSecurityMaintenance: {
+          provider: "built_in",
+          configured: true,
+          productionSafe: uploadMaintenance.lastError === null,
+          runtimeSwitchable: false,
+          restartRequired: true,
+          running: uploadMaintenance.running,
+          lastRunAt: uploadMaintenance.lastRunAt,
+          lastExpiredCount: uploadMaintenance.lastExpiredCount,
+          lastCleanupCount: uploadMaintenance.lastCleanupCount,
+          error: uploadMaintenance.lastError,
+        },
         calls: {
           provider: calls.provider,
           configured: calls.productionReady,
@@ -1243,6 +1371,7 @@ router.get("/settings/integrations/status", requirePermission("settings.read"), 
         email: ["smtp", "http_json", "disabled"],
         push: ["expo", "http_json", "disabled"],
         storage: ["r2", "s3", "minio", "wasabi", "backblaze_b2", "digitalocean_spaces", "custom_s3", "gcs", "local-development"],
+        uploadScanner: ["external_https"],
         otp: ["whatsapp_cloud", "email", "http_sms"],
         calls: ["webrtc", "webrtc-turn", "webrtc-stun", "audio-fallback"],
         queue: ["postgres"],
@@ -1251,7 +1380,7 @@ router.get("/settings/integrations/status", requirePermission("settings.read"), 
       },
       notes: {
         runtimeSwitching: "Email and push may be switched at runtime after their credentials are configured in the deployment secret manager.",
-        restartRequired: "Storage, queue, cache, OTP channel order, and call infrastructure remain deployment settings because changing them can affect durable state or active sessions. Storage changes use standard adapters and require a restart plus migration verification, not source-code changes.",
+        restartRequired: "Storage, upload scanning, queue, cache, OTP channel order, and call infrastructure remain deployment settings because changing them can affect durable state or active sessions. Storage changes use standard adapters and require a restart plus migration verification, not source-code changes.",
         cacheScaling: "Memory cache is supported for one API instance. Redis is reserved but intentionally fails closed until a shared adapter is implemented and every cache consumer is migrated.",
       },
     });
@@ -1276,6 +1405,27 @@ router.post("/settings/integrations/storage/test", requirePermission("settings.w
     return res.status(502).json({
       ok: false,
       error: error instanceof Error ? error.message : "Storage provider test failed",
+    });
+  }
+});
+
+router.post("/settings/integrations/upload-scanner/test", requirePermission("settings.write"), async (req: AuthRequest, res) => {
+  try {
+    const result = await testConfiguredUploadScanner();
+    await logAdminAction(req, "upload_scanner_connectivity_tested", "settings", undefined, {
+      ok: result.ok,
+      configured: result.configured,
+      productionSafe: result.productionSafe,
+      scanner: result.scanner,
+      latencyMs: result.latencyMs,
+      error: result.error,
+    });
+    return res.status(result.ok ? 200 : 502).json(result);
+  } catch (error) {
+    logger.warn({ err: error }, "admin upload scanner connectivity test failed");
+    return res.status(502).json({
+      ok: false,
+      error: "Upload scanner connectivity test failed",
     });
   }
 });
@@ -1533,7 +1683,7 @@ router.patch("/users/:id/availability", requirePermission("users.write"), async 
       data: { isAvailable, source: "admin" },
     }).catch(() => undefined);
     await logAdminAction(req, "provider_availability_overridden", "user", providerId, { isAvailable, reason, providerName: provider.name });
-    return res.json({ user: toSafeUser(updated) });
+    return res.json({ user: safeUserAllowlist(updated) });
   } catch (error) {
     logger.error({ err: error }, "provider availability override error");
     return res.status(500).json({ error: "Failed to update provider availability" });
@@ -1585,7 +1735,7 @@ router.patch("/users/:id/block", requirePermission("users.write"), async (req: A
     await notifyUser({ userId: providerId, title: "Provider account blocked", body: reason, type: "system", link: "/provider/profile", data: { source: "admin" }, email: { category: "security", templateKey: "account_status", variables: { status: "blocked", reason } } }).catch(() => undefined);
     const updated = await db.query.usersTable.findFirst({ where: eq(usersTable.id, providerId) });
     await logAdminAction(req, "provider_blocked", "user", providerId, { reason, providerName: provider.name });
-    return res.json({ user: toSafeUser(updated) });
+    return res.json({ user: safeUserAllowlist(updated) });
   } catch (e) {
     logger.error({ err: e }, "provider block error");
     return res.status(500).json({ error: "Failed to block provider" });
@@ -1603,10 +1753,67 @@ router.patch("/users/:id/unblock", requirePermission("users.write"), async (req:
     await notifyUser({ userId: providerId, title: "Provider account unblocked", body: reason, type: "system", link: "/provider/profile", data: { source: "admin" }, email: { category: "security", templateKey: "account_status", variables: { status: "active", reason } } }).catch(() => undefined);
     const updated = await db.query.usersTable.findFirst({ where: eq(usersTable.id, providerId) });
     await logAdminAction(req, "provider_unblocked", "user", providerId, { reason, providerName: provider.name });
-    return res.json({ user: toSafeUser(updated) });
+    return res.json({ user: safeUserAllowlist(updated) });
   } catch (e) {
     logger.error({ err: e }, "provider unblock error");
     return res.status(500).json({ error: "Failed to unblock provider" });
+  }
+});
+
+router.get("/verification/providers", requirePermission("verification.read"), async (req, res) => {
+  try {
+    const validStatuses = ["pending", "in_process", "approved", "rejected"] as const;
+    const requestedStatus = typeof req.query.status === "string" ? req.query.status : "pending";
+    const status = validStatuses.includes(requestedStatus as (typeof validStatuses)[number])
+      ? requestedStatus
+      : "pending";
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
+    const offset = (page - 1) * limit;
+
+    const baseWhere = and(
+      eq(usersTable.role, "provider"),
+      eq(usersTable.isDeactivated, false),
+    );
+    const pageWhere = and(
+      baseWhere,
+      eq(usersTable.verificationStatus, status),
+    );
+
+    const [rows, total, statsRows] = await Promise.all([
+      db.select()
+        .from(usersTable)
+        .where(pageWhere)
+        .orderBy(desc(usersTable.joinedAt))
+        .limit(limit)
+        .offset(offset),
+      db.$count(usersTable, pageWhere),
+      db.select({
+        pending: sql<number>`count(*) filter (where ${usersTable.verificationStatus} = 'pending')::int`,
+        inProcess: sql<number>`count(*) filter (where ${usersTable.verificationStatus} = 'in_process')::int`,
+        approved: sql<number>`count(*) filter (where ${usersTable.verificationStatus} = 'approved')::int`,
+        rejected: sql<number>`count(*) filter (where ${usersTable.verificationStatus} = 'rejected')::int`,
+      })
+        .from(usersTable)
+        .where(baseWhere),
+    ]);
+
+    const stats = statsRows[0] || { pending: 0, inProcess: 0, approved: 0, rejected: 0 };
+    return res.json({
+      users: rows.map(safeUserAllowlist),
+      total: Number(total || 0),
+      page,
+      limit,
+      stats: {
+        pending: Number(stats.pending || 0),
+        in_process: Number(stats.inProcess || 0),
+        approved: Number(stats.approved || 0),
+        rejected: Number(stats.rejected || 0),
+      },
+    });
+  } catch (error) {
+    logger.error({ err: error }, "admin verification providers error");
+    return res.status(500).json({ error: "Failed to load provider verification queue" });
   }
 });
 
@@ -1657,7 +1864,7 @@ router.patch("/users/:id/verification-status", requirePermission("verification.w
       sendEmail({ to: updated.email, subject: emailBody.subject, html: emailBody.html, text: emailBody.text }).catch(() => undefined);
     }
     await logAdminAction(req, "provider_verification_status_updated", "user", target.id, { status, note: note?.trim(), providerName: target.name });
-    return res.json({ user: toSafeUser(updated) });
+    return res.json({ user: safeUserAllowlist(updated) });
   } catch (e) {
     logger.error({ err: e }, "verification status error");
     return res.status(500).json({ error: "Failed to update verification status" });
@@ -1715,7 +1922,7 @@ router.patch("/users/:id/deactivate", requirePermission("users.write"), async (r
     await notifyUser({ userId: providerId, title: "Provider account deactivated", body: reason, type: "system", link: "/provider/profile", data: { source: "admin" }, email: { category: "security", templateKey: "account_status", variables: { status: "deactivated", reason } } }).catch(() => undefined);
     const updated = await db.query.usersTable.findFirst({ where: eq(usersTable.id, providerId) });
     await logAdminAction(req, "provider_deactivated", "user", providerId, { reason, providerName: provider.name });
-    return res.json({ user: toSafeUser(updated) });
+    return res.json({ user: safeUserAllowlist(updated) });
   } catch (e) {
     return res.status(500).json({ error: "Failed to deactivate provider" });
   }
@@ -1732,7 +1939,7 @@ router.patch("/users/:id/reactivate", requirePermission("users.write"), async (r
     await notifyUser({ userId: providerId, title: "Provider account reactivated", body: reason, type: "system", link: "/provider/profile", data: { source: "admin" }, email: { category: "security", templateKey: "account_status", variables: { status: "active", reason } } }).catch(() => undefined);
     const updated = await db.query.usersTable.findFirst({ where: eq(usersTable.id, providerId) });
     await logAdminAction(req, "provider_reactivated", "user", providerId, { reason, providerName: provider.name });
-    return res.json({ user: toSafeUser(updated) });
+    return res.json({ user: safeUserAllowlist(updated) });
   } catch (e) {
     return res.status(500).json({ error: "Failed to reactivate provider" });
   }
@@ -1767,7 +1974,7 @@ router.patch("/users/:id/profile", requirePermission("users.write"), async (req:
     if (updated) await propagateChatProfileIdentity(providerId, updated.name);
     await notifyUser({ userId: providerId, title: "Provider profile updated", body: reason, type: "system", link: "/provider/profile", data: { source: "admin" } }).catch(() => undefined);
     await logAdminAction(req, "provider_profile_updated", "user", providerId, { fields: ["name", "location", "bio"], reason, providerName: updated?.name });
-    return res.json({ user: toSafeUser(updated) });
+    return res.json({ user: safeUserAllowlist(updated) });
   } catch (e) {
     logger.error({ err: e }, "admin provider profile update error");
     return res.status(500).json({ error: "Failed to update provider profile" });
@@ -1777,36 +1984,93 @@ router.patch("/users/:id/profile", requirePermission("users.write"), async (req:
 router.patch("/users/:id/notes", requirePermission("users.write"), async (req: AuthRequest, res) => {
   try {
     const { notes } = req.body as { notes?: string };
-    await db.update(usersTable).set({
+    if (notes != null && (typeof notes !== "string" || notes.length > 10000)) {
+      return res.status(400).json({ error: "Notes must be text of at most 10000 characters" });
+    }
+    const [updated] = await db.update(usersTable).set({
       adminNotes: notes || null,
       updatedAt: new Date(),
-    }).where(eq(usersTable.id, String(req.params.id)));
-    const updated = await db.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
+    }).where(and(eq(usersTable.id, String(req.params.id)), inArray(usersTable.role, ["customer", "provider"]))).returning();
+    if (!updated) return res.status(404).json({ error: "User not found" });
     await logAdminAction(req, "user_notes_updated", "user", req.params.id, { userName: updated?.name });
-    return res.json({ user: toSafeUser(updated) });
+    return res.json({ user: safeUserAllowlist(updated) });
   } catch (e) {
     return res.status(500).json({ error: "Failed to update notes" });
+  }
+});
+
+// ─── Warn / Notice ─────────────────────────────────────────────────────────────
+const WARN_KINDS = new Set(["warning", "notice"]);
+router.post("/users/:id/warn", requirePermission("users.write"), async (req: AuthRequest, res) => {
+  try {
+    const kind = String((req.body as any).kind || "warning").trim();
+    const message = String((req.body as any).message || "").trim();
+    if (!WARN_KINDS.has(kind)) {
+      return res.status(400).json({ error: "kind must be 'warning' or 'notice'" });
+    }
+    if (!message || message.length > 1000) {
+      return res.status(400).json({ error: "message required (max 1000 chars)" });
+    }
+    const user = await db.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
+    if (!user || (user.role !== "customer" && user.role !== "provider")) return res.status(404).json({ error: "User not found" });
+
+    const title = kind === "warning" ? "Official Warning from Athoo" : "Notice from Athoo Admin";
+    await notifyUser({
+      userId: user.id,
+      title,
+      body: message.slice(0, 500),
+      type: "account",
+      link: "/account",
+      data: {
+        kind,
+        issuedByAdminId: req.user!.userId,
+        issuedByAdminName: (req.user as any).name || null,
+      },
+    });
+    try {
+      await createAdminNotification({
+        title: `${kind === "warning" ? "Warning" : "Notice"} issued to ${user.name}${user.publicId ? ` [${user.publicId}]` : ` [ID ${user.id}]`}`,
+        message: `${(req.user as any).name || "An admin"} issued a ${kind} to ${user.name} (${user.role})${user.publicId ? ` [${user.publicId}]` : ` [ID ${user.id}]`}: ${message.slice(0, 300)}`,
+        type: "users",
+        link: `/users/${user.id}/activity`,
+      });
+    } catch (adminNotificationError) {
+      logger.error({ err: adminNotificationError }, "warn admin notification error");
+    }
+    await logAdminAction(req, kind === "warning" ? "user_warned" : "user_notice_issued", "user", user.id, {
+      userName: user.name,
+      userPublicId: user.publicId,
+      role: user.role,
+      message: message.slice(0, 200),
+    });
+    return res.json({ ok: true, kind, deliveredTo: { userId: user.id, name: user.name, publicId: user.publicId } });
+  } catch (e) {
+    logger.error({ err: e }, "admin warn error");
+    return res.status(500).json({ error: "Failed to deliver warning/notice" });
   }
 });
 
 router.patch("/users/:id/commission-limit", requirePermission("finance.write"), async (req: AuthRequest, res) => {
   try {
     const limit = Number((req.body as any).commissionLimit);
-    if (!Number.isFinite(limit) || limit < 100) {
+    if (!Number.isInteger(limit) || limit < 100 || limit > 10_000_000) {
       return res.status(400).json({ error: "Valid commissionLimit required (min 100)" });
     }
     const user = await db.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
-    if (!user) return res.status(404).json({ error: "User not found" });
-    const shouldBlock = Number(user.pendingCommission || 0) >= limit;
+    if (!user || user.role !== "provider") return res.status(404).json({ error: "Provider not found" });
+    const shouldBlock = sql<boolean>`((coalesce(${usersTable.pendingCommission}, 0) >= ${limit}
+      AND NOT EXISTS (SELECT 1 FROM bookings WHERE provider_id = ${usersTable.id} AND status IN ('started', 'in_progress')))
+      OR (${usersTable.blockedReason} = ${COMMISSION_LIMIT_REASON} AND coalesce(${usersTable.pendingCommission}, 0) > 0)) IS TRUE`;
     await db.update(usersTable).set({
       commissionLimit: limit,
-      isBlocked: shouldBlock,
-      blockedReason: shouldBlock ? "Commission due limit reached. Please clear your Athoo dues." : user.blockedReason,
+      isAvailable: sql<boolean>`CASE WHEN ${shouldBlock} THEN FALSE ELSE ${usersTable.isAvailable} END`,
+      isBlocked: sql<boolean>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${COMMISSION_LIMIT_REASON} THEN TRUE ELSE ${shouldBlock} END`,
+      blockedReason: sql<string | null>`CASE WHEN ${usersTable.isBlocked} IS TRUE AND ${usersTable.blockedReason} IS DISTINCT FROM ${COMMISSION_LIMIT_REASON} THEN ${usersTable.blockedReason} WHEN ${shouldBlock} THEN ${COMMISSION_LIMIT_REASON} ELSE NULL END`,
       updatedAt: new Date(),
-    }).where(eq(usersTable.id, String(req.params.id)));
+    }).where(and(eq(usersTable.id, String(req.params.id)), eq(usersTable.role, "provider")));
     const updated = await db.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
     await logAdminAction(req, "user_commission_limit_updated", "user", req.params.id, { commissionLimit: limit, userName: user.name });
-    return res.json({ user: toSafeUser(updated) });
+    return res.json({ user: safeUserAllowlist(updated) });
   } catch (e) {
     return res.status(500).json({ error: "Failed to update commission limit" });
   }
@@ -1822,9 +2086,12 @@ router.get("/support", requirePermission("complaints.read"), async (req, res) =>
     const status = String(req.query.status || "all");
     const priority = String(req.query.priority || "all");
     const focus = String(req.query.focus || "").trim();
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
+    const offset = (page - 1) * limit;
     const from = typeof req.query.from === "string" && req.query.from ? new Date(`${req.query.from}T00:00:00.000Z`) : null;
     const to = typeof req.query.to === "string" && req.query.to ? new Date(`${req.query.to}T23:59:59.999Z`) : null;
-    const validStatuses = new Set(["all", "open", "in_progress", "resolved", "closed"]);
+    const validStatuses = new Set(["all", "unresolved", "open", "in_progress", "resolved", "closed"]);
     const validPriorities = new Set(["all", "urgent", "high", "normal", "low"]);
     if (!validStatuses.has(status)) return res.status(400).json({ error: "Invalid support status" });
     if (!validPriorities.has(priority)) return res.status(400).json({ error: "Invalid support priority" });
@@ -1837,7 +2104,8 @@ router.get("/support", requirePermission("complaints.read"), async (req, res) =>
     if (focus) {
       conditions.push(eq(supportTicketsTable.id, focus));
     } else {
-      if (status !== "all") conditions.push(eq(supportTicketsTable.status, status));
+      if (status === "unresolved") conditions.push(unresolvedSupportTicket);
+      else if (status !== "all") conditions.push(eq(supportTicketsTable.status, status));
       if (priority !== "all") conditions.push(eq(supportTicketsTable.priority, priority));
       if (from && !Number.isNaN(from.getTime())) conditions.push(gte(supportTicketsTable.createdAt, from));
       if (to && !Number.isNaN(to.getTime())) conditions.push(lte(supportTicketsTable.createdAt, to));
@@ -1855,12 +2123,23 @@ router.get("/support", requirePermission("complaints.read"), async (req, res) =>
       }
     }
 
-    const tickets = await db
-      .select()
-      .from(supportTicketsTable)
-      .where(conditions.length ? and(...conditions) : undefined)
-      .orderBy(desc(supportTicketsTable.createdAt))
-      .limit(focus ? 1 : 200);
+    const whereClause = conditions.length ? and(...conditions) : undefined;
+    const [tickets, total, statsRows] = await Promise.all([
+      db
+        .select()
+        .from(supportTicketsTable)
+        .where(whereClause)
+        .orderBy(desc(supportTicketsTable.createdAt))
+        .limit(focus ? 1 : limit)
+        .offset(focus ? 0 : offset),
+      db.$count(supportTicketsTable, whereClause),
+      db.select({
+        open: sql<number>`count(*) filter (where ${supportTicketsTable.status} = 'open')::int`,
+        inProgress: sql<number>`count(*) filter (where ${supportTicketsTable.status} = 'in_progress')::int`,
+        urgent: sql<number>`count(*) filter (where ${supportTicketsTable.priority} = 'urgent' and ${supportTicketsTable.status} not in ('resolved','closed'))::int`,
+        resolved: sql<number>`count(*) filter (where ${supportTicketsTable.status} in ('resolved','closed'))::int`,
+      }).from(supportTicketsTable),
+    ]);
 
     const assignedIds = [...new Set(tickets.map((ticket) => ticket.assignedTo).filter((id): id is string => Boolean(id)))];
     const ticketUserIds = [...new Set(tickets.map((ticket) => ticket.userId).filter(Boolean))];
@@ -1870,12 +2149,22 @@ router.get("/support", requirePermission("complaints.read"), async (req, res) =>
       : [];
     const peopleMap = new Map(people.map((person) => [person.id, person]));
 
+    const stats = statsRows[0] || { open: 0, inProgress: 0, urgent: 0, resolved: 0 };
     return res.json({
       tickets: tickets.map((ticket) => ({
         ...ticket,
         userPublicId: peopleMap.get(ticket.userId)?.publicId || null,
         assignedToName: ticket.assignedTo ? peopleMap.get(ticket.assignedTo)?.name || null : null,
       })),
+      total: Number(total || 0),
+      page,
+      limit,
+      stats: {
+        open: Number(stats.open || 0),
+        inProgress: Number(stats.inProgress || 0),
+        urgent: Number(stats.urgent || 0),
+        resolved: Number(stats.resolved || 0),
+      },
     });
   } catch (e) {
     logger.error({ err: e }, "admin support tickets error");
@@ -1946,6 +2235,34 @@ router.patch("/support/:id/status", requirePermission("complaints.write"), async
 
 // ─── Ticket Notes ──────────────────────────────────────────────────────────
 
+// Complaint assignee directory. Only admins who can actually work complaint
+// mutations are returned; this avoids assigning tickets to read-only operators.
+router.get("/support/assignees", requirePermission("complaints.write"), async (_req, res) => {
+  try {
+    const admins = await db
+      .select()
+      .from(usersTable)
+      .where(and(
+        eq(usersTable.role, "admin"),
+        eq(usersTable.isDeactivated, false),
+      ))
+      .orderBy(usersTable.name);
+
+    const assignees = admins
+      .filter((admin) => hasAdminPermission(admin as any, "complaints.write"))
+      .map((admin) => ({
+        id: admin.id,
+        name: admin.name,
+        adminRole: admin.adminRole,
+      }));
+
+    return res.json({ assignees });
+  } catch (e) {
+    logger.error({ err: e }, "support assignee directory error");
+    return res.status(500).json({ error: "Failed to load complaint assignees" });
+  }
+});
+
 router.get("/support/:id/notes", requirePermission("complaints.read"), async (req, res) => {
   try {
     const ticket = await db.query.supportTicketsTable.findFirst({ where: eq(supportTicketsTable.id, String(req.params.id)) });
@@ -2009,16 +2326,39 @@ router.patch("/support/:id/assign", requirePermission("complaints.write"), async
 
     const { assignedTo } = req.body as { assignedTo?: string | null };
     const targetAdminId = assignedTo ? String(assignedTo) : null;
+    let targetAdminName: string | null = null;
+
     if (targetAdminId) {
-      const target = await db.query.usersTable.findFirst({ where: and(eq(usersTable.id, targetAdminId), eq(usersTable.role, "admin"), eq(usersTable.isDeactivated, false)) });
+      const target = await db.query.usersTable.findFirst({
+        where: and(
+          eq(usersTable.id, targetAdminId),
+          eq(usersTable.role, "admin"),
+          eq(usersTable.isDeactivated, false),
+        ),
+      });
       if (!target) return res.status(400).json({ error: "Assigned administrator is not active" });
+      if (!hasAdminPermission(target as any, "complaints.write")) {
+        return res.status(400).json({ error: "Assigned administrator does not have complaint write access" });
+      }
+      targetAdminName = target.name;
     }
 
-    await db.update(supportTicketsTable).set({ assignedTo: targetAdminId, updatedAt: new Date() }).where(eq(supportTicketsTable.id, ticketId));
+    await db.update(supportTicketsTable)
+      .set({ assignedTo: targetAdminId, updatedAt: new Date() })
+      .where(eq(supportTicketsTable.id, ticketId));
+
     const updated = await db.query.supportTicketsTable.findFirst({ where: eq(supportTicketsTable.id, ticketId) });
-    await logAdminAction(req, "support_ticket_assigned", "support_ticket", ticketId, { assignedTo: targetAdminId, subject: ticket.subject });
-    return res.json({ ticket: updated });
+    await logAdminAction(req, "support_ticket_assigned", "support_ticket", ticketId, {
+      assignedTo: targetAdminId,
+      assignedToName: targetAdminName,
+      subject: ticket.subject,
+    });
+
+    return res.json({
+      ticket: updated ? { ...updated, assignedToName: targetAdminName } : updated,
+    });
   } catch (e) {
+    logger.error({ err: e }, "support ticket assignment error");
     return res.status(500).json({ error: "Failed to assign ticket" });
   }
 });
@@ -2100,7 +2440,8 @@ router.get("/negotiations", requirePermission("operations.read"), async (req: Au
     const status = String(req.query.status || "all");
     const q = String(req.query.q || "").trim();
     const conditions = [];
-    if (status !== "all") conditions.push(eq(negotiationsTable.status, status));
+    if (status === "overdue") conditions.push(overdueNegotiation(new Date()));
+    else if (status !== "all") conditions.push(eq(negotiationsTable.status, status));
     if (q) {
       const like = `%${q}%`;
       conditions.push(or(
@@ -2188,17 +2529,67 @@ async function logAdminAction(
 
 router.get("/audit-log", requirePermission("audit.read"), async (req, res) => {
   try {
-    const limit = Math.min(Number(req.query.limit) || 100, 500);
-    const offset = Number(req.query.offset) || 0;
-    const logs = await db
-      .select()
-      .from(auditLogTable)
-      .orderBy(desc(auditLogTable.createdAt))
-      .limit(limit)
-      .offset(offset);
-    const total = await db.$count(auditLogTable);
-    return res.json({ logs, total });
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(Math.max(1, Number(req.query.limit) || 100), 500);
+    const explicitOffset = Number(req.query.offset);
+    const offset = Number.isFinite(explicitOffset) && explicitOffset >= 0
+      ? explicitOffset
+      : (page - 1) * limit;
+    const search = String(req.query.search || "").trim();
+    const action = String(req.query.action || "").trim();
+
+    const conditions = [];
+    if (search) {
+      const like = `%${search}%`;
+      conditions.push(or(
+        ilike(auditLogTable.adminName, like),
+        ilike(auditLogTable.adminRole, like),
+        ilike(auditLogTable.action, like),
+        ilike(auditLogTable.target, like),
+        ilike(auditLogTable.targetId, like),
+      ));
+    }
+    if (action) {
+      conditions.push(ilike(auditLogTable.action, `%${action}%`));
+    }
+
+    const whereClause =
+      conditions.length === 0
+        ? undefined
+        : conditions.length === 1
+          ? conditions[0]
+          : and(...conditions);
+
+    let logsQuery = db.select().from(auditLogTable).$dynamic();
+    if (whereClause) logsQuery = logsQuery.where(whereClause);
+
+    const [rows, total] = await Promise.all([
+      logsQuery
+        .orderBy(desc(auditLogTable.createdAt))
+        .limit(limit)
+        .offset(offset),
+      whereClause ? db.$count(auditLogTable, whereClause) : db.$count(auditLogTable),
+    ]);
+
+    const logs = rows.map((row) => {
+      // A malformed entry with a URL in the primary key and action is retained
+      // as incident evidence, but its payload is never sent to the admin UI.
+      if (/^https?:\/\//i.test(row.id) && /^https?:\/\//i.test(row.action)) {
+        return {
+          id: createHash("sha256").update(row.id).digest("hex"),
+          adminName: "Unavailable",
+          action: "audit_entry_quarantined",
+          targetType: null,
+          ipAddress: null,
+          createdAt: row.createdAt,
+        };
+      }
+      return { ...row, targetType: row.target, ipAddress: row.ip };
+    });
+
+    return res.json({ logs, entries: logs, total: Number(total), page, limit, offset });
   } catch (e) {
+    logger.error({ err: e }, "audit log fetch error");
     return res.status(500).json({ error: "Failed to load audit log" });
   }
 });
@@ -2334,7 +2725,7 @@ router.get("/admin-users", requireSuperAdmin, async (_req, res) => {
       .from(usersTable)
       .where(eq(usersTable.role, "admin"))
       .orderBy(desc(usersTable.joinedAt));
-    return res.json({ admins: admins.map((a) => toSafeUser(a)) });
+    return res.json({ admins: admins.map((a) => safeUserAllowlist(a)) });
   } catch (e) {
     return res.status(500).json({ error: "Failed to load admin users" });
   }
@@ -2376,7 +2767,7 @@ router.post("/admin-users", requireSuperAdmin, async (req: AuthRequest, res) => 
 
     await db.insert(usersTable).values(newAdmin);
     await logAdminAction(req, "admin_user_created", "admin_user", newAdmin.id, { name: newAdmin.name, adminRole: newAdmin.adminRole });
-    return res.json({ admin: toSafeUser(newAdmin as any) });
+    return res.json({ admin: safeUserAllowlist(newAdmin as any) });
   } catch (e) {
     return res.status(500).json({ error: "Failed to create admin user" });
   }
@@ -2398,11 +2789,6 @@ router.patch("/admin-users/:id", requireSuperAdmin, async (req: AuthRequest, res
     if (password?.trim() && !isStrongAdminPassword(password)) {
       return res.status(400).json({ error: "Admin password must be at least 12 characters and include upper, lower, number, and symbol" });
     }
-    if (existingAdmin.adminRole === "super_admin" && adminRole && adminRole !== "super_admin") {
-      const superAdminCount = await db.$count(usersTable, and(eq(usersTable.role, "admin"), eq(usersTable.adminRole, "super_admin")));
-      if (Number(superAdminCount) <= 1) return res.status(409).json({ error: "The last super admin cannot be demoted" });
-    }
-
     const updateData: Record<string, any> = { updatedAt: new Date() };
     if (name?.trim()) updateData.name = name.trim();
     if (email !== undefined) updateData.email = email?.trim() || null;
@@ -2413,7 +2799,20 @@ router.patch("/admin-users/:id", requireSuperAdmin, async (req: AuthRequest, res
       updateData.password = await bcrypt.hash(password, 12);
     }
 
-    await db.update(usersTable).set(updateData).where(and(eq(usersTable.id, String(req.params.id)), eq(usersTable.role, "admin")));
+    const changed = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('admin-role-governance', 0))`);
+      const actor = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
+      if (!actor || actor.role !== "admin" || actor.adminRole !== "super_admin" || actor.isDeactivated || actor.isBlocked) return false;
+      const target = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
+      if (!target || target.role !== "admin") return false;
+      if (target.adminRole === "super_admin" && !target.isDeactivated && !target.isBlocked && adminRole && adminRole !== "super_admin") {
+        const count = await tx.$count(usersTable, and(eq(usersTable.role, "admin"), eq(usersTable.adminRole, "super_admin"), eq(usersTable.isDeactivated, false), eq(usersTable.isBlocked, false)));
+        if (Number(count) <= 1) return false;
+      }
+      await tx.update(usersTable).set(updateData).where(and(eq(usersTable.id, String(req.params.id)), eq(usersTable.role, "admin")));
+      return true;
+    });
+    if (!changed) return res.status(409).json({ error: "The last super admin cannot be demoted or admin permissions have changed" });
     const updated = await db.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
     if (!updated || updated.role !== "admin") return res.status(404).json({ error: "Admin not found" });
 
@@ -2421,7 +2820,7 @@ router.patch("/admin-users/:id", requireSuperAdmin, async (req: AuthRequest, res
       await revokeAllUserSessions(req.params.id, "admin_security_profile_changed");
     }
     await logAdminAction(req, "admin_user_updated", "admin_user", req.params.id, { adminRole: updateData.adminRole, permissionsChanged: adminPermissions !== undefined, passwordChanged: Boolean(password?.trim()) });
-    return res.json({ admin: toSafeUser(updated) });
+    return res.json({ admin: safeUserAllowlist(updated) });
   } catch (e) {
     return res.status(500).json({ error: "Failed to update admin user" });
   }
@@ -2432,12 +2831,21 @@ router.delete("/admin-users/:id", requireSuperAdmin, async (req: AuthRequest, re
     if (req.params.id === req.user!.userId) return res.status(400).json({ error: "Cannot deactivate your own admin account" });
     const admin = await db.query.usersTable.findFirst({ where: and(eq(usersTable.id, String(req.params.id)), eq(usersTable.role, "admin")) });
     if (!admin) return res.status(404).json({ error: "Admin not found" });
-    if (admin.adminRole === "super_admin") {
-      const superAdminCount = await db.$count(usersTable, and(eq(usersTable.role, "admin"), eq(usersTable.adminRole, "super_admin"), eq(usersTable.isDeactivated, false)));
-      if (Number(superAdminCount) <= 1) return res.status(409).json({ error: "The last active super admin cannot be deactivated" });
-    }
+    const changed = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('admin-role-governance', 0))`);
+      const actor = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
+      if (!actor || actor.role !== "admin" || actor.adminRole !== "super_admin" || actor.isDeactivated || actor.isBlocked) return false;
+      const target = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, String(req.params.id)) });
+      if (!target || target.role !== "admin") return false;
+      if (target.adminRole === "super_admin" && !target.isDeactivated && !target.isBlocked) {
+        const count = await tx.$count(usersTable, and(eq(usersTable.role, "admin"), eq(usersTable.adminRole, "super_admin"), eq(usersTable.isDeactivated, false), eq(usersTable.isBlocked, false)));
+        if (Number(count) <= 1) return false;
+      }
+      await tx.update(usersTable).set({ isDeactivated: true, accountStatus: "deactivated", updatedAt: new Date() }).where(eq(usersTable.id, target.id));
+      return true;
+    });
+    if (!changed) return res.status(409).json({ error: "The last active super admin cannot be deactivated or admin permissions have changed" });
     await revokeAllUserSessions(req.params.id, "admin_account_deactivated");
-    await db.update(usersTable).set({ isDeactivated: true, accountStatus: "deactivated", updatedAt: new Date() }).where(eq(usersTable.id, String(req.params.id)));
     await logAdminAction(req, "admin_user_deactivated", "admin_user", req.params.id, { name: admin.name });
     return res.json({ success: true });
   } catch (e) {
@@ -2459,6 +2867,7 @@ router.get("/finance/summary", requirePermission("finance.read"), async (_req, r
     const settings = await getPlatformSettings();
     const [
       providerDues,
+      [dueTotals],
       completedTotals,
       ledgerTotals,
       pendingCommissionProofs,
@@ -2473,10 +2882,14 @@ router.get("/finance/summary", requirePermission("finance.read"), async (_req, r
         pendingCommission: usersTable.pendingCommission, totalCommission: usersTable.totalCommission,
         commissionLimit: usersTable.commissionLimit, isBlocked: usersTable.isBlocked,
       }).from(usersTable)
-        .where(and(eq(usersTable.role, "provider"), sql`${usersTable.pendingCommission} > 0`))
+        .where(pendingProviderDues)
         .orderBy(desc(usersTable.pendingCommission)).limit(500),
       db.select({
-        completedJobValue: sql<number>`coalesce(sum(coalesce(${bookingsTable.price},0) + coalesce(${bookingsTable.visitCharge},0)),0)::int`,
+        pendingCommissionDues: sql<number>`coalesce(sum(${usersTable.pendingCommission}), 0)`,
+        blockedProviders: sql<number>`count(*) filter (where ${usersTable.isBlocked} = true)::int`,
+      }).from(usersTable).where(pendingProviderDues),
+      db.select({
+        completedJobValue: sql<number>`coalesce(sum(${completedJobValue}),0)::int`,
         commissionEarned: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::int`,
         providerEarnings: sql<number>`coalesce(sum(${bookingsTable.providerAmount}),0)::int`,
         completedBookings: sql<number>`count(*)::int`,
@@ -2500,9 +2913,10 @@ router.get("/finance/summary", requirePermission("finance.read"), async (_req, r
         commissionReceived: Number(ledger.commission_received || 0),
         withdrawalsPaid: Number(ledger.provider_withdrawal || 0),
         refundsPaid: Number(ledger.customer_refund || 0),
+        promoReimbursementsPaid: Number(ledger.customer_promo_reimbursement || 0),
         subscriptionRevenue: Number(ledger.subscription_received || 0),
-        pendingCommissionDues: providerDues.reduce((sum, row) => sum + Number(row.pendingCommission || 0), 0),
-        blockedProviders: providerDues.filter((row) => row.isBlocked).length,
+        pendingCommissionDues: Number(dueTotals?.pendingCommissionDues ?? 0),
+        blockedProviders: Number(dueTotals?.blockedProviders ?? 0),
       },
       queues: {
         pendingCommissionProofs: Number(pendingCommissionProofs),
@@ -2535,6 +2949,21 @@ router.get("/reports", requirePermission("reports.read"), async (req, res) => {
     }
     const completionTs = sql`coalesce(${bookingsTable.jobCompletedAt}, ${bookingsTable.updatedAt})`;
 
+    const revenueTrend = () => db.select({
+      day: sql<string>`to_char(${completionTs}, 'YYYY-MM-DD')`,
+      completedBookings: sql<number>`count(*)::int`,
+      jobValue: sql<number>`coalesce(sum(${completedJobValue}),0)::int`,
+      commission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::int`,
+      providerEarnings: sql<number>`coalesce(sum(${bookingsTable.providerAmount}),0)::int`,
+      }).from(bookingsTable)
+      .where(and(eq(bookingsTable.status, "completed"), gte(completionTs, from), lte(completionTs, to)))
+      .groupBy(sql`to_char(${completionTs}, 'YYYY-MM-DD')`)
+      .orderBy(sql`to_char(${completionTs}, 'YYYY-MM-DD')`);
+
+    if (req.query.view === "trend") {
+      return res.json({ revenueByDay: await revenueTrend() });
+    }
+
     const [
       bookingsByStatus,
       bookingsByService,
@@ -2553,7 +2982,7 @@ router.get("/reports", requirePermission("reports.read"), async (req, res) => {
       db.select({
         service: bookingsTable.service,
         count: sql<number>`count(*)::int`,
-        jobValue: sql<number>`coalesce(sum(coalesce(${bookingsTable.price},0) + coalesce(${bookingsTable.visitCharge},0)),0)::int`,
+        jobValue: sql<number>`coalesce(sum(${completedJobValue}),0)::int`,
         commission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::int`,
       }).from(bookingsTable)
         .where(and(eq(bookingsTable.status, "completed"), gte(completionTs, from), lte(completionTs, to)))
@@ -2561,16 +2990,7 @@ router.get("/reports", requirePermission("reports.read"), async (req, res) => {
         .orderBy(sql`count(*) desc`)
         .limit(10),
 
-      db.select({
-        day: sql<string>`to_char(${completionTs}, 'YYYY-MM-DD')`,
-        completedBookings: sql<number>`count(*)::int`,
-        jobValue: sql<number>`coalesce(sum(coalesce(${bookingsTable.price},0) + coalesce(${bookingsTable.visitCharge},0)),0)::int`,
-        commission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::int`,
-        providerEarnings: sql<number>`coalesce(sum(${bookingsTable.providerAmount}),0)::int`,
-      }).from(bookingsTable)
-        .where(and(eq(bookingsTable.status, "completed"), gte(completionTs, from), lte(completionTs, to)))
-        .groupBy(sql`to_char(${completionTs}, 'YYYY-MM-DD')`)
-        .orderBy(sql`to_char(${completionTs}, 'YYYY-MM-DD')`),
+      revenueTrend(),
 
       db.select({
         day: sql<string>`to_char(${usersTable.joinedAt}, 'YYYY-MM-DD')`,
@@ -2601,6 +3021,7 @@ router.get("/reports", requirePermission("reports.read"), async (req, res) => {
         day: sql<string>`to_char(${financeLedgerTable.occurredAt}, 'YYYY-MM-DD')`,
         commissions: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'commission_received'),0)::int`,
         withdrawals: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'provider_withdrawal'),0)::int`,
+        promoReimbursements: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'customer_promo_reimbursement'),0)::int`,
         refunds: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'customer_refund'),0)::int`,
         subscriptions: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'subscription_received'),0)::int`,
       }).from(financeLedgerTable)
@@ -2678,9 +3099,156 @@ router.get("/export/:type", requirePermission("export.read"), async (req: AuthRe
 
 // ─── Promotions ─────────────────────────────────────────────────────────────
 
-router.get("/promotions", requirePermission("promotions.read"), async (_req, res) => {
+router.get("/promo-reimbursements", requirePermission("finance.read"), async (req, res) => {
+  const status = typeof req.query.status === "string" ? req.query.status : "payable";
+  if (!["awaiting_receipt", "payable", "settled"].includes(status)) {
+    return res.status(400).json({ error: "Invalid reimbursement status" });
+  }
+  const page = Math.min(1000, Math.max(1, Math.floor(Number(req.query.page) || 1)));
   try {
-    const promos = await db.select().from(promotionsTable).orderBy(desc(promotionsTable.createdAt));
+    const rows = await db.select({
+      bookingId: bookingPromoReimbursementsTable.bookingId,
+      bookingPublicId: bookingsTable.publicId,
+      providerName: usersTable.name,
+      amount: bookingPromoReimbursementsTable.amount,
+      status: bookingPromoReimbursementsTable.status,
+      paymentReference: bookingPromoReimbursementsTable.paymentReference,
+      settledAt: bookingPromoReimbursementsTable.settledAt,
+    }).from(bookingPromoReimbursementsTable)
+      .innerJoin(bookingsTable, eq(bookingsTable.id, bookingPromoReimbursementsTable.bookingId))
+      .innerJoin(usersTable, eq(usersTable.id, bookingPromoReimbursementsTable.providerId))
+      .where(eq(bookingPromoReimbursementsTable.status, status))
+      .orderBy(desc(bookingPromoReimbursementsTable.createdAt), desc(bookingPromoReimbursementsTable.bookingId))
+      .limit(51).offset((page - 1) * 50);
+    return res.json({ reimbursements: rows.slice(0, 50), hasNext: rows.length > 50 });
+  } catch (error) {
+    logger.error({ err: error }, "promo reimbursement list failed");
+    return res.status(500).json({ error: "Failed to load promo reimbursements" });
+  }
+});
+
+router.post("/promo-reimbursements/:id/record", requirePermission("finance.write"), async (req: AuthRequest, res) => {
+  const reference = typeof req.body?.paymentReference === "string" ? req.body.paymentReference.trim() : "";
+  if (!/^[a-z0-9][a-z0-9./_-]{2,119}$/i.test(reference)) {
+    return res.status(400).json({ error: "Enter a valid reference for the completed transfer" });
+  }
+  const bookingId = req.params.id;
+  try {
+    const result = await db.transaction(async tx => {
+      const [reimbursement] = await tx.select().from(bookingPromoReimbursementsTable)
+        .where(eq(bookingPromoReimbursementsTable.bookingId, bookingId)).for("update");
+      if (!reimbursement) return { status: 404 as const, error: "Reimbursement not found" };
+      if (reimbursement.status === "settled" && reimbursement.paymentReference === reference) {
+        return { status: 200 as const, duplicate: true };
+      }
+      if (reimbursement.status !== "payable") {
+        return { status: 409 as const, error: "Reimbursement must be payable and unsettled" };
+      }
+      const now = new Date();
+      await tx.update(bookingPromoReimbursementsTable).set({
+        status: "settled", paymentReference: reference, settledBy: req.user!.userId, settledAt: now,
+      }).where(eq(bookingPromoReimbursementsTable.bookingId, bookingId));
+      await tx.insert(financeLedgerTable).values({
+        id: generateId(), entryType: "customer_promo_reimbursement", referenceType: "booking_promo_reimbursement",
+        referenceId: bookingId, bookingId, providerId: reimbursement.providerId, amount: reimbursement.amount,
+        paymentReference: reference, createdBy: req.user!.userId, occurredAt: now,
+      });
+      return { status: 200 as const, duplicate: false };
+    });
+    if ("error" in result) return res.status(result.status).json({ error: result.error });
+    return res.json({ success: true, duplicate: result.duplicate });
+  } catch (error: any) {
+    if ((error?.cause?.code || error?.code) === "23505") {
+      return res.status(409).json({ error: "This transfer reference has already been recorded" });
+    }
+    logger.error({ err: error, bookingId }, "promo reimbursement recording failed");
+    return res.status(500).json({ error: "Failed to record promo reimbursement" });
+  }
+});
+
+router.get("/commission-incentives", requirePermission("finance.read"), async (_req, res) => {
+  try {
+    const rules = await db.select().from(providerCommissionIncentivesTable)
+      .orderBy(desc(providerCommissionIncentivesTable.createdAt));
+    return res.json({ rules });
+  } catch (error) {
+    logger.error({ err: error }, "commission incentives list failed");
+    return res.status(500).json({ error: "Failed to load commission incentives" });
+  }
+});
+
+router.get("/commission-incentives/providers", requirePermission("finance.write"), async (req, res) => {
+  const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 80) : "";
+  try {
+    const providers = await db.select({ id: usersTable.id, publicId: usersTable.publicId, name: usersTable.name })
+      .from(usersTable).where(and(
+        eq(usersTable.role, "provider"), eq(usersTable.isDeactivated, false),
+        search ? sql`(${usersTable.name} ilike ${`%${search}%`} OR ${usersTable.publicId} ilike ${`%${search}%`})` : undefined,
+      )).orderBy(usersTable.name).limit(25);
+    return res.json({ providers });
+  } catch (error) {
+    logger.error({ err: error }, "commission incentive provider search failed");
+    return res.status(500).json({ error: "Failed to search providers" });
+  }
+});
+
+async function saveCommissionIncentive(req: AuthRequest, res: Response) {
+  const input = req.body || {};
+  const ruleId = req.params.id || generateId();
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  const { isActive, audience, discountPercent, completedJobsRequired, minimumJobValue, monthlyJobValueRequired } = input;
+  const validNumber = (value: unknown, min: number, max: number) =>
+    typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
+  if (!name || name.length > 100 || typeof isActive !== "boolean" || !["all", "selected"].includes(audience) ||
+      !validNumber(discountPercent, 1, 100) || !validNumber(completedJobsRequired, 0, 10_000) ||
+      !validNumber(minimumJobValue, 0, 10_000_000) || !validNumber(monthlyJobValueRequired, 0, 100_000_000)) {
+    return res.status(400).json({ error: "Enter a rule name, a 1–100% discount and valid qualifying amounts" });
+  }
+  const providerIds: string[] = [];
+  if (audience === "selected") {
+    if (!Array.isArray(input.providerIds) || !input.providerIds.length || input.providerIds.length > 250 ||
+        !input.providerIds.every((id: unknown) => typeof id === "string" && id.length > 0 && id.length <= 120)) {
+      return res.status(400).json({ error: "Select between 1 and 250 provider accounts" });
+    }
+    providerIds.push(...new Set<string>(input.providerIds));
+  }
+
+  try {
+    if (providerIds.length) {
+      const selected = await db.select({ id: usersTable.id }).from(usersTable)
+        .where(and(eq(usersTable.role, "provider"), inArray(usersTable.id, providerIds)));
+      if (selected.length !== providerIds.length) return res.status(400).json({ error: "One or more selected accounts are not providers" });
+    }
+    const values = { name, isActive, audience, providerIds, discountPercent,
+      completedJobsRequired, minimumJobValue, monthlyJobValueRequired, updatedAt: new Date() };
+    const [rule] = req.params.id
+      ? await db.update(providerCommissionIncentivesTable).set(values)
+        .where(eq(providerCommissionIncentivesTable.id, ruleId)).returning()
+      : await db.insert(providerCommissionIncentivesTable).values({ id: ruleId, ...values }).returning();
+    if (!rule) return res.status(404).json({ error: "Commission incentive not found" });
+    await logAdminAction(req, req.params.id ? "commission_incentive_updated" : "commission_incentive_created", "commission_incentive", ruleId, values);
+    return res.status(req.params.id ? 200 : 201).json({ rule });
+  } catch (error) {
+    logger.error({ err: error, ruleId }, "commission incentive save failed");
+    return res.status(500).json({ error: "Failed to save commission incentive" });
+  }
+}
+
+router.post("/commission-incentives", requirePermission("finance.write"), saveCommissionIncentive);
+router.patch("/commission-incentives/:id", requirePermission("finance.write"), saveCommissionIncentive);
+
+function validPromoWholeAmount(value: unknown, minimum: number): boolean {
+  if (value == null) return true;
+  if (typeof value !== "number" && (typeof value !== "string" || !/^\d+$/.test(value))) return false;
+  const amount = Number(value);
+  return Number.isInteger(amount) && amount >= minimum && amount <= 2_147_483_647;
+}
+
+router.get("/promotions", requirePermission("promotions.read"), async (req, res) => {
+  try {
+    const promos = await db.select().from(promotionsTable)
+      .where(req.query.status === "active" ? activePromotion(new Date()) : undefined)
+      .orderBy(desc(promotionsTable.createdAt));
     return res.json({ promotions: promos });
   } catch (e) {
     return res.status(500).json({ error: "Failed to load promotions" });
@@ -2689,8 +3257,20 @@ router.get("/promotions", requirePermission("promotions.read"), async (_req, res
 
 router.post("/promotions", requirePermission("promotions.write"), async (req: AuthRequest, res) => {
   try {
-    const { code, description, discountType, discountValue, maxUses, minBookingValue, isActive, validFrom, validUntil } = req.body as Record<string, any>;
-    if (!code?.trim() || !discountValue) return res.status(400).json({ error: "Code and discountValue are required" });
+    const { code, description, discountType, discountValue, maxUses, minBookingValue, maxDiscountAmount, isActive, validFrom, validUntil, audience = "both", oneUsePerUser = true } = req.body as Record<string, any>;
+    if (typeof code !== "string" || !/^[A-Z0-9_-]{2,40}$/i.test(code.trim()) || discountValue == null || !validPromoWholeAmount(discountValue, 1)) {
+      return res.status(400).json({ error: "Enter a valid promo code and a positive whole discount value" });
+    }
+    if (!["customer", "provider", "both"].includes(audience) || typeof oneUsePerUser !== "boolean" ||
+        (maxUses != null && (!Number.isInteger(Number(maxUses)) || Number(maxUses) < 1 || Number(maxUses) > 10_000_000))) {
+      return res.status(400).json({ error: "Enter a valid promo audience, per-account limit and maximum uses" });
+    }
+
+    if ((discountType && !["percentage", "fixed"].includes(discountType)) ||
+        (discountType !== "fixed" && Number(discountValue) > 100) ||
+        !validPromoWholeAmount(minBookingValue, 0) || !validPromoWholeAmount(maxDiscountAmount, 1)) {
+      return res.status(400).json({ error: "Enter a valid discount, minimum bill and maximum discount" });
+    }
 
     const existing = await db.query.promotionsTable.findFirst({ where: eq(promotionsTable.code, code.trim().toUpperCase()) });
     if (existing) return res.status(409).json({ error: "Promo code already exists" });
@@ -2701,8 +3281,11 @@ router.post("/promotions", requirePermission("promotions.write"), async (req: Au
       description: description?.trim() || null,
       discountType: discountType || "percentage",
       discountValue: Number(discountValue),
-      maxUses: maxUses ? Number(maxUses) : null,
-      minBookingValue: minBookingValue ? Number(minBookingValue) : null,
+      maxUses: maxUses != null ? Number(maxUses) : null,
+      audience,
+      oneUsePerUser,
+      minBookingValue: minBookingValue == null ? null : Number(minBookingValue),
+      maxDiscountAmount: maxDiscountAmount == null ? null : Number(maxDiscountAmount),
       isActive: isActive !== false,
       validFrom: validFrom ? new Date(validFrom) : null,
       validUntil: validUntil ? new Date(validUntil) : null,
@@ -2718,12 +3301,27 @@ router.post("/promotions", requirePermission("promotions.write"), async (req: Au
 
 router.patch("/promotions/:id", requirePermission("promotions.write"), async (req: AuthRequest, res) => {
   try {
-    const { description, discountValue, maxUses, minBookingValue, isActive, validFrom, validUntil } = req.body as Record<string, any>;
+    const { description, discountValue, maxUses, minBookingValue, maxDiscountAmount, isActive, validFrom, validUntil, audience, oneUsePerUser } = req.body as Record<string, any>;
+    const existing = await db.query.promotionsTable.findFirst({ where: eq(promotionsTable.id, req.params.id) });
+    if (!existing) return res.status(404).json({ error: "Promotion not found" });
+    if ((discountValue !== undefined && (!validPromoWholeAmount(discountValue, 1) || discountValue == null ||
+        (existing.discountType === "percentage" && Number(discountValue) > 100))) ||
+        !validPromoWholeAmount(minBookingValue, 0) || !validPromoWholeAmount(maxDiscountAmount, 1)) {
+      return res.status(400).json({ error: "Enter a valid discount, minimum bill and maximum discount" });
+    }
     const update: Record<string, any> = { updatedAt: new Date() };
     if (description !== undefined) update.description = description?.trim() || null;
     if (discountValue !== undefined) update.discountValue = Number(discountValue);
-    if (maxUses !== undefined) update.maxUses = maxUses ? Number(maxUses) : null;
-    if (minBookingValue !== undefined) update.minBookingValue = minBookingValue ? Number(minBookingValue) : null;
+    if ((audience !== undefined && !["customer", "provider", "both"].includes(audience)) ||
+        (oneUsePerUser !== undefined && typeof oneUsePerUser !== "boolean") ||
+        (maxUses != null && (!Number.isInteger(Number(maxUses)) || Number(maxUses) < 1 || Number(maxUses) > 10_000_000))) {
+      return res.status(400).json({ error: "Enter a valid promo audience, per-account limit and maximum uses" });
+    }
+    if (audience !== undefined) update.audience = audience;
+    if (oneUsePerUser !== undefined) update.oneUsePerUser = oneUsePerUser;
+    if (maxUses !== undefined) update.maxUses = maxUses == null ? null : Number(maxUses);
+    if (minBookingValue !== undefined) update.minBookingValue = minBookingValue == null ? null : Number(minBookingValue);
+    if (maxDiscountAmount !== undefined) update.maxDiscountAmount = maxDiscountAmount == null ? null : Number(maxDiscountAmount);
     if (isActive !== undefined) update.isActive = Boolean(isActive);
     if (validFrom !== undefined) update.validFrom = validFrom ? new Date(validFrom) : null;
     if (validUntil !== undefined) update.validUntil = validUntil ? new Date(validUntil) : null;
@@ -2756,15 +3354,17 @@ router.post("/promotions/validate", requireAuth, async (req, res) => {
 
     const promo = await db.query.promotionsTable.findFirst({ where: eq(promotionsTable.code, code.trim().toUpperCase()) });
     if (!promo || !promo.isActive) return res.status(404).json({ error: "Invalid or inactive promo code" });
+    const { user } = req as AuthRequest;
+    if (!promoAudienceAllows(promo.audience, user!.role)) return res.status(403).json({ error: "This promo is unavailable for your account type" });
+    if (promo.oneUsePerUser && await hasPromoBookingRedemption(db, promo.id, user!.userId)) {
+      return res.status(409).json({ error: "You have already used this promo code" });
+    }
     const now = new Date();
     if (promo.validFrom && promo.validFrom > now) return res.status(400).json({ error: "Promo code is not yet valid" });
     if (promo.validUntil && promo.validUntil < now) return res.status(400).json({ error: "Promo code has expired" });
     if (promo.maxUses && (promo.usedCount || 0) >= promo.maxUses) return res.status(400).json({ error: "Promo code has reached its usage limit" });
-    if (bookingValue && promo.minBookingValue && bookingValue < promo.minBookingValue) return res.status(400).json({ error: `Minimum booking value is Rs. ${promo.minBookingValue}` });
 
-    const discountAmount = promo.discountType === "percentage"
-      ? Math.round((bookingValue || 0) * promo.discountValue / 100)
-      : promo.discountValue;
+    const discountAmount = calculateBillingDiscount(promo, Number(bookingValue || 0));
 
     return res.json({ valid: true, promotion: promo, discountAmount });
   } catch (e) {
@@ -2851,9 +3451,48 @@ router.get("/broadcast-push/history", requirePermission("notifications.read"), a
   }
 });
 
+// ─── Inactive Account Review Queue ───────────────────────────────────────────
+
+router.get("/inactive-accounts", requirePermission("users.read"), async (req: AuthRequest, res) => {
+  try {
+    const startedAt = Date.now();
+    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    const where = and(
+      eq(usersTable.inactivityState, "review"),
+      eq(usersTable.accountStatus, "active"),
+      eq(usersTable.isDeactivated, false),
+      eq(usersTable.isBlocked, false),
+    );
+    const [rows, [countRow]] = await Promise.all([
+      db
+        .select()
+        .from(usersTable)
+        .where(where)
+        .orderBy(usersTable.lastActiveAt)
+        .limit(limit)
+        .offset(offset),
+      db.select({ total: sql<number>`count(*)::int` }).from(usersTable).where(where),
+    ]);
+    const total = Number(countRow?.total || 0);
+    res.setHeader("Server-Timing", `inactive-accounts;dur=${Date.now() - startedAt}`);
+    return res.json({
+      items: rows.map(safeUserAllowlist),
+      total,
+      limit,
+      offset,
+      summary: { reviewQueue: total },
+      durationMs: Date.now() - startedAt,
+    });
+  } catch (e) {
+    logger.error({ err: e }, "inactive accounts error");
+    return res.status(500).json({ error: "Failed to load inactive accounts" });
+  }
+});
+
 // ─── Sidebar Counts ──────────────────────────────────────────────────────────
 
-router.get("/sidebar-counts", async (req: AuthRequest, res) => {
+router.get("/sidebar-counts", requirePermission("dashboard.read"), async (req: AuthRequest, res) => {
   try {
     const startedAt = Date.now();
     const adminId = req.user!.userId;
@@ -3021,7 +3660,7 @@ router.delete("/blacklist/:id", requireSuperAdmin, async (req: AuthRequest, res)
 // ============================================================
 router.get("/search", requirePermission("users.read"), async (req: AuthRequest, res) => {
   try {
-    const raw = String(req.query.q ?? "").trim();
+    const raw = String(req.query.q ?? "").trim().slice(0, 120);
     if (raw.length < 2) {
       return res.json({ query: raw, results: { users: [], bookings: [], negotiations: [], invoices: [], notifications: [], complaints: [], broadcasts: [] } });
     }
@@ -3030,7 +3669,7 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
     const PER = 8;
 
     const [users, bookings, negs, invs, notes, complaints, broadcasts] = await Promise.all([
-      // Users (customers + providers + admins)
+      // Administrators are visible only to super admins.
       db.select({
         id: usersTable.id, publicId: usersTable.publicId, name: usersTable.name, phone: usersTable.phone,
         email: usersTable.email, role: usersTable.role,
@@ -3038,18 +3677,21 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
         verificationStatus: usersTable.verificationStatus,
       })
         .from(usersTable)
-        .where(or(
-          eq(usersTable.id, q),
-          ilike(usersTable.publicId, like),
-          ilike(usersTable.name, like),
-          ilike(usersTable.phone, like),
-          ilike(usersTable.email, like),
-          ilike(usersTable.referralCode ?? sql`''`, like),
+        .where(and(
+          req.user!.adminRole === "super_admin" ? undefined : ne(usersTable.role, "admin"),
+          or(
+            eq(usersTable.id, q),
+            ilike(usersTable.publicId, like),
+            ilike(usersTable.name, like),
+            ilike(usersTable.phone, like),
+            ilike(usersTable.email, like),
+            ilike(usersTable.referralCode, like),
+          ),
         ))
         .limit(PER),
 
       // Bookings — match by id, publicId, service, address, customer/provider name
-      db.select({
+      hasAdminPermission(req.user!, "bookings.read") ? db.select({
         id: bookingsTable.id, publicId: bookingsTable.publicId,
         service: bookingsTable.service, status: bookingsTable.status,
         customerName: bookingsTable.customerName, providerName: bookingsTable.providerName,
@@ -3069,10 +3711,10 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
           ilike(bookingsTable.providerPhone ?? sql`''`, like),
         ))
         .orderBy(desc(bookingsTable.createdAt))
-        .limit(PER),
+        .limit(PER) : [],
 
       // Negotiations / offers
-      db.select({
+      hasAdminPermission(req.user!, "operations.read") ? db.select({
         id: negotiationsTable.id, customerId: negotiationsTable.customerId,
         providerId: negotiationsTable.providerId, status: negotiationsTable.status,
         customerOffer: negotiationsTable.customerOffer, providerCounter: negotiationsTable.providerCounter,
@@ -3086,10 +3728,10 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
           ilike(negotiationsTable.service ?? sql`''`, like),
         ))
         .orderBy(desc(negotiationsTable.createdAt))
-        .limit(PER),
+        .limit(PER) : [],
 
       // Invoices
-      db.select()
+      hasAdminPermission(req.user!, "finance.read") ? db.select()
         .from(invoicesTable)
         .where(or(
           eq(invoicesTable.id, q),
@@ -3099,10 +3741,10 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
           eq(invoicesTable.providerId, q),
         ))
         .orderBy(desc(invoicesTable.createdAt))
-        .limit(PER),
+        .limit(PER) : [],
 
       // Notifications
-      db.select({
+      hasAdminPermission(req.user!, "notifications.read") ? db.select({
         id: notificationsTable.id, userId: notificationsTable.userId,
         title: notificationsTable.title, body: notificationsTable.body,
         type: notificationsTable.type, isRead: notificationsTable.isRead,
@@ -3116,10 +3758,10 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
           ilike(notificationsTable.body ?? sql`''`, like),
         ))
         .orderBy(desc(notificationsTable.createdAt))
-        .limit(PER),
+        .limit(PER) : [],
 
       // Complaints / Support tickets
-      db.select()
+      hasAdminPermission(req.user!, "complaints.read") ? db.select()
         .from(supportTicketsTable)
         .where(or(
           eq(supportTicketsTable.id, q),
@@ -3128,10 +3770,10 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
           ilike(supportTicketsTable.message ?? sql`''`, like),
         ))
         .orderBy(desc(supportTicketsTable.createdAt))
-        .limit(PER),
+        .limit(PER) : [],
 
       // Broadcast requests
-      db.select()
+      hasAdminPermission(req.user!, "operations.read") ? db.select()
         .from(broadcastRequestsTable)
         .where(or(
           eq(broadcastRequestsTable.id, q),
@@ -3140,7 +3782,7 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
           ilike(broadcastRequestsTable.address ?? sql`''`, like),
         ))
         .orderBy(desc(broadcastRequestsTable.createdAt))
-        .limit(PER),
+        .limit(PER) : [],
     ]);
 
     return res.json({
@@ -3173,10 +3815,17 @@ router.get("/search", requirePermission("users.read"), async (req: AuthRequest, 
 router.get("/users/:id/activity", requirePermission("users.read"), async (req: AuthRequest, res) => {
   try {
     const userId = req.params.id;
-    const user = await db.query.usersTable.findFirst({ where: eq(usersTable.id, userId) });
+    const user = await db.query.usersTable.findFirst({
+      where: and(
+        eq(usersTable.id, userId),
+        req.user!.adminRole === "super_admin" ? undefined : ne(usersTable.role, "admin"),
+      ),
+    });
     if (!user) return res.status(404).json({ error: "User not found" });
 
     const isProvider = user.role === "provider";
+    const capabilities = userActivityCapabilities(req.user!);
+    const focusedNotification = typeof req.query.notification === "string" ? req.query.notification.trim().slice(0, 120) : "";
 
     const [
       bookingsAsCustomer,
@@ -3194,22 +3843,45 @@ router.get("/users/:id/activity", requirePermission("users.read"), async (req: A
       logins,
       broadcastsCreated,
       documents,
+      reportsFiled,
+      reportsAgainst,
+      auditTrail,
+      rateRequests,
+      chats,
     ] = await Promise.all([
-      db.select().from(bookingsTable).where(eq(bookingsTable.customerId, userId)).orderBy(desc(bookingsTable.createdAt)).limit(200),
-      db.select().from(bookingsTable).where(eq(bookingsTable.providerId, userId)).orderBy(desc(bookingsTable.createdAt)).limit(200),
-      db.select().from(negotiationsTable).where(eq(negotiationsTable.customerId, userId)).orderBy(desc(negotiationsTable.createdAt)).limit(100),
-      db.select().from(negotiationsTable).where(eq(negotiationsTable.providerId, userId)).orderBy(desc(negotiationsTable.createdAt)).limit(100),
-      db.select().from(notificationsTable).where(eq(notificationsTable.userId, userId)).orderBy(desc(notificationsTable.createdAt)).limit(100),
-      db.select().from(supportTicketsTable).where(eq(supportTicketsTable.userId, userId)).orderBy(desc(supportTicketsTable.createdAt)).limit(50),
-      db.select().from(reviewsTable).where(eq(reviewsTable.reviewerId, userId)).orderBy(desc(reviewsTable.createdAt)).limit(50).catch(() => []),
-      db.select().from(reviewsTable).where(eq(reviewsTable.reviewedId, userId)).orderBy(desc(reviewsTable.createdAt)).limit(50).catch(() => []),
-      db.select().from(invoicesTable).where(or(eq(invoicesTable.customerId, userId), eq(invoicesTable.providerId, userId))).orderBy(desc(invoicesTable.createdAt)).limit(100).catch(() => []),
-      isProvider ? db.select().from(commissionPaymentsTable).where(eq(commissionPaymentsTable.providerId, userId)).orderBy(desc(commissionPaymentsTable.createdAt)).limit(100) : Promise.resolve([]),
-      isProvider ? db.select().from(withdrawalRequestsTable).where(eq(withdrawalRequestsTable.providerId, userId)).orderBy(desc(withdrawalRequestsTable.createdAt)).limit(50) : Promise.resolve([]),
-      !isProvider ? db.select().from(refundRequestsTable).where(eq(refundRequestsTable.customerId, userId)).orderBy(desc(refundRequestsTable.createdAt)).limit(50) : Promise.resolve([]),
-      db.select().from(loginHistoryTable).where(eq(loginHistoryTable.userId, userId)).orderBy(desc(loginHistoryTable.createdAt)).limit(50).catch(() => []),
-      !isProvider ? db.select().from(broadcastRequestsTable).where(eq(broadcastRequestsTable.customerId, userId)).orderBy(desc(broadcastRequestsTable.createdAt)).limit(100) : Promise.resolve([]),
-      isProvider ? db.select().from(providerDocumentsTable).where(eq(providerDocumentsTable.providerId, userId)) : Promise.resolve([]),
+      capabilities.bookings ? db.select().from(bookingsTable).where(eq(bookingsTable.customerId, userId)).orderBy(desc(bookingsTable.createdAt)).limit(200) : [],
+      capabilities.bookings ? db.select().from(bookingsTable).where(eq(bookingsTable.providerId, userId)).orderBy(desc(bookingsTable.createdAt)).limit(200) : [],
+      capabilities.bookings ? db.select().from(negotiationsTable).where(eq(negotiationsTable.customerId, userId)).orderBy(desc(negotiationsTable.createdAt)).limit(100) : [],
+      capabilities.bookings ? db.select().from(negotiationsTable).where(eq(negotiationsTable.providerId, userId)).orderBy(desc(negotiationsTable.createdAt)).limit(100) : [],
+      capabilities.notifications ? db.select().from(notificationsTable).where(and(
+        eq(notificationsTable.userId, userId),
+        focusedNotification ? eq(notificationsTable.id, focusedNotification) : undefined,
+      )).orderBy(desc(notificationsTable.createdAt)).limit(100) : [],
+      capabilities.support ? db.select().from(supportTicketsTable).where(eq(supportTicketsTable.userId, userId)).orderBy(desc(supportTicketsTable.createdAt)).limit(50) : [],
+      capabilities.support ? db.select().from(reviewsTable).where(eq(reviewsTable.reviewerId, userId)).orderBy(desc(reviewsTable.createdAt)).limit(50).catch(() => []) : [],
+      capabilities.support ? db.select().from(reviewsTable).where(eq(reviewsTable.reviewedId, userId)).orderBy(desc(reviewsTable.createdAt)).limit(50).catch(() => []) : [],
+      capabilities.finance ? db.select().from(invoicesTable).where(or(eq(invoicesTable.customerId, userId), eq(invoicesTable.providerId, userId))).orderBy(desc(invoicesTable.createdAt)).limit(100).catch(() => []) : [],
+      isProvider && capabilities.finance ? db.select().from(commissionPaymentsTable).where(eq(commissionPaymentsTable.providerId, userId)).orderBy(desc(commissionPaymentsTable.createdAt)).limit(100) : [],
+      isProvider && capabilities.finance ? db.select().from(withdrawalRequestsTable).where(eq(withdrawalRequestsTable.providerId, userId)).orderBy(desc(withdrawalRequestsTable.createdAt)).limit(50) : [],
+      !isProvider && capabilities.finance ? db.select().from(refundRequestsTable).where(eq(refundRequestsTable.customerId, userId)).orderBy(desc(refundRequestsTable.createdAt)).limit(50) : [],
+      capabilities.audit ? db.select().from(loginHistoryTable).where(eq(loginHistoryTable.userId, userId)).orderBy(desc(loginHistoryTable.createdAt)).limit(50).catch(() => []) : [],
+      !isProvider && capabilities.broadcasts ? db.select().from(broadcastRequestsTable).where(eq(broadcastRequestsTable.customerId, userId)).orderBy(desc(broadcastRequestsTable.createdAt)).limit(100) : [],
+      isProvider && capabilities.verification ? db.select().from(providerDocumentsTable).where(eq(providerDocumentsTable.providerId, userId)) : [],
+      capabilities.support ? db.select().from(reportIssuesTable).where(eq(reportIssuesTable.reporterId, userId)).orderBy(desc(reportIssuesTable.createdAt)).limit(50).catch(() => []) : [],
+      capabilities.support ? db.select().from(reportIssuesTable).where(eq(reportIssuesTable.reportedId, userId)).orderBy(desc(reportIssuesTable.createdAt)).limit(50).catch(() => []) : [],
+      capabilities.audit ? db.select().from(auditLogTable).where(or(eq(auditLogTable.adminId, userId), eq(auditLogTable.targetId, userId))).orderBy(desc(auditLogTable.createdAt)).limit(100).catch(() => []) : [],
+      isProvider && capabilities.verification ? db.select().from(hourlyRateRequestsTable).where(eq(hourlyRateRequestsTable.providerId, userId)).orderBy(desc(hourlyRateRequestsTable.createdAt)).limit(50).catch(() => []) : [],
+      capabilities.support ? db.select({
+        id: chatsTable.id,
+        participant1Id: chatsTable.participant1Id,
+        participant1Name: chatsTable.participant1Name,
+        participant2Id: chatsTable.participant2Id,
+        participant2Name: chatsTable.participant2Name,
+        bookingId: chatsTable.bookingId,
+        service: chatsTable.service,
+        isLocked: chatsTable.isLocked,
+        createdAt: chatsTable.createdAt,
+      }).from(chatsTable).where(or(eq(chatsTable.participant1Id, userId), eq(chatsTable.participant2Id, userId))).orderBy(desc(chatsTable.createdAt)).limit(50).catch(() => []) : [],
     ]);
 
     const bookings = isProvider ? bookingsAsProvider : bookingsAsCustomer;
@@ -3220,21 +3892,33 @@ router.get("/users/:id/activity", requirePermission("users.read"), async (req: A
     const completed = bookings.filter((b: any) => b.status === "completed").length;
     const cancelled = bookings.filter((b: any) => b.status === "cancelled").length;
     const active = bookings.filter((b: any) => ["pending", "accepted", "in_progress", "on_the_way", "arrived", "started"].includes(b.status)).length;
-    const totalSpent = bookings.filter((b: any) => b.status === "completed").reduce((s: number, b: any) => s + Number(b.price ?? 0), 0);
+    const completedBookings = bookings.filter((b: any) => b.status === "completed");
+    const grossVolume = completedBookings.reduce((s: number, b: any) => s + Number(b.price ?? 0), 0);
+    const commissionPaidTotal = (commissions as any[]).filter((c) => c.status === "paid").reduce((s: number, c: any) => s + Number(c.amount ?? 0), 0);
 
     return res.json({
-      user: toSafeUser(user),
+      user: safeUserAllowlist(user),
+      capabilities,
       stats: {
         totalBookings: total,
         active,
         completed,
         cancelled,
-        totalAmount: totalSpent,
+        totalAmount: grossVolume,
         offersSubmitted: negotiations.length,
         offersAccepted: negotiations.filter((n: any) => n.status === "accepted").length,
         offersRejected: negotiations.filter((n: any) => n.status === "rejected").length,
         notifications: notifications.length,
         complaints: tickets.length,
+        reportsFiled: (reportsFiled as any[]).length,
+        reportsAgainst: (reportsAgainst as any[]).length,
+        openReportsAgainst: (reportsAgainst as any[]).filter((r) => r.status === "open" || r.status === "under_review").length,
+        documentsCount: (documents as any[]).length,
+        expiredDocuments: (documents as any[]).filter((d) => d.expiresAt && !d.expiryNotApplicable && new Date(d.expiresAt).getTime() < Date.now()).length,
+        pendingDocuments: (documents as any[]).filter((d) => d.status === "pending").length,
+        grossEarnings: isProvider ? grossVolume : 0,
+        spending: !isProvider ? grossVolume : 0,
+        commissionPaidTotal,
       },
       bookings,
       negotiations,
@@ -3249,6 +3933,11 @@ router.get("/users/:id/activity", requirePermission("users.read"), async (req: A
       loginHistory: logins,
       broadcasts: broadcastsCreated,
       documents,
+      reportsFiled,
+      reportsAgainst,
+      auditTrail,
+      rateRequests,
+      chats,
     });
   } catch (error) {
     logger.error({ err: error }, "admin user activity error");
@@ -3259,16 +3948,56 @@ router.get("/users/:id/activity", requirePermission("users.read"), async (req: A
 // ─── Invoices list ───────────────────────────────────────────────────────────
 router.get("/invoices", requirePermission("finance.read"), async (req: AuthRequest, res) => {
   try {
-    const status = req.query.status as string | undefined;
-    const query = db
-      .select()
-      .from(invoicesTable)
-      .orderBy(desc(invoicesTable.createdAt));
-    const rows = await query.limit(1000);
-    const invoices = status && status !== "all"
-      ? rows.filter((i: any) => i.status === status)
-      : rows;
-    return res.json({ invoices });
+    const status = typeof req.query.status === "string" ? req.query.status.trim() : "all";
+    const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 120) : "";
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
+    const offset = (page - 1) * limit;
+    const validStatuses = ["all", "issued", "paid", "disputed", "cancelled"];
+    if (!validStatuses.includes(status)) return res.status(400).json({ error: "Invalid invoice status filter" });
+
+    const like = `%${search}%`;
+    const whereClause = and(
+      status !== "all" ? eq(invoicesTable.status, status) : undefined,
+      search ? or(
+        ilike(invoicesTable.invoiceNumber, like),
+        ilike(invoicesTable.customerName, like),
+        ilike(invoicesTable.providerName, like),
+        ilike(invoicesTable.service, like),
+        ilike(invoicesTable.address, like),
+        ilike(invoicesTable.bookingPublicId, like),
+      ) : undefined,
+    );
+
+    const [invoices, total, statsRows] = await Promise.all([
+      db.select()
+        .from(invoicesTable)
+        .where(whereClause)
+        .orderBy(desc(invoicesTable.createdAt))
+        .limit(limit)
+        .offset(offset),
+      db.$count(invoicesTable, whereClause),
+      db.select({
+        totalInvoices: sql<number>`count(*)::int`,
+        issued: sql<number>`count(*) filter (where ${invoicesTable.status} = 'issued')::int`,
+        totalRevenue: sql<number>`coalesce(sum(${invoicesTable.totalAmount}),0)::int`,
+        totalCommission: sql<number>`coalesce(sum(${invoicesTable.commissionAmount}),0)::int`,
+      }).from(invoicesTable).where(whereClause),
+    ]);
+
+    const stats = statsRows[0] || { totalInvoices: 0, issued: 0, totalRevenue: 0, totalCommission: 0 };
+    return res.json({
+      invoices,
+      total: Number(total || 0),
+      page,
+      limit,
+      stats: {
+        totalInvoices: Number(stats.totalInvoices || 0),
+        issued: Number(stats.issued || 0),
+        totalRevenue: Number(stats.totalRevenue || 0),
+        totalCommission: Number(stats.totalCommission || 0),
+      },
+    });
   } catch (err) {
     logger.error({ err }, "admin invoices list error");
     return res.status(500).json({ error: "Failed to load invoices" });
@@ -3391,6 +4120,25 @@ router.post("/settings/test-email", requireSuperAdmin, async (req: AuthRequest, 
 });
 
 // ─── Invoice: admin adjust status ────────────────────────────────────────────
+router.get("/invoices/:id/verification", requirePermission("finance.read"), async (req, res) => {
+  const invoiceId = req.params.id;
+  if (typeof invoiceId !== "string" || invoiceId.length > 128) {
+    return res.status(400).json({ error: "Invalid invoice ID" });
+  }
+  try {
+    const invoice = await db.query.invoicesTable.findFirst({
+      columns: { invoiceNumber: true },
+      where: eq(invoicesTable.id, invoiceId),
+    });
+    if (!invoice) return res.status(404).json({ error: "Invoice not found" });
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ verification: invoiceVerificationPayload(invoice.invoiceNumber) });
+  } catch (err) {
+    logger.error({ err }, "admin invoice verification error");
+    return res.status(500).json({ error: "Unable to load invoice verification" });
+  }
+});
+
 router.patch("/invoices/:id/status", requirePermission("finance.write"), async (req: AuthRequest, res) => {
   try {
     const status = String(req.body?.status || "").trim();
@@ -3428,6 +4176,38 @@ router.patch("/invoices/:id/status", requirePermission("finance.write"), async (
     await logAdminAction(req, "invoice_status_updated", "invoice", invoice.id, {
       bookingId: invoice.bookingId, from: current, to: status, reason,
     });
+
+    const invoiceAudience = [booking.customerId, booking.providerId].filter(
+      (value): value is string => Boolean(value),
+    );
+    const invoiceMessages: Record<string, { title: string; body: string }> = {
+      paid: {
+        title: `Invoice ${invoice.invoiceNumber} marked paid`,
+        body: reason || "The invoice for your booking was confirmed as paid by Athoo support.",
+      },
+      disputed: {
+        title: `Invoice ${invoice.invoiceNumber} disputed`,
+        body: reason || "A dispute was opened on this invoice. Athoo support will review it.",
+      },
+      cancelled: {
+        title: `Invoice ${invoice.invoiceNumber} cancelled`,
+        body: reason || "This invoice was cancelled; no payment is due.",
+      },
+      issued: {
+        title: `Invoice ${invoice.invoiceNumber} reopened`,
+        body: reason || "A previously disputed invoice was reopened and is awaiting payment.",
+      },
+    };
+    const invoiceMessage = invoiceMessages[status];
+    if (invoiceMessage) {
+      void notifyUsers(invoiceAudience, {
+        ...invoiceMessage,
+        type: "system",
+        link: `/bookings/${booking.id}`,
+        data: { invoiceId: invoice.id, bookingId: booking.id, status, source: "admin" },
+      }).catch(() => undefined);
+    }
+
     return res.json({ invoice: changed[0], duplicate: false });
   } catch (err) {
     logger.error({ err }, "admin invoice status update error");

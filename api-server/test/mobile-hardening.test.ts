@@ -45,9 +45,28 @@ test("notification navigation has one owner and supports cold starts", () => {
   assert.match(notificationContext, /addNotificationResponseReceivedListener\(openResponse\)/);
 });
 
+test("cold-start notification taps are captured during the native read and consumed only by a live effect", () => {
+  const subscribe = notificationContext.indexOf("addNotificationResponseReceivedListener(openResponse)");
+  const read = notificationContext.indexOf("await Notifications.getLastNotificationResponseAsync()");
+  assert.ok(subscribe >= 0 && read > subscribe);
+  assert.match(notificationContext.slice(read), /getLastNotificationResponseAsync\(\);\s+if \(!mounted\) return;\s+coldStartCheckedRef\.current = true;/);
+  assert.match(notificationContext, /const openResponse = \(response: any\) => \{\s+if \(!mounted \|\| !user \|\| !currentRole\) return;/);
+});
+
 test("push tokens are validated and stale devices are removed", () => {
   assert.match(authRoutes, /INVALID_PUSH_TOKEN/);
   assert.match(push, /DeviceNotRegistered/);
   assert.match(push, /invalidTokens/);
   assert.match(notifications, /set\(\{[\s\S]*expoPushToken:\s*null[\s\S]*\}\)/);
+});
+
+test("notification cache and pending remote responses are isolated per authenticated session", () => {
+  assert.match(notificationContext, /const STORAGE_KEY = "athoo_notifications_v3"/);
+  assert.match(notificationContext, /!authLoading && userId && currentRole \? `\${STORAGE_KEY}_\${userId}_\${currentRole}` : null/);
+  assert.match(notificationContext, /currentSessionRef\.current === session/);
+  assert.match(notificationContext, /if \(!mounted \|\| !isCurrentSession\(\)\) return;\s+setNotifications/);
+  assert.match(notificationContext, /if \(hydratedSession !== session \|\| !isCurrentSession\(\) \|\| !session\.storageKey\) return;\s+AsyncStorage\.setItem\(session\.storageKey/);
+  assert.match(notificationContext, /await api\.getNotifications\(\);\s+if \(!isCurrentSession\(\)\) return;/);
+  assert.match(notificationContext, /if \(!currentRole \|\| hydratedSession !== session\) return \[\]/);
+  assert.match(notificationContext, /hydratedSession === session && active &&/);
 });

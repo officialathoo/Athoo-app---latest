@@ -14,8 +14,19 @@ try {
     throw new Error("Metro config did not return a complete Expo Metro configuration.");
   }
   requireFromApp.resolve("expo/package.json");
-  requireFromApp.resolve("expo/metro-config");
-  console.log("Metro configuration and app-local Expo resolution passed.");
+  const requireFromExpo = createRequire(requireFromApp.resolve("expo/metro-config"));
+  const requireFromExpoMetro = createRequire(requireFromExpo.resolve("@expo/metro-config"));
+  const { getAssetData } = requireFromExpoMetro("@expo/metro/metro/Assets");
+  const assetPath = "assets/images/app-icon-approved.png";
+  const data = await getAssetData(path.join(root, "athoo-app", assetPath), assetPath, [], "ios", "/assets");
+  if (!(data.width > 0 && data.height > 0)) {
+    throw new Error("Expo Metro did not resolve the application icon dimensions.");
+  }
+  const requireFromExpoCli = createRequire(requireFromExpo.resolve("@expo/cli"));
+  const spawnAsync = requireFromExpoCli("@expo/spawn-async");
+  const { stdout } = await spawnAsync(process.execPath, ["-e", "process.stdout.write('expo-spawn-ok')"]);
+  if (stdout !== "expo-spawn-ok") throw new Error("Expo could not run its build subprocess helper.");
+  console.log("Metro configuration, PNG asset processing and Expo subprocess execution passed.");
 } catch (error) {
   console.error(error instanceof Error ? error.stack ?? error.message : String(error));
   process.exit(1);

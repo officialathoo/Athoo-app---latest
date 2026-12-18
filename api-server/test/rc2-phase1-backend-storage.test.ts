@@ -26,7 +26,9 @@ test("mobile uploads never expose raw XML or credential diagnostics", () => {
 
 test("OTP success remains gated by PostgreSQL returning persistence confirmation", () => {
   const source = read("api-server/src/routes/auth.ts");
-  assert.match(source, /\.returning\(\{/);
-  assert.match(source, /OTP persistence verification failed/);
+  const reservation = read("api-server/src/lib/otpReservation.ts");
+  assert.match(reservation, /\.returning\(\{/);
+  assert.match(reservation, /OTP persistence verification failed/);
+  assert.match(source, /await reserveAuthenticationOtp\(/);
   assert.match(source, /authentication OTP persisted/);
 });

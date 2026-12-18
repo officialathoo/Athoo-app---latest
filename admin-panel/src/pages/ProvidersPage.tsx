@@ -7,7 +7,7 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useToast } from "@/hooks/use-toast";
 import { BulkActionBar } from "@/components/admin/BulkActionBar";
-import { CheckCircle, ExternalLink, FileText, RefreshCw, Search, X, XCircle } from "lucide-react";
+import { CheckCircle, ChevronLeft, ChevronRight, ExternalLink, FileText, RefreshCw, Search, X, XCircle } from "lucide-react";
 
 interface ProviderDoc {
   id: string;
@@ -32,14 +32,19 @@ export function ProvidersPage() {
   const canReadVerification = hasPermission("verification.read");
   const canWriteVerification = hasPermission("verification.write");
   const canManageFinance = hasPermission("finance.write");
-  const focusId = new URLSearchParams(window.location.search).get("focus") || "";
+  const params = new URLSearchParams(window.location.search);
+  const focusId = params.get("focus") || "";
+  const initialStatus = params.get("status");
 
   const [providers, setProviders] = useState<User[]>([]);
   const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const limit = 25;
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState("all");
+  const [filter, setFilter] = useState(initialStatus === "available" || initialStatus === "blocked" ? initialStatus : "all");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [selectedProvider, setSelectedProvider] = useState<User | null>(null);
@@ -55,28 +60,50 @@ export function ProvidersPage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkLoading, setBulkLoading] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setLoadError(null);
     try {
       const res = await api<{ providers: User[]; total: number }>("/api/admin/providers", {
-        params: { search: search.trim() || undefined, status: filter, from: from || undefined, to: to || undefined, limit: 200 },
+        signal,
+        params: {
+          search: debouncedSearch || undefined,
+          status: filter,
+          from: from || undefined,
+          to: to || undefined,
+          page,
+          limit,
+        },
       });
+      if (signal?.aborted) return;
       setProviders(res.providers || []);
       setTotal(Number(res.total || 0));
     } catch (error) {
-      setLoadError((error as Error).message || "Failed to load providers");
+      if (!signal?.aborted) setLoadError("Failed to load providers");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
+  }, [filter, from, page, debouncedSearch, to]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
+
+  useEffect(() => {
+    setPage(1);
+    setSelectedIds(new Set());
   }, [filter, from, search, to]);
 
   useEffect(() => {
-    const timer = window.setTimeout(load, 250);
-    return () => window.clearTimeout(timer);
-  }, [load]);
-
-  useEffect(() => { setSelectedIds(new Set()); }, [filter, from, search, to]);
+    setSelectedIds(new Set());
+  }, [page]);
   useEffect(() => {
     if (!focusId || focusOpened) return;
     setFocusOpened(true);
@@ -91,6 +118,14 @@ export function ProvidersPage() {
   const selectedFromList = useMemo(
     () => selectedProvider ? providers.find((provider) => provider.id === selectedProvider.id) || selectedProvider : null,
     [providers, selectedProvider],
+  );
+  const pages = Math.max(1, Math.ceil(total / limit));
+  const range = useMemo(
+    () => ({
+      from: total ? (page - 1) * limit + 1 : 0,
+      to: Math.min(page * limit, total),
+    }),
+    [page, total],
   );
 
   async function runBulkAccountAction(action: "deactivate" | "reactivate" | "revoke-sessions") {
@@ -145,26 +180,43 @@ export function ProvidersPage() {
   }
 
   async function refreshSelected() {
-    await load();
-    if (!selectedProvider) return;
-    const response = await api<{ user: User }>(`/api/admin/users/${selectedProvider.id}`);
+    if (!selectedProvider) {
+      await load();
+      return;
+    }
+    const [, response] = await Promise.all([
+      load(),
+      api<{ user: User }>(`/api/admin/users/${selectedProvider.id}`),
+    ]);
     setSelectedProvider(response.user);
   }
 
   async function handleReviewDoc(doc: ProviderDoc, status: "approved" | "rejected") {
+    const providerId = selectedProvider?.id;
+    if (!providerId) return;
     const rejectionNote = status === "rejected" ? askReason(`Reason for rejecting ${doc.label || doc.type}:`) : null;
     if (status === "rejected" && !rejectionNote) return;
     setActionLoading(true);
+    setDocsLoading(true);
     try {
       await api(`/api/admin/documents/${doc.id}`, {
         method: "PATCH",
         body: { status, rejectionNote },
       });
-      if (selectedProvider) await openProvider(selectedProvider);
+
+      const [identity, documents] = await Promise.all([
+        api<{ user: User }>(`/api/admin/users/${providerId}`),
+        api<{ documents: ProviderDoc[] }>(`/api/admin/users/${providerId}/documents`),
+      ]);
+
+      setSelectedProvider(identity.user);
+      setProviders((current) => current.map((provider) => provider.id === providerId ? identity.user : provider));
+      setDocs(documents.documents || []);
       toast({ title: status === "approved" ? "Document approved" : "Document rejected" });
     } catch (error) {
       toast({ title: "Document review failed", description: (error as Error).message, variant: "destructive" });
     } finally {
+      setDocsLoading(false);
       setActionLoading(false);
     }
   }
@@ -265,9 +317,17 @@ export function ProvidersPage() {
         method: "PATCH",
         body: { ...editForm, reason },
       });
+
       setSelectedProvider(response.user);
+      setProviders((current) =>
+        current.map((provider) => provider.id === response.user.id ? response.user : provider),
+      );
+      setEditForm({
+        name: response.user.name || "",
+        location: response.user.location || "",
+        bio: response.user.bio || "",
+      });
       setEditMode(false);
-      await load();
       toast({ title: "Provider profile updated", description: reason });
     } catch (error) {
       toast({ title: "Profile update failed", description: (error as Error).message, variant: "destructive" });
@@ -296,13 +356,13 @@ export function ProvidersPage() {
             <option value="blocked">Blocked</option>
             <option value="verified">Verified</option>
             <option value="unverified">Unverified</option>
-            <option value="available">Online</option>
+            <option value="available">Available</option>
             <option value="offline">Offline</option>
             <option value="deactivated">Deactivated</option>
           </select>
           <input aria-label="Providers joined from" type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white" />
           <input aria-label="Providers joined to" type="date" value={to} onChange={(event) => setTo(event.target.value)} className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white" />
-          <button onClick={load} className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50" aria-label="Refresh providers">
+          <button onClick={() => void load()} className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50" aria-label="Refresh providers">
             <RefreshCw size={16} />
           </button>
         </div>
@@ -311,7 +371,7 @@ export function ProvidersPage() {
         {canManage ? <div className="border-b border-slate-100 px-5 py-3 space-y-3">
           <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600">
             <input type="checkbox" aria-label="Select all providers in this result" checked={providers.length > 0 && providers.every((provider) => selectedIds.has(provider.id))} onChange={() => setSelectedIds(providers.length > 0 && providers.every((provider) => selectedIds.has(provider.id)) ? new Set() : new Set(providers.map((provider) => provider.id)))} />
-            Select all loaded providers
+            Select all providers on this page
           </label>
           <BulkActionBar count={selectedIds.size} busy={bulkLoading} onClear={() => setSelectedIds(new Set())} actions={[
             { label: "Deactivate", tone: "danger", onClick: () => runBulkAccountAction("deactivate") },
@@ -334,7 +394,28 @@ export function ProvidersPage() {
             { header: "", render: (item) => <button className="text-xs text-blue-600 font-medium" onClick={() => openProvider(item)}>Manage</button> },
           ]}
         />
-        <div className="px-5 py-3 border-t border-slate-100 text-xs text-slate-400">Showing {providers.length} of {total} matching providers</div>
+        <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between gap-3 text-xs text-slate-500">
+          <span>Showing {range.from}-{range.to} of {total} matching providers</span>
+          <div className="flex items-center gap-2">
+            <button
+              disabled={page <= 1 || loading}
+              onClick={() => setPage((value) => Math.max(1, value - 1))}
+              className="p-1.5 rounded border border-slate-200 disabled:opacity-40"
+              aria-label="Previous providers page"
+            >
+              <ChevronLeft size={14} />
+            </button>
+            <span>Page {page} of {pages}</span>
+            <button
+              disabled={page >= pages || loading}
+              onClick={() => setPage((value) => Math.min(pages, value + 1))}
+              className="p-1.5 rounded border border-slate-200 disabled:opacity-40"
+              aria-label="Next providers page"
+            >
+              <ChevronRight size={14} />
+            </button>
+          </div>
+        </div>
       </div>
 
       {provider && (

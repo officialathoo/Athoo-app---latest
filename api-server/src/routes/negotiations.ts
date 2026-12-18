@@ -1,9 +1,11 @@
+import { bookingWindowError } from "../domain/booking-schedule";
+import { MAX_HOURLY_OFFER_PKR, MAX_TRAVEL_CHARGE_PKR } from "../domain/bookingAmounts";
 import crypto from "crypto";
 import { logger } from "../lib/logger";
 import { Router } from "express";
 import { db } from "@workspace/db";
 import { negotiationsTable, usersTable, bookingsTable } from "@workspace/db/schema";
-import { and, eq, or, inArray, lte } from "drizzle-orm";
+import { and, eq, or, inArray, lte, sql } from "drizzle-orm";
 import { requireAuth, AuthRequest } from "../middlewares/auth";
 import type { NegotiationMessage } from "@workspace/db/schema";
 import { Response } from "express";
@@ -12,6 +14,8 @@ import { notifyUser } from "../lib/notifications";
 import { getPlatformSettings } from "../lib/admin";
 import { activeWorkHttpPayload, getCustomerActiveWorkBlock, getProviderActiveWorkBlock } from "../lib/businessRules";
 import { providerScheduleAllows, providerWithinRadius } from "../lib/providerAvailability";
+import { validateCleanOwnedUploadObjectPaths } from "../lib/verifiedUploads";
+import { assertLocationInActiveServiceArea, LocationIntegrityError, parseCanonicalLocation } from "../lib/locationIntegrity";
 
 const router = Router();
 
@@ -26,10 +30,10 @@ function generateId(): string {
 }
 
 function toAmount(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return Math.round(value);
+  if (typeof value === "number") return Number.isSafeInteger(value) ? value : null;
   if (typeof value === "string" && value.trim() !== "") {
     const parsed = Number(value);
-    return Number.isFinite(parsed) ? Math.round(parsed) : null;
+    return Number.isSafeInteger(parsed) ? parsed : null;
   }
   return null;
 }
@@ -80,7 +84,7 @@ async function expireIfStale<T extends { id: string; status: string; expiresAt: 
   return claimed as T;
 }
 
-async function getNegotiationOr404(id: string, res: Response) {
+async function getNegotiationOr404(id: string, res: Response, userId: string) {
   const negotiation = await db.query.negotiationsTable.findFirst({
     where: eq(negotiationsTable.id, id),
   });
@@ -90,6 +94,10 @@ async function getNegotiationOr404(id: string, res: Response) {
     return null;
   }
 
+  if (negotiation.customerId !== userId && negotiation.providerId !== userId) {
+    res.status(403).json({ error: "You can only access your own negotiations" });
+    return null;
+  }
   return await expireIfStale(negotiation);
 }
 
@@ -117,7 +125,7 @@ router.get("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
 router.get("/:id", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const neg = await getNegotiationOr404(String(req.params.id), res);
+    const neg = await getNegotiationOr404(String(req.params.id), res, req.user!.userId);
     if (!neg) return;
     const userId = req.user!.userId;
     if (neg.customerId !== userId && neg.providerId !== userId) {
@@ -140,15 +148,25 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    const { providerId, providerName, customerName, service, customerOffer, address, latitude, longitude, scheduledDate, scheduledTime, clientRequestId } = req.body;
+    const { providerId, providerName, customerName, service, customerOffer, travellingCharge, address, latitude, longitude, scheduledDate, scheduledTime, clientRequestId, mediaUrls } = req.body;
     const amount = toAmount(customerOffer);
+    const customerTravellingCharge = toAmount(travellingCharge) ?? 0;
     const requestId = typeof clientRequestId === "string" ? clientRequestId.trim() : "";
     if (!requestId || requestId.length > 120 || !/^[A-Za-z0-9._:-]+$/.test(requestId)) {
       res.status(400).json({ error: "A valid clientRequestId is required" });
       return;
     }
-    if (!providerId || !service || !amount || amount < 100) {
-      res.status(400).json({ error: "Valid provider, service, and offer are required" });
+    if (!providerId || !service || !amount || amount < 100 || amount > MAX_HOURLY_OFFER_PKR) {
+      res.status(400).json({ error: "Valid provider, service, and hourly offer are required" });
+      return;
+    }
+    if ((travellingCharge != null && travellingCharge !== "" && toAmount(travellingCharge) === null) || customerTravellingCharge < 0 || customerTravellingCharge > MAX_TRAVEL_CHARGE_PKR) {
+      res.status(400).json({ error: "Enter a valid travelling charge" });
+      return;
+    }
+    const mediaValidation = await validateCleanOwnedUploadObjectPaths(mediaUrls, userId, { maxItems: 3, scopes: ["shared"] });
+    if (!mediaValidation.ok) {
+      res.status(400).json({ error: mediaValidation.error });
       return;
     }
     if (!address || !scheduledDate || !scheduledTime) {
@@ -198,12 +216,10 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       res.status(400).json({ error: "This provider is currently busy and cannot take new offers." });
       return;
     }
-    const customerLat = Number(latitude);
-    const customerLng = Number(longitude);
-    if (!Number.isFinite(customerLat) || !Number.isFinite(customerLng)) {
-      res.status(400).json({ error: "Customer coordinates are required for provider radius validation" });
-      return;
-    }
+    const canonicalLocation = parseCanonicalLocation({ ...req.body, address, latitude, longitude });
+    await assertLocationInActiveServiceArea(canonicalLocation);
+    const customerLat = canonicalLocation.latitude;
+    const customerLng = canonicalLocation.longitude;
     const radiusMatch = providerWithinRadius(provider, customerLat, customerLng);
     if (!radiusMatch.allowed) {
       res.status(400).json({ error: `This address is outside the provider's ${radiusMatch.radiusKm || 15} km service radius.` });
@@ -214,7 +230,10 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    const providerBlock = await getProviderActiveWorkBlock(provider.id);
+    const slot = { scheduledDate: String(scheduledDate), scheduledTime: String(scheduledTime) };
+    const bookingError = bookingWindowError(slot, await getPlatformSettings({ fresh: true }));
+    if (bookingError) return void res.status(400).json({ error: bookingError, code: "INVALID_BOOKING_TIME" });
+    const providerBlock = await getProviderActiveWorkBlock(provider.id, { slot });
     if (providerBlock.blocked) {
       res.status(409).json(activeWorkHttpPayload(providerBlock));
       return;
@@ -244,8 +263,10 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       id: generateId(),
       senderId: userId,
       senderName: customerName || "Customer",
-      text: `Customer offered Rs. ${amount}`,
+      text: `Customer offered Rs. ${amount}/hour${customerTravellingCharge ? ` + Rs. ${customerTravellingCharge} travel` : ""}`,
       offerAmount: amount,
+      travellingCharge: customerTravellingCharge,
+      mediaUrls: mediaValidation.paths,
       timestamp: new Date().toISOString(),
     };
 
@@ -258,12 +279,23 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       providerName: providerName || provider.name,
       service: String(service),
       customerOffer: amount,
+      customerTravellingCharge,
       providerCounter: null,
+      providerTravellingCharge: null,
       finalPrice: null,
+      finalTravellingCharge: 0,
       status: "customer_offer" as NegotiationStatus,
-      address: String(address),
-      latitude: latitude != null ? Number(latitude) : null,
-      longitude: longitude != null ? Number(longitude) : null,
+      address: canonicalLocation.formattedAddress,
+      latitude: canonicalLocation.latitude,
+      longitude: canonicalLocation.longitude,
+      locationCity: canonicalLocation.city,
+      locationArea: canonicalLocation.area,
+      locationProvince: canonicalLocation.province,
+      locationCountryCode: canonicalLocation.countryCode,
+      locationSource: canonicalLocation.source,
+      locationAccuracy: canonicalLocation.accuracy,
+      locationConfirmedAt: canonicalLocation.confirmedAt,
+      locationVerifiedAt: new Date(),
       scheduledDate: String(scheduledDate),
       scheduledTime: String(scheduledTime),
       bookingId: null,
@@ -272,7 +304,22 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       messages: [firstMsg],
     };
 
-    const inserted = await db.insert(negotiationsTable).values(negotiation).onConflictDoNothing().returning();
+    const outcome = await db.transaction(async (tx) => {
+      for (const subjectId of [...new Set([userId, negotiation.providerId])].sort()) {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`active-work:${subjectId}`}, 0))`);
+      }
+
+      const duplicate = await tx.query.negotiationsTable.findFirst({ where: and(eq(negotiationsTable.customerId, userId), eq(negotiationsTable.clientRequestId, requestId)) });
+      if (duplicate) return { duplicate };
+      const customerBlock = await getCustomerActiveWorkBlock(userId, tx);
+      if (customerBlock.blocked) return { block: customerBlock };
+      const providerBlock = await getProviderActiveWorkBlock(negotiation.providerId, { slot }, tx);
+      if (providerBlock.blocked) return { block: providerBlock };
+      return { inserted: await tx.insert(negotiationsTable).values(negotiation).onConflictDoNothing().returning() };
+    });
+    if (outcome.duplicate) { res.json({ negotiation: outcome.duplicate, duplicate: true }); return; }
+    if (outcome.block) { res.status(409).json(activeWorkHttpPayload(outcome.block)); return; }
+    const inserted = outcome.inserted || [];
     if (!inserted.length) {
       const duplicate = await db.query.negotiationsTable.findFirst({
         where: and(
@@ -293,7 +340,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     notifyUser({
       userId: negotiation.providerId,
       title: "New offer",
-      body: `${negotiation.customerName} offered Rs. ${amount} for ${negotiation.service}`,
+      body: `${negotiation.customerName} offered Rs. ${amount}/hour${customerTravellingCharge ? ` + Rs. ${customerTravellingCharge} travel` : ""} for ${negotiation.service}`,
       type: "negotiation",
       link: `/negotiations/${negotiation.id}`,
       data: { negotiationId: negotiation.id },
@@ -303,6 +350,10 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
     res.json({ negotiation });
   } catch (e) {
+    if (e instanceof LocationIntegrityError) {
+      res.status(e.status).json({ error: e.message, code: e.code });
+      return;
+    }
     logger.error({ err: e }, "negotiation create error");
     res.status(500).json({ error: "Failed to create negotiation" });
   }
@@ -311,14 +362,19 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
 router.patch("/:id/counter", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const amount = toAmount(req.body?.amount);
+    const travellingCharge = toAmount(req.body?.travellingCharge) ?? 0;
     const message = String(req.body?.message || "Counter offer sent").trim().slice(0, 300);
 
-    if (!amount || amount < 100 || amount > 10_000_000) {
-      res.status(400).json({ error: "Enter a valid counter amount" });
+    if (!amount || amount < 100 || amount > MAX_HOURLY_OFFER_PKR) {
+      res.status(400).json({ error: "Enter a valid hourly counter amount" });
+      return;
+    }
+    if ((req.body?.travellingCharge != null && req.body.travellingCharge !== "" && toAmount(req.body.travellingCharge) === null) || travellingCharge < 0 || travellingCharge > MAX_TRAVEL_CHARGE_PKR) {
+      res.status(400).json({ error: "Enter a valid travelling charge" });
       return;
     }
 
-    const neg = await getNegotiationOr404(String(req.params.id), res);
+    const neg = await getNegotiationOr404(String(req.params.id), res, req.user!.userId);
     if (!neg) return;
 
     const userId = req.user!.userId;
@@ -361,16 +417,18 @@ router.patch("/:id/counter", requireAuth, async (req: AuthRequest, res: Response
       nextStatus = "provider_counter";
       patch = {
         providerCounter: amount,
+        providerTravellingCharge: travellingCharge,
         status: nextStatus,
-        // Reset the 20s clock for the customer to respond.
+        // Reset the response deadline for the customer.
         expiresAt: nextDeadline(),
       } as Partial<typeof neg>;
       msgs.push({
         id: generateId(),
         senderId: userId,
         senderName: neg.providerName,
-        text: message || `Provider countered Rs. ${amount}`,
+        text: message || `Provider countered Rs. ${amount}/hour${travellingCharge ? ` + Rs. ${travellingCharge} travel` : ""}`,
         offerAmount: amount,
+        travellingCharge,
         timestamp: new Date().toISOString(),
       });
     } else if (isCustomer && role === "customer") {
@@ -381,16 +439,18 @@ router.patch("/:id/counter", requireAuth, async (req: AuthRequest, res: Response
       nextStatus = "customer_offer";
       patch = {
         customerOffer: amount,
+        customerTravellingCharge: travellingCharge,
         status: nextStatus,
-        // Reset the 20s clock for the provider to respond.
+        // Reset the response deadline for the provider.
         expiresAt: nextDeadline(),
       } as Partial<typeof neg>;
       msgs.push({
         id: generateId(),
         senderId: userId,
         senderName: neg.customerName,
-        text: message || `Customer offered Rs. ${amount}`,
+        text: message || `Customer offered Rs. ${amount}/hour${travellingCharge ? ` + Rs. ${travellingCharge} travel` : ""}`,
         offerAmount: amount,
+        travellingCharge,
         timestamp: new Date().toISOString(),
       });
     } else {
@@ -408,6 +468,8 @@ router.patch("/:id/counter", requireAuth, async (req: AuthRequest, res: Response
       .where(and(
         eq(negotiationsTable.id, String(req.params.id)),
         eq(negotiationsTable.status, neg.status),
+        sql`date_trunc('milliseconds', ${negotiationsTable.updatedAt}) is not distinct from ${neg.updatedAt?.toISOString() ?? null}::timestamp`,
+        sql`(${negotiationsTable.expiresAt} is null or ${negotiationsTable.expiresAt} > now())`,
       ))
       .returning();
     if (!updated) {
@@ -422,7 +484,7 @@ router.patch("/:id/counter", requireAuth, async (req: AuthRequest, res: Response
       notifyUser({
         userId: recipientId,
         title: "Counter offer",
-        body: `${actor} countered Rs. ${amount}`,
+        body: `${actor} countered Rs. ${amount}/hour${travellingCharge ? ` + Rs. ${travellingCharge} travel` : ""}`,
         type: "negotiation",
         link: `/negotiations/${updated.id}`,
         data: { negotiationId: updated.id },
@@ -439,7 +501,7 @@ router.patch("/:id/counter", requireAuth, async (req: AuthRequest, res: Response
 
 router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const neg = await getNegotiationOr404(String(req.params.id), res);
+    const neg = await getNegotiationOr404(String(req.params.id), res, req.user!.userId);
     if (!neg) return;
 
     const userId = req.user!.userId;
@@ -454,10 +516,11 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
     const isProvider = neg.providerId === userId && role === "provider";
 
     let finalPrice: number | null = null;
+    let finalTravellingCharge = 0;
     let text = "";
 
     if (isProvider) {
-      const providerBlock = await getProviderActiveWorkBlock(userId);
+      const providerBlock = await getProviderActiveWorkBlock(userId, { slot: neg.scheduledDate && neg.scheduledTime ? { scheduledDate: neg.scheduledDate, scheduledTime: neg.scheduledTime } : undefined });
       if (providerBlock.blocked && providerBlock.entityId !== neg.id) {
         res.status(409).json(activeWorkHttpPayload(providerBlock));
         return;
@@ -467,7 +530,8 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
         return;
       }
       finalPrice = neg.customerOffer;
-      text = `Provider accepted Rs. ${finalPrice}`;
+      finalTravellingCharge = neg.customerTravellingCharge || 0;
+      text = `Provider accepted Rs. ${finalPrice}/hour${finalTravellingCharge ? ` + Rs. ${finalTravellingCharge} travel` : ""}`;
     } else if (isCustomer) {
       const customerBlock = await getCustomerActiveWorkBlock(userId);
       if (customerBlock.blocked && customerBlock.entityId !== neg.id) {
@@ -479,7 +543,8 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
         return;
       }
       finalPrice = neg.providerCounter;
-      text = `Customer accepted Rs. ${finalPrice}`;
+      finalTravellingCharge = neg.providerTravellingCharge || 0;
+      text = `Customer accepted Rs. ${finalPrice}/hour${finalTravellingCharge ? ` + Rs. ${finalTravellingCharge} travel` : ""}`;
     } else {
       res.status(403).json({ error: "You can only accept your own negotiations" });
       return;
@@ -492,6 +557,7 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
       senderName: isProvider ? neg.providerName : neg.customerName,
       text,
       offerAmount: finalPrice,
+      travellingCharge: finalTravellingCharge,
       timestamp: new Date().toISOString(),
     });
 
@@ -503,12 +569,16 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
     // can both pass the isClosed() guard and both insert a booking. The DB unique
     // partial index on bookings(customer_id/provider_id) is the final safety net,
     // but the transaction ensures we re-read status inside the lock window.
-    await db.transaction(async (tx) => {
-      // Re-verify status hasn't changed since the outer read.
+    const committedBooking = await db.transaction(async (tx) => {
+      for (const subjectId of [...new Set([neg.customerId, neg.providerId])].sort()) {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`active-work:${subjectId}`}, 0))`);
+      }
+      // Lock the offer before comparing the accepted snapshot.
+      await tx.execute(sql`select id from negotiations where id = ${neg.id} for update`);
       const freshNeg = await tx.query.negotiationsTable.findFirst({
         where: eq(negotiationsTable.id, String(req.params.id)),
       });
-      if (!freshNeg || isClosed(freshNeg.status)) {
+      if (!freshNeg || isClosed(freshNeg.status) || isExpired(freshNeg) || freshNeg.status !== neg.status || freshNeg.customerOffer !== neg.customerOffer || freshNeg.providerCounter !== neg.providerCounter || freshNeg.customerTravellingCharge !== neg.customerTravellingCharge || freshNeg.providerTravellingCharge !== neg.providerTravellingCharge || freshNeg.updatedAt?.getTime() !== neg.updatedAt?.getTime()) {
         throw new Error("ALREADY_CLOSED");
       }
 
@@ -517,6 +587,7 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
         .set({
           status: "accepted",
           finalPrice,
+          finalTravellingCharge,
           messages: msgs,
           updatedAt: new Date(),
         })
@@ -531,6 +602,28 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
         tx.query.usersTable.findFirst({ where: eq(usersTable.id, neg.customerId) }),
         tx.query.usersTable.findFirst({ where: eq(usersTable.id, neg.providerId) }),
       ]);
+      if (!customer || !provider || customer.role !== "customer" || provider.role !== "provider" || customer.isBlocked || customer.isDeactivated || provider.isBlocked || provider.isDeactivated || provider.verificationStatus !== "approved") {
+        throw new Error("PARTIES_UNAVAILABLE");
+      }
+      const customerBlock = await getCustomerActiveWorkBlock(neg.customerId, tx, neg.bookingId || undefined);
+      const providerBlock = await getProviderActiveWorkBlock(neg.providerId, { slot: neg.scheduledDate && neg.scheduledTime ? { scheduledDate: neg.scheduledDate, scheduledTime: neg.scheduledTime } : undefined }, tx);
+      if (customerBlock.blocked || providerBlock.blocked) throw new Error("PARTIES_UNAVAILABLE");
+      if (freshNeg.bookingId) {
+        const [existingBooking] = await tx.update(bookingsTable).set({
+          status: "accepted",
+          price: finalPrice,
+          ratePerHour: finalPrice,
+          visitCharge: finalTravellingCharge,
+          updatedAt: new Date(),
+        }).where(and(
+          eq(bookingsTable.id, freshNeg.bookingId),
+          eq(bookingsTable.customerId, neg.customerId),
+          eq(bookingsTable.providerId, neg.providerId),
+          eq(bookingsTable.status, "pending"),
+        )).returning();
+        if (!existingBooking) throw new Error("PARTIES_UNAVAILABLE");
+        return existingBooking;
+      }
       if (customer && provider) {
         newBookingId = generateId();
         const today = new Date();
@@ -551,8 +644,17 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
           service: neg.service,
           serviceIcon: "tool",
           description: null,
-          attachment: null,
+          attachment: msgs.flatMap((message) => message.mediaUrls || []).find((url) => !/\.(mp4|mov|m4v)(?:$|\?)/i.test(url)) || null,
+          videoUrl: msgs.flatMap((message) => message.mediaUrls || []).find((url) => /\.(mp4|mov|m4v)(?:$|\?)/i.test(url)) || null,
           address: (neg.address as string | null) || "To be confirmed",
+          locationCity: neg.locationCity,
+          locationArea: neg.locationArea,
+          locationProvince: neg.locationProvince,
+          locationCountryCode: neg.locationCountryCode,
+          locationSource: neg.locationSource,
+          locationAccuracy: neg.locationAccuracy,
+          locationConfirmedAt: neg.locationConfirmedAt,
+          locationVerifiedAt: neg.locationVerifiedAt,
           scheduledDate: (neg.scheduledDate as string | null) || today.toISOString().split("T")[0],
           scheduledTime: (neg.scheduledTime as string | null) || "10:00",
           status: "accepted",
@@ -560,13 +662,13 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
           commissionAmount: 0,
           providerAmount: finalPrice,
           commissionRate: 0,
-          visitCharge: 0,
+          visitCharge: finalTravellingCharge,
           ratePerHour: finalPrice,
           categorySlug: null,
           pickedLat: (neg.latitude as number | null) ?? null,
           pickedLng: (neg.longitude as number | null) ?? null,
-          customerLat: null,
-          customerLng: null,
+          customerLat: (neg.latitude as number | null) ?? null,
+          customerLng: (neg.longitude as number | null) ?? null,
           providerLat: null,
           providerLng: null,
           providerAccuracy: null,
@@ -582,22 +684,29 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
           .set({ bookingId: newBookingId })
           .where(eq(negotiationsTable.id, String(req.params.id)));
 
-        emitToUser(neg.customerId, "booking:updated", { booking });
-        emitToUser(neg.providerId, "booking:new", { booking });
-        emitToRole("admin", "admin:event", { type: "booking:new", booking });
-
-        notifyUser({
-          userId: neg.customerId,
-          title: "Booking Confirmed!",
-          body: `Your ${neg.service} booking is confirmed at Rs. ${finalPrice}`,
-          type: "booking",
-          link: `/bookings/${newBookingId}`,
-          data: { bookingId: newBookingId },
-        
-          email: { category: "booking" },
-        }).catch(() => undefined);
+        return booking;
       }
+      throw new Error("PARTIES_UNAVAILABLE");
     });
+
+    if (committedBooking) {
+      newBookingId = committedBooking.id;
+      const booking = committedBooking;
+      emitToUser(neg.customerId, "booking:updated", { booking });
+      emitToUser(neg.providerId, "booking:new", { booking });
+      emitToRole("admin", "admin:event", { type: "booking:new" });
+
+      notifyUser({
+        userId: neg.customerId,
+        title: "Booking Confirmed!",
+        body: `Your ${neg.service} booking is confirmed at Rs. ${finalPrice}/hour${finalTravellingCharge ? ` + Rs. ${finalTravellingCharge} travel` : ""}`,
+        type: "booking",
+        link: `/bookings/${newBookingId}`,
+        data: { bookingId: newBookingId },
+      
+        email: { category: "booking" },
+      }).catch(() => undefined);
+    }
 
     const updated = await db.query.negotiationsTable.findFirst({
       where: eq(negotiationsTable.id, String(req.params.id)),
@@ -610,7 +719,7 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
       notifyUser({
         userId: recipientId,
         title: "Offer accepted",
-        body: `${actor} accepted Rs. ${finalPrice}`,
+        body: `${actor} accepted Rs. ${finalPrice}/hour${finalTravellingCharge ? ` + Rs. ${finalTravellingCharge} travel` : ""}`,
         type: "negotiation",
         link: `/negotiations/${updated.id}`,
         data: { negotiationId: updated.id },
@@ -620,6 +729,10 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
     }
     res.json({ negotiation: updated, bookingId: newBookingId });
   } catch (e: any) {
+    if (e?.message === "PARTIES_UNAVAILABLE") {
+      res.status(409).json({ error: "Customer or provider is no longer eligible for this booking. Please refresh." });
+      return;
+    }
     if (e?.message === "ALREADY_CLOSED") {
       res.status(409).json({ error: "This offer was already accepted or closed by the other party. Please refresh." });
       return;
@@ -631,7 +744,7 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
 
 router.patch("/:id/reject", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const neg = await getNegotiationOr404(String(req.params.id), res);
+    const neg = await getNegotiationOr404(String(req.params.id), res, req.user!.userId);
     if (!neg) return;
 
     const userId = req.user!.userId;
@@ -649,25 +762,34 @@ router.patch("/:id/reject", requireAuth, async (req: AuthRequest, res: Response)
       return;
     }
 
+    const customerDeclinedCounter = isCustomer && neg.status === "provider_counter";
+    const nextStatus: NegotiationStatus = customerDeclinedCounter ? "customer_offer" : "rejected";
     const msgs = [...((neg.messages as NegotiationMessage[]) || [])] as NegotiationMessage[];
     msgs.push({
       id: generateId(),
       senderId: userId,
       senderName: isProvider ? neg.providerName : neg.customerName,
-      text: isProvider ? "Provider rejected the offer" : "Customer rejected the counter offer",
+      text: customerDeclinedCounter
+        ? "Customer declined the counter offer. Provider may send a revised offer."
+        : isProvider
+          ? "Provider rejected the offer"
+          : "Customer withdrew the offer",
       timestamp: new Date().toISOString(),
     });
 
     const [updated] = await db
       .update(negotiationsTable)
       .set({
-        status: "rejected",
+        status: nextStatus,
+        expiresAt: customerDeclinedCounter ? nextDeadline() : neg.expiresAt,
         messages: msgs,
         updatedAt: new Date(),
       })
       .where(and(
         eq(negotiationsTable.id, String(req.params.id)),
         eq(negotiationsTable.status, neg.status),
+        sql`date_trunc('milliseconds', ${negotiationsTable.updatedAt}) is not distinct from ${neg.updatedAt?.toISOString() ?? null}::timestamp`,
+        sql`(${negotiationsTable.expiresAt} is null or ${negotiationsTable.expiresAt} > now())`,
       ))
       .returning();
     if (!updated) {
@@ -675,10 +797,21 @@ router.patch("/:id/reject", requireAuth, async (req: AuthRequest, res: Response)
       return;
     }
     if (updated) {
-      emitToUser(updated.customerId, "negotiation:rejected", { negotiation: updated });
-      emitToUser(updated.providerId, "negotiation:rejected", { negotiation: updated });
+      emitToUser(updated.customerId, "negotiation:updated", { negotiation: updated });
+      emitToUser(updated.providerId, "negotiation:updated", { negotiation: updated });
+      if (customerDeclinedCounter) {
+        notifyUser({
+          userId: updated.providerId,
+          title: "Counter offer declined",
+          body: `${updated.customerName} declined your latest offer for ${updated.service}. You can send a revised amount.`,
+          type: "negotiation",
+          link: `/negotiations/${updated.id}`,
+          data: { negotiationId: updated.id },
+          email: { category: "booking" },
+        }).catch(() => undefined);
+      }
     }
-    res.json({ negotiation: updated });
+    res.json({ negotiation: updated, canRecounter: customerDeclinedCounter });
   } catch (e) {
     logger.error({ err: e }, "negotiation reject error");
     res.status(500).json({ error: "Failed to reject offer" });

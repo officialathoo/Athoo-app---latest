@@ -1,3 +1,4 @@
+import { formatBookingElapsed } from "@/services/bookingClock";
 import { Icon } from "@/components/ui/Icon";
 import { BookingProgress, ProviderJobChecklist, ProviderCompletionSummary } from "@/components/design";
 import { VideoPlayer } from "@/components/ui/VideoPlayer";
@@ -32,12 +33,12 @@ import { useChat } from "@/context/ChatContext";
 import { useCall } from "@/context/CallContext";
 import { useNotifications } from "@/context/NotificationContext";
 import { api } from "@/services/api";
-import { getDistanceKm } from "@/utils/distance";
 import { shareBookingInvoice } from "@/utils/bookingInvoicePdf";
 import { OpenStreetMapPreview } from "@/components/maps/OpenStreetMapPreview";
-import { getDirections } from "@/services/maps";
+import { useRoadRoute } from "@/hooks/useRoadRoute";
 import { getFastForegroundLocation, cacheForegroundLocation } from "@/services/location";
 import { apiErrorToMessage } from "@/lib/apiError";
+import { PrivateImage } from "@/services/storage";
 
 type LiveCoords = {
   latitude: number;
@@ -45,27 +46,6 @@ type LiveCoords = {
   accuracy?: number | null;
   updatedAt?: string;
 };
-
-function formatElapsed(startedAt?: string) {
-  if (!startedAt) return "00:00";
-
-  const diffSec = Math.max(
-    0,
-    Math.floor((Date.now() - new Date(startedAt).getTime()) / 1000)
-  );
-
-  const h = Math.floor(diffSec / 3600);
-  const m = Math.floor((diffSec % 3600) / 60);
-  const s = diffSec % 60;
-
-  if (h > 0) {
-    return `${h}h ${m.toString().padStart(2, "0")}m ${s
-      .toString()
-      .padStart(2, "0")}s`;
-  }
-
-  return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
-}
 
 function isValidLatLng(latitude?: number | null, longitude?: number | null) {
   return (
@@ -217,6 +197,7 @@ export default function JobDetailScreen() {
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
 
+  const [expandedDescriptionId, setExpandedDescriptionId] = useState<string | null>(null);
   const [booking, setBooking] = useState<Booking | null>(null);
   const [sharingPdf, setSharingPdf] = useState(false);
   const [showArriveOtp, setShowArriveOtp] = useState(false);
@@ -235,10 +216,9 @@ export default function JobDetailScreen() {
   const [elapsed, setElapsed] = useState("00:00");
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
   const [isMarkingReceived, setIsMarkingReceived] = useState(false);
+  const [openingChat, setOpeningChat] = useState(false);
 
   const [providerLiveCoords, setProviderLiveCoords] = useState<LiveCoords | null>(null);
-  const [roadPolyline, setRoadPolyline] = useState<{ latitude: number; longitude: number }[]>([]);
-  const [routeEtaMin, setRouteEtaMin] = useState<number | null>(null);
   const [locationPermission, setLocationPermission] = useState<
     "unknown" | "granted" | "denied"
   >("unknown");
@@ -248,6 +228,7 @@ export default function JobDetailScreen() {
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const otpInputRef = useRef<TextInput>(null);
+  const chatOpenRef = useRef(false);
   const locationSubRef = useRef<Location.LocationSubscription | null>(null);
 
   const syncBooking = useCallback(
@@ -306,11 +287,12 @@ export default function JobDetailScreen() {
 
     const tick = () => {
       if (AppState.currentState === "active") {
-        loadBookings();
+        void syncBooking();
       }
     };
 
-    pollRef.current = setInterval(tick, 15000);
+    if (booking?.status === "in_progress") tick();
+    pollRef.current = setInterval(tick, 60_000);
 
     return () => {
       if (pollRef.current) clearInterval(pollRef.current);
@@ -319,10 +301,9 @@ export default function JobDetailScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      loadBookings();
-      syncBooking();
+      void syncBooking();
       return undefined;
-    }, [loadBookings, syncBooking])
+    }, [syncBooking])
   );
 
   useEffect(() => {
@@ -344,11 +325,11 @@ export default function JobDetailScreen() {
 
   useEffect(() => {
     if (booking?.status === "in_progress" && booking.jobStartedAt) {
-      setElapsed(formatElapsed(booking.jobStartedAt));
+      setElapsed(formatBookingElapsed(booking.jobStartedAt!));
 
       timerRef.current = setInterval(() => {
-        setElapsed(formatElapsed(booking.jobStartedAt));
-      }, 1000);
+        setElapsed(formatBookingElapsed(booking.jobStartedAt!));
+      }, 250);
     } else {
       if (timerRef.current) {
         clearInterval(timerRef.current);
@@ -486,38 +467,12 @@ export default function JobDetailScreen() {
     };
   }, [providerLiveCoords, booking]);
 
-  const providerDistanceKm = useMemo(() => {
-    if (!customerCoords || !providerCoords) return null;
-    return getDistanceKm(
-      customerCoords.lat,
-      customerCoords.lng,
-      providerCoords.latitude,
-      providerCoords.longitude
-    );
-  }, [customerCoords, providerCoords]);
-
-  // Fetch road-following polyline whenever provider position changes significantly.
-  // Debounced to avoid hammering the geo API on every location update.
-  const _lastPolylineFetch = useRef<{ lat: number; lng: number } | null>(null);
-  useEffect(() => {
-    if (!providerCoords || !customerCoords) return;
-    const prev = _lastPolylineFetch.current;
-    // Only re-fetch if moved > 50 m (avoids redundant API calls while stationary)
-    if (prev) {
-      const d = getDistanceKm(prev.lat, prev.lng, providerCoords.latitude, providerCoords.longitude);
-      if (d < 0.05) return;
-    }
-    _lastPolylineFetch.current = { lat: providerCoords.latitude, lng: providerCoords.longitude };
-    getDirections(
-      providerCoords.latitude,
-      providerCoords.longitude,
-      customerCoords.lat,
-      customerCoords.lng,
-    ).then((result) => {
-      if (result.polyline.length >= 2) setRoadPolyline(result.polyline);
-      if (result.durationMin !== null) setRouteEtaMin(result.durationMin);
-    }).catch(() => undefined);
-  }, [providerCoords?.latitude, providerCoords?.longitude, customerCoords]);
+  const { polyline: roadPolyline, distanceKm: providerDistanceKm, durationMin: routeEtaMin } = useRoadRoute(
+    providerCoords?.latitude,
+    providerCoords?.longitude,
+    customerCoords?.lat,
+    customerCoords?.lng,
+  );
 
   const handleOpenLocation = async () => {
     if (!booking) return;
@@ -586,8 +541,8 @@ export default function JobDetailScreen() {
             setIsAccepting(true);
             const res = await api.updateBookingStatus(booking.id, "accepted");
             const updated = res.booking as Booking;
-            await loadBookings();
             await syncBooking(updated);
+            void loadBookings({ silent: true });
 
             addNotification({
               type: "booking",
@@ -622,8 +577,8 @@ export default function JobDetailScreen() {
           try {
             setIsDeclining(true);
             await updateBookingStatus(booking.id, "cancelled");
-            await loadBookings();
             router.back();
+            void loadBookings({ silent: true });
           } catch (e: any) {
             Alert.alert("Unable to decline", apiErrorToMessage(e, "We couldn't decline this booking. Please try again."));
           } finally {
@@ -638,12 +593,27 @@ export default function JobDetailScreen() {
     if (!booking) return;
 
     try {
-      await api.markProviderArrived(booking.id);
+      const locationResult = await getFastForegroundLocation({
+        timeoutMs: 10_000,
+        requiredAccuracy: 250,
+        freshAccuracy: "highest",
+        rationaleTitle: "Verify arrival location",
+        rationaleBody: "Athoo confirms that you are within 1 km of the customer job pin before starting work.",
+      });
+      if (!locationResult.location) {
+        Alert.alert("Location Required", "Enable precise location and try again near the customer job address.");
+        return;
+      }
+      await api.markProviderArrived(booking.id, {
+        latitude: locationResult.location.latitude,
+        longitude: locationResult.location.longitude,
+        accuracy: locationResult.location.accuracy,
+      });
       const res = await api.generateStartPin(booking.id);
       const updated = res.booking as Booking;
       await syncBooking(updated);
-      await loadBookings();
       setShowArriveOtp(true);
+      void loadBookings({ silent: true });
     } catch (e: any) {
       Alert.alert(
         "Start Code Error",
@@ -671,8 +641,8 @@ export default function JobDetailScreen() {
       setShowArriveOtp(false);
       setOtpInput("");
 
-      await loadBookings();
       await syncBooking(updated);
+      void loadBookings({ silent: true });
 
       addNotification({
         type: "system",
@@ -702,8 +672,8 @@ export default function JobDetailScreen() {
       const updated = res.booking as Booking;
 
       setBooking(updated);
-      await loadBookings();
       await syncBooking(updated);
+      void loadBookings({ silent: true });
 
       setOtpInput("");
       setOtpError("");
@@ -734,8 +704,8 @@ export default function JobDetailScreen() {
       setShowCompleteOtp(false);
       setOtpInput("");
 
-      await loadBookings();
       await syncBooking(updated);
+      void loadBookings({ silent: true });
 
       addNotification({
         type: "success",
@@ -762,8 +732,8 @@ export default function JobDetailScreen() {
       const res = await api.markBookingReceived(booking.id);
       const updated = res.booking as Booking;
       setBooking(updated);
-      await loadBookings();
       setShowInvoiceModal(false);
+      void loadBookings({ silent: true });
       addNotification({
         type: "success",
         title: "Cash Received",
@@ -778,27 +748,42 @@ export default function JobDetailScreen() {
   };
 
   const handleChat = async () => {
-    if (!user || !booking) return;
+    if (!user || !booking || chatOpenRef.current) return;
 
-    const chat = await getOrCreateChat(
-      user.id,
-      user.name,
-      booking.customerId,
-      booking.customerName,
-      booking.id,
-      booking.service
-    );
+    chatOpenRef.current = true;
+    setOpeningChat(true);
+    try {
+      const chat = await getOrCreateChat(
+        user.id,
+        user.name,
+        booking.customerId,
+        booking.customerName,
+        booking.id,
+        booking.service,
+      );
 
-    router.push({
-      pathname: "/(provider)/chat-room",
-      params: {
-        chatId: chat.id,
-        otherUserId: booking.customerId,
-        otherUserName: booking.customerName,
-        otherUserImage: booking.customerProfileImage || undefined,
-        otherUserColor: undefined,
-      },
-    });
+      router.push({
+        pathname: "/(provider)/chat-room",
+        params: {
+          chatId: chat.id,
+          otherUserId: booking.customerId,
+          otherUserName: booking.customerName,
+          otherUserImage: booking.customerProfileImage || undefined,
+          otherUserColor: booking.customerProfileColor || undefined,
+        },
+      });
+    } catch (error) {
+      Alert.alert(
+        "Chat unavailable",
+        apiErrorToMessage(
+          error,
+          "We couldn't open this conversation. Please try again.",
+        ),
+      );
+    } finally {
+      chatOpenRef.current = false;
+      setOpeningChat(false);
+    }
   };
 
   const handleCall = async () => {
@@ -808,7 +793,8 @@ export default function JobDetailScreen() {
       booking.customerId,
       booking.customerName,
       booking.service,
-      theme.colors.secondary
+      theme.colors.secondary,
+      booking.customerProfileImage || undefined,
     );
   };
 
@@ -848,10 +834,7 @@ export default function JobDetailScreen() {
   const hasLocation = !!getBookingLatLng(booking) || !!booking.address?.trim();
 
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1 }}
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
-    >
+    <View style={{ flex: 1 }}>
       <View style={[styles.container, { paddingTop: topPad }]}>
         <View style={styles.header}>
           <Pressable style={styles.backBtn} onPress={() => router.back()}>
@@ -926,8 +909,18 @@ export default function JobDetailScreen() {
               {booking.status !== "pending" &&
               booking.status !== "completed" &&
               booking.status !== "cancelled" ? (
-                <Pressable style={styles.chatBtn} onPress={handleChat}>
-                  <Icon name="message-circle" size={18} color={theme.colors.secondary} />
+                <Pressable
+                  style={[styles.chatBtn, openingChat && { opacity: 0.65 }]}
+                  onPress={handleChat}
+                  disabled={openingChat}
+                  accessibilityRole="button"
+                  accessibilityLabel="Message customer"
+                >
+                  {openingChat ? (
+                    <ActivityIndicator size="small" color={theme.colors.secondary} />
+                  ) : (
+                    <Icon name="message-circle" size={18} color={theme.colors.secondary} />
+                  )}
                 </Pressable>
               ) : null}
             </View>
@@ -937,16 +930,41 @@ export default function JobDetailScreen() {
             <Text style={styles.cardTitle}>Customer</Text>
 
             <View style={styles.customerRow}>
-              <View style={styles.custAvatar}>
-                <Text style={styles.custAvatarTxt}>
-                  {booking.customerName
-                    .split(" ")
-                    .map((n) => n[0])
-                    .join("")
-                    .toUpperCase()
-                    .slice(0, 2)}
-                </Text>
-              </View>
+              {booking.customerProfileImage ? (
+                <PrivateImage
+                  objectPath={booking.customerProfileImage}
+                  style={styles.custAvatar}
+                  resizeMode="cover"
+                  accessibilityLabel={`${booking.customerName} profile photo`}
+                />
+              ) : (
+                <View
+                  style={[
+                    styles.custAvatar,
+                    {
+                      backgroundColor:
+                        (booking.customerProfileColor || theme.colors.primary) + "18",
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.custAvatarTxt,
+                      {
+                        color:
+                          booking.customerProfileColor || theme.colors.primary,
+                      },
+                    ]}
+                  >
+                    {booking.customerName
+                      .split(" ")
+                      .map((n) => n[0])
+                      .join("")
+                      .toUpperCase()
+                      .slice(0, 2)}
+                  </Text>
+                </View>
+              )}
 
               <View style={{ flex: 1 }}>
                 <Text style={styles.custName}>{booking.customerName}</Text>
@@ -998,23 +1016,17 @@ export default function JobDetailScreen() {
                       label: "Your live GPS",
                     }] : []),
                   ]}
-                  polyline={
-                    roadPolyline.length >= 2
-                      ? roadPolyline
-                      : providerCoords
-                        ? [
-                            { latitude: providerCoords.latitude, longitude: providerCoords.longitude },
-                            { latitude: customerCoords.lat, longitude: customerCoords.lng },
-                          ]
-                        : []
-                  }
+                  polyline={roadPolyline}
                 />
               ) : null}
 
+              {providerCoords && customerCoords && roadPolyline.length < 2 ? (
+                <Text style={[styles.liveInfoLabel, { marginBottom: 8 }]}>Road route unavailable</Text>
+              ) : null}
               {/* Compact stats row */}
               <View style={styles.liveInfoRow}>
                 <View style={styles.liveInfoBox}>
-                  <Text style={styles.liveInfoLabel}>Distance to site</Text>
+                  <Text style={styles.liveInfoLabel}>Road distance</Text>
                   <Text style={styles.liveInfoValue}>
                     {providerDistanceKm != null ? `${providerDistanceKm.toFixed(1)} km` : "--"}
                   </Text>
@@ -1022,7 +1034,7 @@ export default function JobDetailScreen() {
                 <View style={styles.liveInfoBox}>
                   <Text style={styles.liveInfoLabel}>ETA</Text>
                   <Text style={styles.liveInfoValue}>
-                    {routeEtaMin != null ? `~${routeEtaMin} min` : providerDistanceKm != null ? `~${Math.round(providerDistanceKm * 3)} min` : "--"}
+                    {routeEtaMin != null ? `~${Math.round(routeEtaMin)} min` : "--"}
                   </Text>
                 </View>
                 <View style={styles.liveInfoBox}>
@@ -1098,12 +1110,24 @@ export default function JobDetailScreen() {
                 </View>
               ) : null}
 
-              <View style={styles.infoRow}>
-                <Icon name="file-text" size={15} color={theme.colors.secondary} />
-                <Text style={styles.infoLabel}>Details</Text>
-                <Text style={[styles.infoVal, !booking.description && { color: theme.colors.textMuted, fontStyle: "italic" }]}>
+              <View style={{ gap: 8, paddingVertical: 8 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <Icon name="file-text" size={15} color={theme.colors.secondary} />
+                  <Text style={styles.infoLabel}>Job description</Text>
+                </View>
+                <Text selectable numberOfLines={expandedDescriptionId === booking.id ? undefined : 4}
+                  style={{ color: theme.colors.text, fontSize: 14, lineHeight: 21 }}>
                   {booking.description || "No additional details provided."}
                 </Text>
+                {booking.description && (
+                  <Pressable accessibilityRole="button" accessibilityState={{ expanded: expandedDescriptionId === booking.id }}
+                    style={{ minHeight: 44, alignSelf: "flex-start", justifyContent: "center" }}
+                    onPress={() => setExpandedDescriptionId(previous => previous === booking.id ? null : booking.id)}>
+                    <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>
+                      {expandedDescriptionId === booking.id ? "Show less" : "Read full description"}
+                    </Text>
+                  </Pressable>
+                )}
               </View>
             </View>
 
@@ -1131,10 +1155,17 @@ export default function JobDetailScreen() {
                   <Text style={styles.photoLabel}>Customer&apos;s Photo</Text>
                 </View>
 
-                <Image
-                  source={{ uri: booking.attachment.startsWith("data:") ? booking.attachment : `data:image/jpeg;base64,${booking.attachment}` }}
+                <PrivateImage
+                  objectPath={
+                    booking.attachment.startsWith("/objects/") ||
+                    booking.attachment.startsWith("data:") ||
+                    booking.attachment.startsWith("http")
+                      ? booking.attachment
+                      : `data:image/jpeg;base64,${booking.attachment}`
+                  }
                   style={styles.attachmentImage}
                   resizeMode="cover"
+                  accessibilityLabel="Customer booking attachment"
                 />
               </View>
             ) : null}
@@ -1377,20 +1408,34 @@ export default function JobDetailScreen() {
                   <Text style={styles.invoiceModalLabel}>Visit Charge</Text>
                   <Text style={styles.invoiceModalValue}>Rs. {VISIT_CHARGE}</Text>
                 </View>
+                {Number(booking?.customerDiscountAmount || 0) > 0 && (
+                  <View style={styles.invoiceModalRow}>
+                    <Text style={styles.invoiceModalLabel}>Customer promo</Text>
+                    <Text style={styles.invoiceModalValue}>− Rs. {booking?.customerDiscountAmount?.toLocaleString()}</Text>
+                  </View>
+                )}
                 <View style={[styles.invoiceModalRow, { borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 8, marginTop: 4 }]}>
-                  <Text style={[styles.invoiceModalLabel, { fontWeight: "800", fontSize: 15 }]}>Total Amount</Text>
+                  <Text style={[styles.invoiceModalLabel, { fontWeight: "800", fontSize: 15 }]}>Customer Bill</Text>
                   <Text style={[styles.invoiceModalValue, { fontWeight: "900", fontSize: 17, color: theme.colors.primary }]}>
-                    Rs. {((booking?.price || 0) + VISIT_CHARGE).toLocaleString()}
+                    Rs. {Math.max(0, (booking?.price || 0) + VISIT_CHARGE - (booking?.customerDiscountAmount || 0)).toLocaleString()}
                   </Text>
                 </View>
                 <View style={styles.invoiceModalRow}>
-                  <Text style={styles.invoiceModalLabel}>Platform Commission</Text>
+                  <Text style={styles.invoiceModalLabel}>{booking?.commissionDiscountAmount ? "Athoo Commission After Discount" : "Athoo Commission"}</Text>
                   <Text style={[styles.invoiceModalValue, { color: theme.colors.danger }]}>- Rs. {booking?.commissionAmount || 0}</Text>
                 </View>
+                {Number(booking?.commissionDiscountAmount || 0) > 0 && (
+                  <View style={styles.invoiceModalRow}>
+                    <Text style={styles.invoiceModalLabel}>Commission savings · کمیشن میں بچت</Text>
+                    <Text style={[styles.invoiceModalValue, { color: theme.colors.success }]}>
+                      Rs. {booking?.commissionDiscountAmount?.toLocaleString()}
+                    </Text>
+                  </View>
+                )}
                 <View style={styles.invoiceModalRow}>
                   <Text style={[styles.invoiceModalLabel, { fontWeight: "700" }]}>Your Earnings</Text>
                   <Text style={[styles.invoiceModalValue, { fontWeight: "800", color: theme.colors.success }]}>
-                    Rs. {((booking?.price || 0) + VISIT_CHARGE - (booking?.commissionAmount || 0)).toLocaleString()}
+                    Rs. {(booking?.providerAmount ?? ((booking?.price || 0) + VISIT_CHARGE - (booking?.commissionAmount || 0))).toLocaleString()}
                   </Text>
                 </View>
               </View>
@@ -1470,10 +1515,18 @@ export default function JobDetailScreen() {
           visible={showArriveOtp || showCompleteOtp}
           animationType="slide"
           transparent
+          statusBarTranslucent
+          onRequestClose={() => {
+            setShowArriveOtp(false);
+            setShowCompleteOtp(false);
+            setOtpInput("");
+            setOtpError("");
+          }}
         >
           <KeyboardAvoidingView
             style={{ flex: 1 }}
             behavior={Platform.OS === "ios" ? "padding" : "height"}
+            keyboardVerticalOffset={Platform.OS === "ios" ? topPad : 0}
           >
             <View style={styles.modalOverlay}>
               <View style={styles.modalBox}>
@@ -1538,6 +1591,10 @@ export default function JobDetailScreen() {
                   }}
                   keyboardType="number-pad"
                   maxLength={4}
+                  autoFocus
+                  showSoftInputOnFocus
+                  textContentType="oneTimeCode"
+                  autoComplete="sms-otp"
                   returnKeyType="done"
                   onSubmitEditing={
                     showArriveOtp
@@ -1570,7 +1627,7 @@ export default function JobDetailScreen() {
           </KeyboardAvoidingView>
         </Modal>
       </View>
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 
@@ -1593,9 +1650,9 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
-    paddingHorizontal: 20,
-    paddingTop: 16,
-    paddingBottom: 16,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 12,
     backgroundColor: theme.colors.surface,
     borderBottomWidth: 1,
     borderBottomColor: theme.colors.border,
@@ -1631,21 +1688,21 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   scroll: { flex: 1 },
 
   content: {
-    padding: 20,
-    gap: 14,
+    padding: 16,
+    gap: 12,
     paddingBottom: 60,
   },
 
   card: {
     backgroundColor: theme.colors.surface,
-    borderRadius: 18,
-    padding: 16,
+    borderRadius: 14,
+    padding: 14,
     shadowColor: theme.colors.shadow,
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 1,
+    shadowOpacity: 0.05,
     shadowRadius: 8,
-    elevation: 2,
-    gap: 12,
+    elevation: 1,
+    gap: 10,
   },
 
   serviceRow: {
@@ -1655,8 +1712,8 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   serviceIcon: {
-    width: 50,
-    height: 50,
+    width: 44,
+    height: 44,
     borderRadius: 14,
     backgroundColor: theme.colors.secondary + "20",
     alignItems: "center",
@@ -1664,7 +1721,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   serviceName: {
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: "800",
     color: theme.colors.text,
   },
@@ -1715,6 +1772,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     justifyContent: "center",
     borderWidth: 2,
     borderColor: theme.colors.border,
+    overflow: "hidden",
   },
 
   custAvatarTxt: {
@@ -1746,7 +1804,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     alignItems: "center",
     gap: 6,
     backgroundColor: theme.colors.surfaceAlt,
-    borderRadius: 20,
+    borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 5,
   },
@@ -1772,7 +1830,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     flex: 1,
     backgroundColor: theme.colors.surfaceAlt,
     borderRadius: 12,
-    padding: 12,
+    padding: 10,
     gap: 4,
   },
 
@@ -1805,7 +1863,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     borderColor: theme.colors.primary + "30",
-    paddingVertical: 12,
+    paddingVertical: 10,
   },
 
   liveActionText: {
@@ -1816,8 +1874,8 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
 
   trackingMap: {
     width: "100%",
-    height: 230,
-    borderRadius: 16,
+    height: 210,
+    borderRadius: 14,
     overflow: "hidden",
     marginBottom: 4,
   },
@@ -1852,7 +1910,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   locationBtn: {
-    marginTop: 14,
+    marginTop: 10,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
@@ -1861,7 +1919,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     borderColor: theme.colors.primary + "30",
-    paddingVertical: 12,
+    paddingVertical: 10,
   },
 
   locationBtnText: {
@@ -1885,20 +1943,20 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
 
   attachmentImage: {
     width: "100%",
-    height: 200,
+    height: 180,
     borderRadius: 12,
   },
 
   timerCard: {
     backgroundColor: theme.dark ? theme.colors.accentSoft : theme.colors.primaryPressed,
-    borderRadius: 18,
-    padding: 20,
-    gap: 16,
+    borderRadius: 14,
+    padding: 16,
+    gap: 12,
     shadowColor: theme.colors.accent,
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
+    shadowOpacity: 0.18,
     shadowRadius: 12,
-    elevation: 6,
+    elevation: 3,
   },
 
   timerHeader: {
@@ -1922,7 +1980,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   timerDisplay: {
-    fontSize: 48,
+    fontSize: 40,
     fontWeight: "800",
     color: theme.colors.onBrand,
     textAlign: "center",
@@ -1933,7 +1991,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     flexDirection: "row",
     backgroundColor: "rgba(255,255,255,0.1)",
     borderRadius: 14,
-    padding: 12,
+    padding: 10,
     alignItems: "center",
   },
 
@@ -1970,11 +2028,11 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
 
   actionRowWrap: {
     flexDirection: "row",
-    gap: 12,
+    gap: 10,
   },
 
   arrivedSection: {
-    gap: 12,
+    gap: 10,
   },
 
   otpInfo: {
@@ -1982,8 +2040,8 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     alignItems: "flex-start",
     gap: 10,
     backgroundColor: theme.colors.primary + "10",
-    borderRadius: 14,
-    padding: 14,
+    borderRadius: 12,
+    padding: 12,
     borderWidth: 1,
     borderColor: theme.colors.primary + "30",
   },
@@ -2113,6 +2171,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     color: theme.colors.text,
     textAlign: "right",
     flexShrink: 1,
+    minWidth: 0,
   },
 
   completedTitle: {
@@ -2131,15 +2190,17 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   modalOverlay: {
     flex: 1,
     backgroundColor: "rgba(0,0,0,0.55)",
-    justifyContent: "flex-end",
+    justifyContent: "center",
+    paddingHorizontal: 16,
+    paddingVertical: 24,
   },
 
   modalBox: {
     backgroundColor: theme.colors.surface,
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    padding: 24,
-    paddingBottom: 40,
+    borderRadius: 24,
+    padding: 20,
+    paddingBottom: 24,
+    maxHeight: "85%",
     gap: 16,
   },
 
@@ -2176,8 +2237,8 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   otpBox: {
-    width: 60,
-    height: 64,
+    width: 54,
+    height: 58,
     borderRadius: 16,
     borderWidth: 2,
     borderColor: theme.colors.border,

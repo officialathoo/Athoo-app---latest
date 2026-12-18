@@ -1,3 +1,4 @@
+import { readRoadDirections, UNAVAILABLE_ROAD_ROUTE, type DirectionsResult } from "@/services/roadDirections";
 /**
  * Open mapping and geocoding helpers for Athoo.
  *
@@ -20,7 +21,9 @@ export interface PlaceSuggestion {
   lat: number;
   lng: number;
   city?: string;
+  area?: string;
   province?: string;
+  countryCode?: string;
   postcode?: string;
   precision: AddressPrecision;
   source: string;
@@ -202,16 +205,69 @@ export async function getRouteMetricsBatch(
   }
 }
 
-export interface DirectionsResult {
-  polyline: { latitude: number; longitude: number }[];
-  distanceKm: number | null;
-  durationMin: number | null;
-  source: string;
-}
+export async function getProviderRouteMetricsBatch(
+  originLat: number,
+  originLng: number,
+  providerIds: string[],
+): Promise<RouteMetric[]> {
+  const normalizedProviderIds = Array.from(
+    new Set(
+      providerIds
+        .map((providerId) => String(providerId || "").trim())
+        .filter(Boolean),
+    ),
+  ).slice(0, 12);
 
-type DirectionsApiResponse = Omit<DirectionsResult, "source"> & {
-  source?: string;
-};
+  if (
+    !Number.isFinite(originLat) ||
+    !Number.isFinite(originLng) ||
+    Math.abs(originLat) > 90 ||
+    Math.abs(originLng) > 180 ||
+    !normalizedProviderIds.length
+  ) {
+    return [];
+  }
+
+  try {
+    const data = await api.request<{ routes?: Partial<RouteMetric>[] }>(
+      "/api/geo/provider-route-metrics",
+      {
+        method: "POST",
+        auth: true,
+        body: {
+          originLat,
+          originLng,
+          providerIds: normalizedProviderIds,
+        },
+        timeoutMs: 15_000,
+      },
+    );
+
+    return Array.isArray(data.routes)
+      ? data.routes
+          .filter((route) => typeof route?.id === "string")
+          .map((route) => ({
+            id: String(route.id),
+            distanceKm:
+              route.distanceKm == null || !Number.isFinite(Number(route.distanceKm))
+                ? null
+                : Number(route.distanceKm),
+            durationMin:
+              route.durationMin == null || !Number.isFinite(Number(route.durationMin))
+                ? null
+                : Number(route.durationMin),
+            source:
+              typeof route.source === "string" && route.source.trim()
+                ? route.source.replace(/-cache$/, "")
+                : "unavailable",
+            routed: route.routed === true,
+          }))
+      : [];
+  } catch {
+    return [];
+  }
+}
+export type { DirectionsResult } from "@/services/roadDirections";
 
 export async function getDirections(
   originLat: number,
@@ -220,30 +276,14 @@ export async function getDirections(
   destLng: number,
 ): Promise<DirectionsResult> {
   try {
-    const data = await api.request<Partial<DirectionsApiResponse>>("/api/geo/directions", {
+    const data = await api.request<Partial<DirectionsResult>>("/api/geo/directions", {
       method: "GET",
       auth: true,
       params: { originLat, originLng, destLat, destLng },
       timeoutMs: 10_000,
     });
-    return {
-      polyline: Array.isArray(data.polyline) ? data.polyline : [],
-      distanceKm: data.distanceKm ?? null,
-      durationMin: data.durationMin ?? null,
-      source:
-        typeof data.source === "string" && data.source.trim()
-          ? data.source.replace(/-cache$/, "")
-          : "straight_line",
-    };
+    return readRoadDirections(data);
   } catch {
-    return {
-      polyline: [
-        { latitude: originLat, longitude: originLng },
-        { latitude: destLat, longitude: destLng },
-      ],
-      distanceKm: null,
-      durationMin: null,
-      source: "straight_line",
-    };
+    return UNAVAILABLE_ROAD_ROUTE;
   }
 }

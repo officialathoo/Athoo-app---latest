@@ -175,9 +175,12 @@ export interface RecentBookingItem {
 export interface PlatformSettings {
   commissionRate: number;
   defaultCommissionLimit: number;
+  effectiveCommissionLimit?: number;
+  commissionLimitSchedule?: Array<{ effectiveAt: string; limit: number }>;
   platformName?: string;
   supportPhone?: string;
   supportEmail?: string;
+  invoiceBusiness?: { name: string; address: string; website: string; instagram: string; facebook: string; x: string; whatsapp: string };
   maintenanceMode?: boolean;
   defaultVisitCharge?: number;
   maxBookingsPerDay?: number;
@@ -186,6 +189,10 @@ export interface PlatformSettings {
   allowGuestBrowsing?: boolean;
   providerAutoApprove?: boolean;
   bookingCancellationWindowHours?: number;
+  bookingBeforeBufferMinutes?: number;
+  bookingAfterBufferMinutes?: number;
+  bookingMaxAdvanceDays?: number;
+  bookingSameDayEnabled?: boolean;
   broadcastTTLMinutes?: number;
   broadcastInitialRadiusKm?: number;
   broadcastExpansionRadiusKm?: number;
