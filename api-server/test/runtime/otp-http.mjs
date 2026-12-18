@@ -239,7 +239,10 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
     assert.match(issued.payload.invoice.verification.qrCodeDataUri, /^data:image\/svg\+xml;base64,/);
     assert.equal((await apiRequest(invoicePath, provider)).payload.invoice.invoiceNumber, issued.payload.invoice.invoiceNumber);
     const verificationUrl = new URL(issued.payload.invoice.verification.verificationUrl);
-    const verifiedInvoice = await fetch(base + verificationUrl.pathname + verificationUrl.search, { signal: AbortSignal.timeout(10_000) });
+    const verifiedInvoice = await fetch(base + verificationUrl.pathname + verificationUrl.search, {
+      headers: { "x-forwarded-proto": "https", accept: "text/html" },
+      signal: AbortSignal.timeout(10_000),
+    });
     assert.equal(verifiedInvoice.status, 200);
     assert.match(await verifiedInvoice.text(), new RegExp(issued.payload.invoice.invoiceNumber));
 
