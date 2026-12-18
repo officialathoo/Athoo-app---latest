@@ -28,6 +28,7 @@ import {
   requirePermission,
   type AuthRequest,
 } from "../middlewares/auth";
+import { paymentAccountTextFields } from "../domain/paymentAccountFields";
 import { canReviewCommissionPayment } from "../domain/financialPolicy";
 
 const router = Router();
@@ -103,15 +104,17 @@ router.post("/", requireAuthAllowCommissionRecovery, async (req: AuthRequest, re
     if (!(await isCleanOwnedUploadObjectPath(screenshotUrl, providerId, ["private"], UPLOADED_IMAGE_TYPES))) return res.status(400).json({ error: "Payment screenshot must be uploaded through your private Athoo storage and pass security scanning before use" });
     if (note === null) return res.status(400).json({ error: "Note must be 500 characters or fewer" });
 
-    const account = await db.query.paymentAccountsTable.findFirst({ where: and(eq(paymentAccountsTable.id, accountId), eq(paymentAccountsTable.isActive, true)) });
-    if (!account) return res.status(400).json({ error: "Selected payment account is not active" });
-
     const result = await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT id FROM users WHERE id = ${providerId} FOR UPDATE`);
       const existing = await tx.query.commissionPaymentsTable.findFirst({
         where: and(eq(commissionPaymentsTable.providerId, providerId), eq(commissionPaymentsTable.clientRequestId, clientRequestId)),
       });
       if (existing) return { existing };
+      const [account] = await tx.select({ id: paymentAccountsTable.id })
+        .from(paymentAccountsTable)
+        .where(and(eq(paymentAccountsTable.id, accountId), eq(paymentAccountsTable.isActive, true)))
+        .for("share");
+      if (!account) return { error: "Selected payment account is not active" };
       const provider = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, providerId) });
       if (!provider) throw new Error("PROVIDER_NOT_FOUND");
       const [reserved] = await tx.select({ total: sql<number>`COALESCE(SUM(${commissionPaymentsTable.amount}), 0)` })
@@ -158,24 +161,20 @@ adminRouter.get("/accounts", requirePermission("finance.read"), async (_req, res
 
 adminRouter.post("/accounts", requirePermission("finance.write"), async (req: AuthRequest, res) => {
   try {
-    const { label, bankName, accountTitle, accountNumber, iban, instructions, qrCodeUrl, isActive, sortOrder } =
-      req.body ?? {};
-    if (!label || !accountTitle || !accountNumber) {
-      return res.status(400).json({ error: "label, accountTitle, accountNumber are required" });
-    }
+    const { qrCodeUrl, isActive, sortOrder } = req.body ?? {};
+    const parsed = paymentAccountTextFields(req.body ?? {}, true);
+    if (!parsed.values) return res.status(400).json({ error: `Invalid payment account field: ${parsed.invalid}. Enter text without links.` });
     const normalizedQrCodeUrl = normalizeStoredObjectPath(qrCodeUrl);
-    if (normalizedQrCodeUrl && !(await isCleanOwnedUploadObjectPath(normalizedQrCodeUrl, req.user!.userId, ["shared"]))) {
+    if (normalizedQrCodeUrl && !(await isCleanOwnedUploadObjectPath(normalizedQrCodeUrl, req.user!.userId, ["shared"], UPLOADED_IMAGE_TYPES))) {
       return res.status(400).json({ error: "QR code must be uploaded through the admin Athoo storage uploader" });
     }
     const newId = id();
     await db.insert(paymentAccountsTable).values({
       id: newId,
-      label: String(label).trim(),
-      bankName: bankName ? String(bankName).trim() : null,
-      accountTitle: String(accountTitle).trim(),
-      accountNumber: String(accountNumber).trim(),
-      iban: iban ? String(iban).trim() : null,
-      instructions: instructions ? String(instructions) : null,
+      ...parsed.values,
+      label: parsed.values.label!,
+      accountTitle: parsed.values.accountTitle!,
+      accountNumber: parsed.values.accountNumber!,
       qrCodeUrl: normalizedQrCodeUrl || null,
       isActive: isActive !== false,
       sortOrder: Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : 0,
@@ -206,22 +205,19 @@ adminRouter.patch("/accounts/:id", requirePermission("finance.write"), async (re
       where: eq(paymentAccountsTable.id, req.params.id),
     });
     if (!acct) return res.status(404).json({ error: "Account not found" });
-    const patch: Record<string, unknown> = { updatedAt: new Date() };
-    const { label, bankName, accountTitle, accountNumber, iban, instructions, qrCodeUrl, isActive, sortOrder } =
-      req.body ?? {};
-    if (typeof label === "string" && label.trim()) patch.label = label.trim();
-    if (typeof bankName === "string") patch.bankName = bankName.trim() || null;
-    if (typeof accountTitle === "string" && accountTitle.trim()) patch.accountTitle = accountTitle.trim();
-    if (typeof accountNumber === "string" && accountNumber.trim()) patch.accountNumber = accountNumber.trim();
-    if (typeof iban === "string") patch.iban = iban.trim() || null;
-    if (typeof instructions === "string") patch.instructions = instructions;
+    const { qrCodeUrl, isActive, sortOrder } = req.body ?? {};
+    const parsed = paymentAccountTextFields(req.body ?? {}, false);
+    if (!parsed.values) return res.status(400).json({ error: `Invalid payment account field: ${parsed.invalid}. Enter text without links.` });
+    const patch: Record<string, unknown> = { ...parsed.values, updatedAt: new Date() };
     if (qrCodeUrl === null || qrCodeUrl === "") patch.qrCodeUrl = null;
     if (typeof qrCodeUrl === "string" && qrCodeUrl.trim()) {
       const normalizedQrCodeUrl = normalizeStoredObjectPath(qrCodeUrl);
-      if (!(await isCleanOwnedUploadObjectPath(normalizedQrCodeUrl, req.user!.userId, ["shared"]))) {
-        return res.status(400).json({ error: "QR code must be uploaded through the admin Athoo storage uploader" });
+      if (normalizedQrCodeUrl !== acct.qrCodeUrl) {
+        if (!(await isCleanOwnedUploadObjectPath(normalizedQrCodeUrl, req.user!.userId, ["shared"], UPLOADED_IMAGE_TYPES))) {
+          return res.status(400).json({ error: "Upload a verified image for the payment QR code." });
+        }
+        patch.qrCodeUrl = normalizedQrCodeUrl;
       }
-      patch.qrCodeUrl = normalizedQrCodeUrl;
     }
     if (typeof isActive === "boolean") patch.isActive = isActive;
     if (Number.isFinite(Number(sortOrder))) patch.sortOrder = Number(sortOrder);
@@ -243,19 +239,37 @@ adminRouter.patch("/accounts/:id", requirePermission("finance.write"), async (re
 });
 
 adminRouter.delete("/accounts/:id", requirePermission("finance.write"), async (req: AuthRequest, res) => {
-  const account = await db.query.paymentAccountsTable.findFirst({ where: eq(paymentAccountsTable.id, req.params.id) });
-  if (!account) return res.status(404).json({ error: "Payment account not found" });
-  if (!account.isActive) return res.json({ success: true, duplicate: true });
-  const activeCount = await db.$count(paymentAccountsTable, eq(paymentAccountsTable.isActive, true));
-  if (Number(activeCount) <= 1) return res.status(409).json({ error: "At least one active payment account is required" });
-  await db.update(paymentAccountsTable).set({ isActive: false, updatedAt: new Date() }).where(eq(paymentAccountsTable.id, account.id));
-  const adminUser = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
-  await db.insert(auditLogTable).values({
-    id: id(), adminId: req.user!.userId, adminName: adminUser?.name ?? "Admin",
-    action: "payment_account.deactivate", target: "payment_account", targetId: account.id,
-    details: { label: account.label }, ip: req.ip ?? null,
-  });
-  return res.json({ success: true, duplicate: false });
+  try {
+    const accountId = String(req.params.id);
+    const result = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('athoo-payment-account-removal'))`);
+      const [account] = await tx.select().from(paymentAccountsTable)
+        .where(eq(paymentAccountsTable.id, accountId)).for("update");
+      if (!account) return { success: true, duplicate: true, outcome: "deleted" } as const;
+      if (account.isActive && (await tx.$count(paymentAccountsTable, eq(paymentAccountsTable.isActive, true))) <= 1) {
+        return { error: "Activate another payment account before removing the last active account." } as const;
+      }
+      const used = (await tx.$count(commissionPaymentsTable, eq(commissionPaymentsTable.accountId, account.id))) > 0;
+      if (used && !account.isActive) return { success: true, duplicate: true, outcome: "deactivated" } as const;
+      if (used) {
+        await tx.update(paymentAccountsTable).set({ isActive: false, updatedAt: new Date() }).where(eq(paymentAccountsTable.id, account.id));
+      } else {
+        await tx.delete(paymentAccountsTable).where(eq(paymentAccountsTable.id, account.id));
+      }
+      const adminUser = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
+      await tx.insert(auditLogTable).values({
+        id: id(), adminId: req.user!.userId, adminName: adminUser?.name ?? "Admin",
+        action: used ? "payment_account.deactivate" : "payment_account.delete",
+        target: "payment_account", targetId: account.id,
+        details: { label: account.label }, ip: req.ip ?? null,
+      });
+      return { success: true, duplicate: false, outcome: used ? "deactivated" : "deleted" } as const;
+    });
+    return "error" in result ? res.status(409).json(result) : res.json(result);
+  } catch (error) {
+    logger.error({ err: error }, "payments.account.delete error");
+    return res.status(500).json({ error: "Failed to remove account" });
+  }
 });
 
 // Commission payments â€” list/approve/reject

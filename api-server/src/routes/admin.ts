@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { invoiceVerificationPayload } from "../lib/invoiceVerification";
 import { providerCommissionIncentivesTable } from "@workspace/db/schema";
 import { calculateBillingDiscount } from "../domain/billingPromotions";
 import { commissionBlockCleared, commissionThresholdMask, currentCommissionLimit, providerCommissionLimit, COMMISSION_LIMIT_REASON } from "../domain/commissionDeadline";
@@ -2569,11 +2571,21 @@ router.get("/audit-log", requirePermission("audit.read"), async (req, res) => {
       whereClause ? db.$count(auditLogTable, whereClause) : db.$count(auditLogTable),
     ]);
 
-    const logs = rows.map((row) => ({
-      ...row,
-      targetType: row.target,
-      ipAddress: row.ip,
-    }));
+    const logs = rows.map((row) => {
+      // A malformed entry with a URL in the primary key and action is retained
+      // as incident evidence, but its payload is never sent to the admin UI.
+      if (/^https?:\/\//i.test(row.id) && /^https?:\/\//i.test(row.action)) {
+        return {
+          id: createHash("sha256").update(row.id).digest("hex"),
+          adminName: "Unavailable",
+          action: "audit_entry_quarantined",
+          targetType: null,
+          ipAddress: null,
+          createdAt: row.createdAt,
+        };
+      }
+      return { ...row, targetType: row.target, ipAddress: row.ip };
+    });
 
     return res.json({ logs, entries: logs, total: Number(total), page, limit, offset });
   } catch (e) {
@@ -4108,6 +4120,25 @@ router.post("/settings/test-email", requireSuperAdmin, async (req: AuthRequest, 
 });
 
 // ─── Invoice: admin adjust status ────────────────────────────────────────────
+router.get("/invoices/:id/verification", requirePermission("finance.read"), async (req, res) => {
+  const invoiceId = req.params.id;
+  if (typeof invoiceId !== "string" || invoiceId.length > 128) {
+    return res.status(400).json({ error: "Invalid invoice ID" });
+  }
+  try {
+    const invoice = await db.query.invoicesTable.findFirst({
+      columns: { invoiceNumber: true },
+      where: eq(invoicesTable.id, invoiceId),
+    });
+    if (!invoice) return res.status(404).json({ error: "Invoice not found" });
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ verification: invoiceVerificationPayload(invoice.invoiceNumber) });
+  } catch (err) {
+    logger.error({ err }, "admin invoice verification error");
+    return res.status(500).json({ error: "Unable to load invoice verification" });
+  }
+});
+
 router.patch("/invoices/:id/status", requirePermission("finance.write"), async (req: AuthRequest, res) => {
   try {
     const status = String(req.body?.status || "").trim();

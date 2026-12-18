@@ -36,6 +36,18 @@ function TestEmailButton() {
   );
 }
 
+const INVOICE_BUSINESS_FIELDS = {
+  name: "Invoice business name",
+  address: "Business address",
+  website: "Website",
+  instagram: "Instagram",
+  facebook: "Facebook",
+  x: "X",
+  whatsapp: "WhatsApp",
+} as const;
+const invoiceBusinessKeys = Object.keys(INVOICE_BUSINESS_FIELDS) as Array<keyof typeof INVOICE_BUSINESS_FIELDS>;
+const emptyInvoiceBusiness = { name: "", address: "", website: "", instagram: "", facebook: "", x: "", whatsapp: "" };
+
 type Form = {
   commissionRate: string;
   defaultCommissionLimit: string;
@@ -43,6 +55,7 @@ type Form = {
   platformName: string;
   supportPhone: string;
   supportEmail: string;
+  invoiceBusiness: typeof emptyInvoiceBusiness;
   maintenanceMode: boolean;
   defaultVisitCharge: string;
   maxBookingsPerDay: string;
@@ -323,6 +336,7 @@ export function SettingsPage() {
     platformName: "Athoo",
     supportPhone: "+92 339 0051068",
     supportEmail: "support@athoo.pk",
+    invoiceBusiness: emptyInvoiceBusiness,
     maintenanceMode: false,
     defaultVisitCharge: "200",
     maxBookingsPerDay: "10",
@@ -392,6 +406,7 @@ export function SettingsPage() {
         platformName: s.platformName || "Athoo",
         supportPhone: s.supportPhone || "+92 339 0051068",
         supportEmail: s.supportEmail || "support@athoo.pk",
+        invoiceBusiness: { ...emptyInvoiceBusiness, ...s.invoiceBusiness },
         maintenanceMode: Boolean(s.maintenanceMode),
         defaultVisitCharge: String(s.defaultVisitCharge ?? 200),
         maxBookingsPerDay: String(s.maxBookingsPerDay ?? 10),
@@ -473,6 +488,7 @@ export function SettingsPage() {
           platformName: form.platformName.trim(),
           supportPhone: form.supportPhone.trim(),
           supportEmail: form.supportEmail.trim(),
+          invoiceBusiness: form.invoiceBusiness,
           maintenanceMode: form.maintenanceMode,
           defaultVisitCharge: Number(form.defaultVisitCharge),
           maxBookingsPerDay: Number(form.maxBookingsPerDay),
@@ -866,6 +882,25 @@ export function SettingsPage() {
           </Field>
         </div>
         {canTestEmail && <TestEmailButton />}
+      </Section>
+
+      <Section title="Invoice Business Details" icon={Phone}>
+        <p className="text-sm text-slate-600">New invoice PDFs use these details and the support phone and email above. Leave optional fields blank to omit them.</p>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {invoiceBusinessKeys.map((key) => (
+            <Field key={key} label={INVOICE_BUSINESS_FIELDS[key]}>
+              {key === "address" ? (
+                <textarea rows={2} maxLength={240} value={form.invoiceBusiness.address}
+                  onChange={event => set("invoiceBusiness", { ...form.invoiceBusiness, address: event.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              ) : (
+                <TInput value={form.invoiceBusiness[key]}
+                  onChange={value => set("invoiceBusiness", { ...form.invoiceBusiness, [key]: value })}
+                  type={key === "name" ? "text" : "url"} placeholder={key === "name" ? form.platformName : "https://"} />
+              )}
+            </Field>
+          ))}
+        </div>
       </Section>
 
       <Section title="Broadcast & Service Area" icon={Megaphone}>

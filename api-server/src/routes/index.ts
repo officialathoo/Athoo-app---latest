@@ -121,6 +121,7 @@ router.get("/settings/public", async (_req, res) => {
         platformName: s.platformName,
         supportPhone: s.supportPhone,
         supportEmail: s.supportEmail,
+        invoiceBusiness: s.invoiceBusiness,
         maintenanceMode: s.maintenanceMode,
         defaultVisitCharge: s.defaultVisitCharge,
         defaultCommissionLimit: currentCommissionLimit(s),

@@ -73,64 +73,6 @@ function money(value: unknown): string {
   return `Rs. ${Number.isFinite(amount) ? amount.toLocaleString("en-PK") : "0"}`;
 }
 
-function smallNumberToWords(value: number): string {
-  const ones = [
-    "", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
-    "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen",
-    "Seventeen", "Eighteen", "Nineteen",
-  ];
-  const tens = [
-    "", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy",
-    "Eighty", "Ninety",
-  ];
-  if (value < 20) return ones[value];
-  if (value < 100) {
-    return `${tens[Math.floor(value / 10)]}${value % 10 ? ` ${ones[value % 10]}` : ""}`;
-  }
-  return `${ones[Math.floor(value / 100)]} Hundred${value % 100 ? ` ${smallNumberToWords(value % 100)}` : ""}`;
-}
-
-function amountInWords(value: number): string {
-  const totalPaisa = Math.max(0, Math.round(Number(value || 0) * 100));
-  const amount = Math.floor(totalPaisa / 100);
-  const paisa = totalPaisa % 100;
-
-  const groups: Array<[number, string]> = [
-    [1_000_000_000, "Billion"],
-    [1_000_000, "Million"],
-    [1_000, "Thousand"],
-  ];
-
-  const integerWords = (integerValue: number): string => {
-    if (integerValue === 0) return "Zero";
-    let remaining = integerValue;
-    const parts: string[] = [];
-    for (const [size, label] of groups) {
-      if (remaining >= size) {
-        const count = Math.floor(remaining / size);
-        parts.push(`${smallNumberToWords(count)} ${label}`);
-        remaining %= size;
-      }
-    }
-    if (remaining > 0) parts.push(smallNumberToWords(remaining));
-    return parts.join(" ");
-  };
-
-  const rupeesText = `${integerWords(amount)} Rupees`;
-  const paisaText = paisa > 0 ? ` and ${smallNumberToWords(paisa)} Paisa` : "";
-  return `${rupeesText}${paisaText} Only`;
-}
-
-function displayUrl(value: string): string {
-  const normalized = String(value || "");
-  const withoutProtocol = normalized.startsWith("https://")
-    ? normalized.slice(8)
-    : normalized.startsWith("http://")
-      ? normalized.slice(7)
-      : normalized;
-  return withoutProtocol.endsWith("/") ? withoutProtocol.slice(0, -1) : withoutProtocol;
-}
-
 async function resolveInvoiceRecord(
   booking: InvoiceBookingLike,
 ): Promise<InvoiceBookingLike> {
@@ -172,9 +114,21 @@ async function resolveInvoiceRecord(
   }
 }
 
-function buildHtml(
+type InvoicePrintSettings = {
+  platformName?: string;
+  supportEmail?: string;
+  supportPhone?: string;
+  invoiceBusiness?: Partial<Record<"name" | "address" | "website" | "instagram" | "facebook" | "x" | "whatsapp", string>>;
+};
+
+async function loadPrintSettings(): Promise<InvoicePrintSettings | undefined> {
+  return api.getPublicSettings().then(response => response.settings).catch(() => undefined);
+}
+
+export function buildHtml(
   b: InvoiceBookingLike,
   role: "customer" | "provider",
+  settings?: InvoicePrintSettings,
 ): string {
   const no = fallbackInvoiceNo(b);
   const service = b.service || b.serviceLabel || "Service";
@@ -203,7 +157,7 @@ function buildHtml(
   );
   const normalizedStatus = String(b.status || "issued").toLowerCase();
   const isPaid = normalizedStatus === "paid";
-  const badge = isPaid ? "PAID" : normalizedStatus.toUpperCase();
+  const badge = isPaid ? "Paid" : normalizedStatus.charAt(0).toUpperCase() + normalizedStatus.slice(1);
   const verificationUrl = b.verification?.verificationUrl || "";
   const invoiceQr = inlineInvoiceQr(b.verification?.qrCodeDataUri);
   const isVerifiedInvoice = Boolean(b.invoiceNumber && verificationUrl && invoiceQr);
@@ -211,221 +165,88 @@ function buildHtml(
   const bookingReference = b.publicId || b.id;
   const colors = invoiceConfig.colors;
 
-  const durationHoursLabel = durationMinutes > 0
-    ? `${(durationMinutes / 60).toFixed(durationMinutes % 60 === 0 ? 0 : 2)} hr`
-    : "";
-  const rateDetail = ratePerHour > 0
-    ? `Booking rate: ${money(ratePerHour)}/hr${durationHoursLabel ? ` | Recorded work: ${durationHoursLabel}` : ""}`
-    : "Confirmed service work";
-  const quantity = "1";
-  const unitPrice = money(serviceAmount);
-
-  const itemRows = [
-    `<tr><td class="center">1</td><td><strong>${esc(service)}</strong><div class="muted">${esc(rateDetail)}</div></td><td class="center">${esc(quantity)}</td><td class="amount">${unitPrice}</td><td class="amount">${money(serviceAmount)}</td></tr>`,
-    visitCharge > 0
-      ? `<tr><td class="center">2</td><td><strong>Arrival / Travel Charge</strong><div class="muted">Confirmed visit charge</div></td><td class="center">1</td><td class="amount">${money(visitCharge)}</td><td class="amount">${money(visitCharge)}</td></tr>`
-      : "",
-    discount > 0
-      ? `<tr><td class="center">${visitCharge > 0 ? 3 : 2}</td><td><strong>Discount</strong></td><td class="center">1</td><td class="amount">&minus;${money(discount)}</td><td class="amount">&minus;${money(discount)}</td></tr>`
-      : "",
-  ].filter(Boolean).join("");
-
   const providerStatement = role === "provider"
     ? `<div class="provider-statement"><div><span>${commissionDiscount > 0 ? "Athoo commission after discount" : "Athoo commission"}</span><strong class="danger">&minus;${money(commission)}</strong></div>${commissionDiscount > 0 ? `<div><span>Commission savings</span><strong>${money(commissionDiscount)}</strong></div>` : ""}${promoSubsidy > 0 ? `<div><span>Athoo-funded customer discount</span><strong>${money(promoSubsidy)}</strong></div>` : ""}<div class="provider-net"><span>NET TO PROVIDER</span><strong>${money(netToProvider)}</strong></div></div>`
     : "";
 
-  const supportRows = [
-    invoiceConfig.contacts.email
-      ? `<div><span>Email</span><strong>${esc(invoiceConfig.contacts.email)}</strong></div>`
-      : "",
-    invoiceConfig.contacts.websiteDisplay
-      ? `<div><span>Website</span><strong>${esc(invoiceConfig.contacts.websiteDisplay)}</strong></div>`
-      : "",
-    invoiceConfig.contacts.phoneDisplay
-      ? `<div><span>Support</span><strong>${esc(invoiceConfig.contacts.phoneDisplay)}</strong></div>`
-      : "",
-  ].filter(Boolean).join("");
-
-  const socialText = invoiceConfig.socialLinks
-    .map((entry) => `${entry.label}: ${displayUrl(entry.url)}`)
-    .join(" | ");
-
+  const parties = [
+    { label: "Customer", name: b.customerName || "Customer" },
+    { label: "Provider", name: b.providerName || "Service provider" },
+  ].map(({ label, name }) => `<div><span class="label">${label}</span><strong>${esc(name)}</strong></div>`).join("");
+  const work = [
+    ratePerHour > 0 ? `${money(ratePerHour)} / hour` : "",
+    durationMinutes > 0 ? `${durationMinutes} min` : "",
+  ].filter(Boolean).join(" · ");
+  const business = settings?.invoiceBusiness;
+  const brandName = business?.name || settings?.platformName || invoiceConfig.brandName;
+  const contacts = [
+    business ? business.website?.replace(/^https:\/\//i, "") : invoiceConfig.contacts.websiteDisplay,
+    settings?.supportEmail ?? invoiceConfig.contacts.email,
+    settings?.supportPhone ?? invoiceConfig.contacts.phoneDisplay,
+  ].filter(Boolean).map(esc).join(" &middot; ");
+  const social = (business ? [
+    ["Instagram", business.instagram], ["Facebook", business.facebook], ["X", business.x], ["WhatsApp", business.whatsapp],
+  ] : invoiceConfig.socialLinks.map(link => [link.label, link.url]))
+    .filter(([, url]) => Boolean(url))
+    .map(([label, url]) => `${esc(label)}: ${esc(url?.replace(/^https:\/\//i, ""))}`).join(" &middot; ");
   const qrBlock = isVerifiedInvoice
-    ? `<div class="qr-box">${invoiceQr}<div><strong>SCAN TO VERIFY</strong><small>Official Athoo verification</small></div></div>`
-    : `<div class="qr-box pending"><div><strong>VERIFICATION PENDING</strong><small>The signed invoice has not been issued.</small></div></div>`;
+    ? `<div class="verification">${invoiceQr}<span>Scan to verify</span></div>`
+    : "";
 
   return `<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${documentTitle} ${esc(no)}</title>
 <style>
-@page{size:A4;margin:3mm}
+@page{size:A4;margin:14mm}
 *{box-sizing:border-box}
-body{margin:0;background:#fff;color:${colors.text};font-family:Arial,Helvetica,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-.page{width:100%;margin:0 auto;background:${colors.page};border:1px solid ${colors.navy};border-radius:12px;overflow:hidden;padding:10px}
-.header{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
-.brand{display:flex;align-items:center;gap:8px;min-width:0}
-.brand img{width:46px;height:46px;object-fit:contain}
-.brand-name{font-size:24px;font-weight:900;color:${colors.navy};line-height:1}
-.brand-sub{font-size:9.5px;font-weight:700;color:${colors.textSecondary};margin-top:3px}
-.brand-desc{font-size:8.5px;color:${colors.textSecondary};margin-top:1px}
-.invoice-box{min-width:155px;background:linear-gradient(135deg,${colors.navy},${colors.primaryPressed});border-radius:11px;padding:8px 11px;text-align:center;color:#fff}
-.invoice-title{font-size:22px;font-weight:900;letter-spacing:.6px}
-.invoice-number{font-size:12px;font-weight:900;color:${colors.secondary};margin-top:4px}
-.invoice-date{font-size:9px;margin-top:4px;color:rgba(255,255,255,.86)}
-.status{display:inline-block;margin-top:5px;padding:3px 8px;border-radius:999px;background:rgba(255,255,255,.14);font-size:8.5px;font-weight:800}
-.rule{height:1px;background:${colors.border};margin:6px 0}
-.steps{display:flex;justify-content:space-between;gap:6px;align-items:flex-start;margin:1px 0 5px}
-.step{width:19%;text-align:center;color:${colors.navy};font-size:8.8px;font-weight:800}
-.step-num{width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;margin:0 auto 2px;background:${colors.infoSoft};border:1px solid ${colors.infoBorder};color:${colors.primary};font-size:7.5px;font-weight:900}
-.benefits{text-align:center;font-size:8.5px;font-weight:800;color:${colors.navy};margin:3px 0 5px}
-.benefits b{color:${colors.secondary};padding:0 8px}
-.info-grid{display:flex;gap:7px;margin-bottom:7px}
-.panel{flex:1;border:1px solid ${colors.border};border-radius:9px;padding:7px}
-.panel-title{font-size:9px;font-weight:900;color:${colors.primary};letter-spacing:.2px;margin-bottom:4px}
-.panel-title.orange{color:${colors.secondaryPressed}}
-.detail{display:grid;grid-template-columns:90px 1fr;gap:4px;font-size:8px;line-height:1.18;margin:2px 0}
-.detail span{color:${colors.textSecondary};font-weight:700}
-.detail strong{font-weight:800;overflow-wrap:anywhere}
-.offer{margin-top:5px;background:linear-gradient(135deg,${colors.navy},${colors.primaryPressed});color:#fff;border-radius:8px;padding:6px}
-.offer-title{font-size:8.5px;color:${colors.secondary};font-weight:900;margin-bottom:3px}
-.offer-row{display:flex;justify-content:space-between;gap:6px;font-size:7.8px;margin:2px 0}
-.offer-total{border-top:1px solid rgba(255,255,255,.32);margin-top:3px;padding-top:3px;font-size:8.5px;font-weight:900}
-.offer-total strong{color:${colors.secondary};font-size:10px}
-table{width:100%;border-collapse:separate;border-spacing:0;border:1px solid ${colors.border};border-radius:9px;overflow:hidden;font-size:8px}
-thead th{background:${colors.navy};color:#fff;padding:5px 5px;font-size:7.2px;letter-spacing:.2px}
-tbody td{padding:5px 5px;border-bottom:1px solid ${colors.border};vertical-align:top}
-tbody tr:last-child td{border-bottom:0}
-.center{text-align:center}
-.amount{text-align:right;white-space:nowrap}
-.muted{font-size:6.7px;color:${colors.textMuted};margin-top:1px}
-.summary{display:flex;gap:7px;margin-top:6px}
-.notes{flex:1;border:1px solid ${colors.border};border-radius:9px;padding:6px}
-.notes-title{font-size:8.5px;font-weight:900;color:${colors.primary};margin-bottom:3px}
-.notes p{font-size:7px;line-height:1.18;color:${colors.textSecondary};margin:1.5px 0}
-.totals{width:42%;border:1px solid ${colors.border};border-radius:10px;overflow:hidden}
-.total-line{display:flex;justify-content:space-between;padding:4px 7px;font-size:7.8px}
-.grand-total{display:flex;justify-content:space-between;padding:6px 7px;background:${colors.secondary};color:${colors.navy};font-size:9.5px;font-weight:900}
-.words{padding:4px 7px;font-size:6.9px;line-height:1.18}
-.provider-statement{margin-top:6px;border:1px solid ${colors.border};border-radius:9px;overflow:hidden}
-.provider-statement>div{display:flex;justify-content:space-between;padding:5px 8px;font-size:8.5px}
-.provider-net{background:${colors.navy};color:#fff;font-weight:900}
-.danger{color:${colors.danger}}
-.verify-note{margin-top:6px;padding:4px 7px;border-radius:7px;background:${colors.infoSoft};border:1px solid ${colors.infoBorder};font-size:6.9px;line-height:1.18;color:${colors.info}}
-.footer{margin-top:6px;background:linear-gradient(135deg,${colors.navy},${colors.primaryPressed});border-radius:9px;color:#fff;padding:6px}
-.help-title{color:${colors.secondary};font-size:8.5px;font-weight:900;margin-bottom:2px}
-.help-row{font-size:6.7px;margin:1px 0;display:flex;justify-content:space-between;gap:5px}
-.help-row span{color:rgba(255,255,255,.7)}
-.socials{font-size:6.1px;line-height:1.18;color:rgba(255,255,255,.76);margin-top:2px}
-.qr-box{display:flex;gap:6px;align-items:center;flex-shrink:0;border:1px solid ${colors.border};border-radius:8px;padding:5px}
-.qr-box svg{display:block;width:94px;height:94px;background:#fff;flex:0 0 auto}
-.qr-box strong{display:block;color:${colors.navy};font-size:9px}
-.qr-box span{display:block;font-size:7.8px;font-weight:800;margin-top:2px}
-.qr-box small{display:block;font-size:7px;line-height:1.2;color:${colors.textSecondary};margin-top:3px}
-.legal{text-align:center;font-size:6px;line-height:1.15;color:${colors.textMuted};margin-top:4px}
-.header,.steps,.info-grid,.summary,.provider-statement,.footer{break-inside:avoid;page-break-inside:avoid}
-@media screen and (max-width:650px){.header,.info-grid,.summary{display:block}.invoice-box{margin-top:14px}.panel,.totals{width:100%;margin-top:10px}.qr-box{margin-top:8px}}
+html,body{margin:0;padding:0;background:#fff;color:${colors.text};font-family:Arial,Helvetica,sans-serif;font-size:10pt;line-height:1.45}
+.page{width:100%;min-height:265mm;display:flex;flex-direction:column}
+.header{display:flex;align-items:flex-start;justify-content:space-between;gap:6mm;padding-bottom:6mm;border-bottom:2px solid ${colors.primary};break-inside:avoid}
+.brand{display:flex;align-items:center;gap:3mm;min-width:0}.brand img{width:11mm;height:11mm;object-fit:contain}.brand strong{display:block;font-size:19pt;line-height:1.12;color:${colors.navy}}.brand small{color:${colors.textSecondary}}.business-address{white-space:pre-line;overflow-wrap:anywhere;max-width:80mm;margin-top:1.5mm}
+.invoice-meta{display:flex;gap:5mm;align-items:flex-start;text-align:right}.invoice-meta h1{margin:0 0 1mm;font-size:16pt;color:${colors.navy};line-height:1.2}
+.invoice-meta p{margin:1mm 0}.invoice-meta .number{font-weight:700;overflow-wrap:anywhere}.status{font-size:9pt;color:${colors.textSecondary}}
+.verification{flex:none;text-align:center;font-size:8pt;color:${colors.textSecondary}}.verification svg{display:block;width:27mm;height:27mm}
+.references,.parties{display:grid;grid-template-columns:1fr 1fr;gap:5mm 7mm;margin:6mm 0;break-inside:avoid}
+.label{display:block;color:${colors.textSecondary};font-size:9pt;margin-bottom:1mm}.references strong,.parties strong{overflow-wrap:anywhere}.address{grid-column:1/-1}
+table{width:100%;border-collapse:collapse;margin-top:2mm;break-inside:avoid}th,td{padding:3.5mm 2.5mm;border-bottom:1px solid ${colors.border};text-align:left;vertical-align:top}th{background:${colors.surface};font-size:9pt;color:${colors.navy};-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.amount{text-align:right;white-space:nowrap}.muted{font-size:9pt;color:${colors.textSecondary};margin-top:1mm}
+.totals{align-self:flex-end;width:84mm;max-width:100%;margin-top:5mm;break-inside:avoid}.total-line,.provider-statement>div{display:flex;justify-content:space-between;gap:4mm;padding:2mm 0}.grand-total{border-top:2px solid ${colors.navy};font-size:12pt;color:${colors.navy}}
+.provider-statement{margin-top:7mm;padding-top:4mm;border-top:1px solid ${colors.border};break-inside:avoid}.provider-net{font-weight:700;color:${colors.navy}}
+.footer{margin-top:auto;padding-top:5mm;border-top:1px solid ${colors.border};color:${colors.textSecondary};font-size:9pt;break-inside:avoid}.footer p{margin:0 0 2mm;overflow-wrap:anywhere}
+@media screen{.page{max-width:182mm;margin:0 auto;padding:6mm}.invoice-meta{flex-wrap:wrap;justify-content:flex-end}}
+@media screen and (max-width:560px){.header,.invoice-meta{flex-wrap:wrap}.invoice-meta{text-align:left;justify-content:flex-start}.page{min-height:0}}
 </style>
-</head>
-<body>
-<main class="page">
+</head><body><main class="page">
   <header class="header">
-    <div class="brand">
-      <img src="${invoiceLogoDataUri}" alt="Athoo logo">
-      <div>
-        <div class="brand-name">${esc(invoiceConfig.brandName)}</div>
-        <div class="brand-sub">${esc(invoiceConfig.descriptor)} &middot; Across Pakistan</div>
-        <div class="brand-desc">Professional on-demand service marketplace</div>
-      </div>
+    <div class="brand"><img src="${invoiceLogoDataUri}" alt=""><div><strong>${esc(brandName)}</strong><small>${esc(invoiceConfig.descriptor)}</small>${business?.address ? `<div class="muted business-address">${esc(business.address)}</div>` : ""}</div></div>
+    <div class="invoice-meta">
+      <div><h1>${documentTitle}</h1><p class="number">${esc(no)}</p><p>${isVerifiedInvoice ? "Issued" : "Date"}: ${esc(fmtDate(b.createdAt))}</p><p class="status">${esc(badge)}</p></div>
+      ${qrBlock}
     </div>
-    <div class="invoice-box">
-      <div class="invoice-title">${documentTitle}</div>
-      <div class="invoice-number">${isVerifiedInvoice ? "#" : "Reference: "}${esc(no)}</div>
-      <div class="invoice-date">Issued: ${esc(fmtDate(b.createdAt))}</div>
-      <div class="status">${esc(badge)}</div>
-    </div>
-    ${qrBlock}
   </header>
-
-  <div class="rule"></div>
-
-  <section class="steps">
-    <div class="step"><div class="step-num">1</div>Book</div>
-    <div class="step"><div class="step-num">2</div>Compare Offers</div>
-    <div class="step"><div class="step-num">3</div>Choose Best</div>
-    <div class="step"><div class="step-num">4</div>Work Done</div>
-    <div class="step"><div class="step-num">5</div>You Pay</div>
+  <section class="references">
+    <div><span class="label">Booking reference</span><strong>${esc(bookingReference)}</strong></div>
+    <div><span class="label">Service date</span><strong>${esc([b.scheduledDate, b.scheduledTime].filter(Boolean).join(" · ") || "—")}</strong></div>
   </section>
-  <div class="benefits">Fast <b>&bull;</b> Reliable <b>&bull;</b> Verified Professionals</div>
-
-  <section class="info-grid">
-    <div class="panel">
-      <div class="panel-title">CUSTOMER DETAILS</div>
-      <div class="detail"><span>Customer Name</span><strong>${esc(b.customerName || "Customer")}</strong></div>
-      <div class="detail"><span>Address</span><strong>${esc(b.address || "Address recorded in booking")}</strong></div>
-      <div class="detail"><span>Booking ID</span><strong>${esc(bookingReference)}</strong></div>
-      <div class="detail"><span>Service Date</span><strong>${esc(b.scheduledDate || "-")}</strong></div>
-      <div class="detail"><span>Service Time</span><strong>${esc(b.scheduledTime || "-")}</strong></div>
-    </div>
-
-    <div class="panel">
-      <div class="panel-title orange">SERVICE PROVIDER DETAILS</div>
-      <div class="detail"><span>Professional Name</span><strong>${esc(b.providerName || "Athoo Provider")}</strong></div>
-      <div class="detail"><span>Service Type</span><strong>${esc(service)}</strong></div>
-      <div class="detail"><span>Service Location</span><strong>${esc(b.address || "Recorded booking location")}</strong></div>
-      <div class="offer">
-        <div class="offer-title">OFFER ACCEPTED</div>
-        <div class="offer-row"><span>Service Charge</span><strong>${money(serviceAmount)}</strong></div>
-        <div class="offer-row"><span>Arrival / Travel Charge</span><strong>${money(visitCharge)}</strong></div>
-        <div class="offer-row offer-total"><span>Total Agreed Amount</span><strong>${money(total)}</strong></div>
-      </div>
-    </div>
-  </section>
-
+  <section class="parties">${parties}${b.address ? `<div class="address"><span class="label">Service address</span>${esc(b.address)}</div>` : ""}</section>
   <table>
-    <thead>
-      <tr><th>SR.</th><th>DESCRIPTION</th><th>QTY.</th><th class="amount">UNIT PRICE (PKR)</th><th class="amount">AMOUNT (PKR)</th></tr>
-    </thead>
-    <tbody>${itemRows}</tbody>
+    <thead><tr><th>Description</th><th class="amount">Amount (PKR)</th></tr></thead>
+    <tbody>
+      <tr><td><strong>${esc(service)}</strong>${work ? `<div class="muted">${esc(work)}</div>` : ""}</td><td class="amount">${money(serviceAmount)}</td></tr>
+      ${visitCharge > 0 ? `<tr><td>Visit / travel charge</td><td class="amount">${money(visitCharge)}</td></tr>` : ""}
+    </tbody>
   </table>
-
-  <section class="summary">
-    <div class="notes">
-      <div class="notes-title">IMPORTANT NOTES</div>
-      <p>Thank you for using ${esc(invoiceConfig.brandName)}. We appreciate your trust in our service.</p>
-      <p>Keep this invoice for your records. Verify authenticity through the signed QR before relying on a screenshot or forwarded copy.</p>
-      <p>${esc(invoiceConfig.brandName)} never asks for passwords, OTPs, completion PINs or card details through an invoice.</p>
-      <p>This electronic invoice intentionally excludes customer and provider mobile numbers.</p>
-    </div>
-    <div class="totals">
-      <div class="total-line"><span>Sub Total</span><strong>${money(serviceAmount + visitCharge)}</strong></div>
-      <div class="total-line"><span>Discount</span><strong>${money(discount)}</strong></div>
-      <div class="grand-total"><span>TOTAL AMOUNT</span><strong>${money(total)}</strong></div>
-      <div class="words"><strong>Amount in Words:</strong><br>${esc(amountInWords(total))}</div>
-    </div>
+  <section class="totals">
+    ${discount > 0 ? `<div class="total-line"><span>Subtotal</span><strong>${money(serviceAmount + visitCharge)}</strong></div><div class="total-line"><span>Discount</span><strong>&minus;${money(discount)}</strong></div>` : ""}
+    <div class="total-line grand-total"><span>Total</span><strong>${money(total)}</strong></div>
   </section>
-
   ${providerStatement}
-
-  <div class="verify-note">
-    Payment follows the confirmed booking terms. ${isVerifiedInvoice ? "Use the QR near the invoice number to verify authenticity." : "This booking summary is awaiting a signed invoice."}
-  </div>
-
   <footer class="footer">
-    <div>
-      <div class="help-title">Need Help?</div>
-      ${supportRows.replace(/<div>/g, '<div class="help-row">').replace(/<span>/g, '<span>')}
-      ${socialText ? `<div class="socials">${esc(socialText)}</div>` : ""}
-    </div>
+    ${isVerifiedInvoice ? "<p>Electronically issued.</p>" : "<p>Booking summary. The signed invoice is awaiting issuance.</p>"}
+    ${contacts ? `<p>${contacts}</p>` : ""}
+    ${social ? `<p>${social}</p>` : ""}
   </footer>
-
-  <div class="legal">
-    Electronically generated by ${esc(invoiceConfig.brandName)} &middot; No handwritten signature required &middot; Customer/provider private phone numbers are not printed.
-  </div>
-</main>
-</body>
-</html>`;
+</main></body></html>`;
 }
 
 type InvoicePdfActionOptions = {
@@ -449,9 +270,9 @@ async function createInvoicePdf(
   booking: InvoiceBookingLike,
   role: "customer" | "provider",
 ): Promise<{ uri: string; invoiceNumber: string }> {
-  const resolved = await resolveInvoiceRecord(booking);
+  const [resolved, settings] = await Promise.all([resolveInvoiceRecord(booking), loadPrintSettings()]);
   const invoiceNumber = fallbackInvoiceNo(resolved);
-  const html = buildHtml(resolved, role);
+  const html = buildHtml(resolved, role, settings);
 
 
   let uri: string;
@@ -558,8 +379,8 @@ async function runInvoiceFileAction(
 
       printWindow.opener = null;
       try {
-        const resolved = await resolveInvoiceRecord(booking);
-        printWindow.document.write(buildHtml(resolved, role));
+        const [resolved, settings] = await Promise.all([resolveInvoiceRecord(booking), loadPrintSettings()]);
+        printWindow.document.write(buildHtml(resolved, role, settings));
         printWindow.document.close();
         printWindow.focus();
         printWindow.print();

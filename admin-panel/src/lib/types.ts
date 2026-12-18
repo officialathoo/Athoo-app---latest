@@ -180,6 +180,7 @@ export interface PlatformSettings {
   platformName?: string;
   supportPhone?: string;
   supportEmail?: string;
+  invoiceBusiness?: { name: string; address: string; website: string; instagram: string; facebook: string; x: string; whatsapp: string };
   maintenanceMode?: boolean;
   defaultVisitCharge?: number;
   maxBookingsPerDay?: number;

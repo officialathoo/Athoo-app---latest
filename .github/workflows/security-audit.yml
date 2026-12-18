@@ -161,6 +161,15 @@ jobs:
           trap 'rm -f "$output"' EXIT
           pnpm exec esbuild test/runtime/rate-limit-server.ts --bundle --platform=node --format=cjs --outfile="$output"
           RATE_LIMIT_TEST_FIXTURE="$output" node --test test/runtime/rate-limit-http.mjs
+      - name: Render customer and provider A4 invoice samples
+        working-directory: api-server
+        run: node test/runtime/invoice-print.mjs "$RUNNER_TEMP/athoo-invoice-preview"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ATHOO-A4-invoice-previews
+          path: ${{ runner.temp }}/athoo-invoice-preview/*.pdf
+          if-no-files-found: error
+          retention-days: 7
       - name: Export the Android, iOS and web bundles
         env:
           EXPO_OFFLINE: "1"
