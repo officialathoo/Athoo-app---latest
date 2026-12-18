@@ -9,6 +9,9 @@
  * - Provider URLs, branding, notifications and map settings remain configurable.
  */
 
+const { readFileSync } = require("node:fs");
+const { resolve } = require("node:path");
+
 const readEnv = (name, fallback = "") => {
   const value = process.env[name];
 
@@ -145,6 +148,25 @@ const androidPackage = readEnv(
   "ANDROID_PACKAGE",
   "com.athoo26436.athooapp",
 );
+
+// EAS supplies a file path for cloud builds. Local CI can supply a protected
+// file path through the same variable. Do not bundle a different app's sender.
+const androidGoogleServicesFile = readEnv("GOOGLE_SERVICES_JSON");
+if (androidGoogleServicesFile) {
+  let config;
+  try {
+    config = JSON.parse(readFileSync(resolve(__dirname, androidGoogleServicesFile), "utf8"));
+  } catch {
+    throw new Error("GOOGLE_SERVICES_JSON must point to a readable Firebase Android configuration file.");
+  }
+  if (!Array.isArray(config?.client) || !config.client.some((entry) =>
+    entry?.client_info?.android_client_info?.package_name === androidPackage &&
+    typeof entry.client_info.mobilesdk_app_id === "string" &&
+    entry.client_info.mobilesdk_app_id.trim() !== ""
+  ) || !/^\d+$/.test(String(config?.project_info?.project_number ?? ""))) {
+    throw new Error("Firebase Android configuration does not match the selected Android package or lacks its sender ID.");
+  }
+}
 
 const iosBundleIdentifier = readEnv(
   "IOS_BUNDLE_IDENTIFIER",
@@ -720,6 +742,7 @@ module.exports = {
 
     android: {
       package: androidPackage,
+      ...(androidGoogleServicesFile ? { googleServicesFile: androidGoogleServicesFile } : {}),
 
       adaptiveIcon: {
         foregroundImage:

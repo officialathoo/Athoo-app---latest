@@ -63,3 +63,4 @@ device-acceptance-evidence.json
 rc2-evidence.json
 
 .env.local
+google-services.json
