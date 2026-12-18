@@ -115,11 +115,11 @@ jobs:
           EAS_LOCAL_BUILD_WORKINGDIR: ${{ runner.temp }}/athoo-eas-local
         run: |
           set -euo pipefail
-          npx --yes eas-cli@21 build --local --platform android --profile production-apk --non-interactive --output "$RUNNER_TEMP/ATHOO-Android-Reliability.apk"
+          npx --yes eas-cli@21 build --local --platform android --profile production-apk --non-interactive --output "$RUNNER_TEMP/ATHOO-Android-Invoice-Fix.apk"
       - name: Check release APK and package metadata
         run: |
           set -euo pipefail
-          apk="$RUNNER_TEMP/ATHOO-Android-Reliability.apk"
+          apk="$RUNNER_TEMP/ATHOO-Android-Invoice-Fix.apk"
           build_tools="$(find "$ANDROID_HOME/build-tools" -name apksigner -printf '%h\n' | sort -V | tail -n1)"
           "$build_tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/athoo-apk-signature.txt"
           if grep -Eiq 'CN=Android Debug|fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c' "$RUNNER_TEMP/athoo-apk-signature.txt"; then
@@ -140,6 +140,6 @@ jobs:
           sha256sum "$apk"
       - uses: actions/upload-artifact@v6
         with:
-          name: ATHOO-Android-Reliability
-          path: ${{ runner.temp }}/ATHOO-Android-Reliability.apk
+          name: ATHOO-Android-Invoice-Fix
+          path: ${{ runner.temp }}/ATHOO-Android-Invoice-Fix.apk
           if-no-files-found: error

@@ -126,12 +126,6 @@ export function CustomerInvoicesScreen() {
 
   const selected = completed.find((b) => b.id === selectedInvoice);
 
-  function getInvoiceNo(bookingId: string): string {
-    const match = apiInvoices.find((i) => i.bookingId === bookingId);
-    if (match) return match.invoiceNumber;
-    const b = completed.find((x) => x.id === bookingId);
-    return b ? `ATH-${b.id.slice(-6).toUpperCase()}` : "ATH-??????";
-  }
 
   function getInvoiceAmounts(b: any) {
     const match = apiInvoices.find((i) => i.bookingId === b.id);
@@ -180,7 +174,7 @@ export function CustomerInvoicesScreen() {
 
   if (selected) {
     const { match, serviceAmount, visitCharge, discount, totalAmount, ratePerHour, durationMinutes } = getInvoiceAmounts(selected);
-    const statusLabel = String(match?.status || "issued").toUpperCase();
+    const statusLabel = match ? String(match.status || "issued").toUpperCase() : "PENDING";
     const jobNumber = match?.bookingPublicId || (selected as any).publicId || selected.id;
 
     return (
@@ -209,7 +203,7 @@ export function CustomerInvoicesScreen() {
               <Text style={styles.invoiceSubhead}>{tr("Home Services · Pakistan")}</Text>
             </View>
             <View style={styles.invoiceHeaderRight}>
-              <Text style={styles.invoiceNo}>{getInvoiceNo(selected.id)}</Text>
+              <Text style={styles.invoiceNo}>{match?.invoiceNumber ?? "Awaiting invoice"}</Text>
               <Text style={styles.invoiceDate}>{formatLocalizedDate(selected.createdAt)}</Text>
               <View style={styles.invoicePaidBadge}>
                 <Icon name="check-circle" size={11} color={theme.colors.onBrand} />
@@ -353,7 +347,7 @@ export function CustomerInvoicesScreen() {
                         <Icon name="file-text" size={20} color={theme.colors.primary} />
                       </View>
                       <View>
-                        <Text style={styles.invoiceCardNo}>{getInvoiceNo(b.id)}</Text>
+                        <Text style={styles.invoiceCardNo}>{match?.invoiceNumber ?? "Awaiting invoice"}</Text>
                         <Text style={styles.invoiceCardService}>{b.service}</Text>
                         <Text style={styles.invoiceCardDate}>{formatLocalizedDate(b.createdAt)}</Text>
                       </View>
@@ -361,7 +355,7 @@ export function CustomerInvoicesScreen() {
                     <View style={styles.invoiceCardRight}>
                       <Text style={styles.invoiceCardAmount}>{formatCurrency(totalAmount)}</Text>
                       <View style={styles.paidBadge}>
-                        <Text style={styles.paidBadgeText}>{String(match?.status || "issued").toUpperCase()}</Text>
+                        <Text style={styles.paidBadgeText}>{match ? String(match.status || "issued").toUpperCase() : "PENDING"}</Text>
                       </View>
                       <Icon name="chevron-right" size={14} color={theme.colors.textMuted} />
                     </View>
@@ -410,7 +404,7 @@ export function ProviderInvoicesScreen() {
       ratePerHour: match ? Number(match.ratePerHour || 0) : Number((b as any).ratePerHour ?? 0),
       durationMinutes: match ? Number(match.durationMinutes || 0) : 0,
       jobNumber: match?.bookingPublicId || (b as any).publicId || b.id,
-      invoiceNo: match ? match.invoiceNumber : `ATH-${b.id.slice(-6).toUpperCase()}`,
+      invoiceNo: match?.invoiceNumber ?? "Awaiting invoice",
       booking: b,
       apiInvoice: match,
     };
@@ -425,8 +419,7 @@ export function ProviderInvoicesScreen() {
 
     return {
       ...inv.booking,
-      invoiceNumber:
-        match?.invoiceNumber ?? inv.invoiceNo,
+      invoiceNumber: match?.invoiceNumber,
       subtotal: match?.subtotal,
       totalAmount: match?.totalAmount,
       visitCharge:

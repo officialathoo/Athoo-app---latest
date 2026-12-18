@@ -7,6 +7,7 @@ import { apiErrorToMessage } from "@/lib/apiError";
 import { invoiceConfig } from "@/config/invoice";
 import { invoiceLogoDataUri } from "@/config/invoiceLogoData";
 import { api } from "@/services/api";
+import { inlineInvoiceQr } from "./invoiceQr";
 
 export type InvoiceBookingLike = {
   id: string;
@@ -133,7 +134,7 @@ function displayUrl(value: string): string {
 async function resolveInvoiceRecord(
   booking: InvoiceBookingLike,
 ): Promise<InvoiceBookingLike> {
-  if (booking.invoiceNumber && booking.verification?.qrCodeDataUri) return booking;
+  if (booking.invoiceNumber && booking.verification?.verificationUrl && inlineInvoiceQr(booking.verification.qrCodeDataUri)) return booking;
   try {
     const response = await api.getInvoiceForBooking(booking.id);
     const invoice = response.invoice;
@@ -164,7 +165,9 @@ async function resolveInvoiceRecord(
       status: invoice.status,
       verification: invoice.verification,
     };
-  } catch {
+  } catch (error) {
+    const missing = (error as { status?: number } | null)?.status === 404;
+    if (!missing) throw error;
     return booking;
   }
 }
@@ -202,8 +205,8 @@ function buildHtml(
   const isPaid = normalizedStatus === "paid";
   const badge = isPaid ? "PAID" : normalizedStatus.toUpperCase();
   const verificationUrl = b.verification?.verificationUrl || "";
-  const qrCodeDataUri = b.verification?.qrCodeDataUri || "";
-  const isVerifiedInvoice = Boolean(b.invoiceNumber && verificationUrl && qrCodeDataUri);
+  const invoiceQr = inlineInvoiceQr(b.verification?.qrCodeDataUri);
+  const isVerifiedInvoice = Boolean(b.invoiceNumber && verificationUrl && invoiceQr);
   const documentTitle = isVerifiedInvoice ? "INVOICE" : "BOOKING SUMMARY";
   const bookingReference = b.publicId || b.id;
   const colors = invoiceConfig.colors;
@@ -248,8 +251,8 @@ function buildHtml(
     .join(" | ");
 
   const qrBlock = isVerifiedInvoice
-    ? `<div class="qr-box"><img src="${esc(qrCodeDataUri)}" alt="Invoice verification QR"><div><strong>SCAN TO VERIFY</strong><span>${esc(no)}</span><small>Opens the signed official Athoo verification record.</small></div></div>`
-    : `<div class="qr-box pending"><div class="qr-placeholder">QR</div><div><strong>VERIFICATION PENDING</strong><span>${esc(no)}</span><small>A signed QR is attached after the completed invoice is issued.</small></div></div>`;
+    ? `<div class="qr-box">${invoiceQr}<div><strong>SCAN TO VERIFY</strong><small>Official Athoo verification</small></div></div>`
+    : `<div class="qr-box pending"><div><strong>VERIFICATION PENDING</strong><small>The signed invoice has not been issued.</small></div></div>`;
 
   return `<!DOCTYPE html>
 <html>
@@ -267,7 +270,7 @@ body{margin:0;background:#fff;color:${colors.text};font-family:Arial,Helvetica,s
 .brand-name{font-size:24px;font-weight:900;color:${colors.navy};line-height:1}
 .brand-sub{font-size:9.5px;font-weight:700;color:${colors.textSecondary};margin-top:3px}
 .brand-desc{font-size:8.5px;color:${colors.textSecondary};margin-top:1px}
-.invoice-box{min-width:195px;background:linear-gradient(135deg,${colors.navy},${colors.primaryPressed});border-radius:11px;padding:8px 11px;text-align:center;color:#fff}
+.invoice-box{min-width:155px;background:linear-gradient(135deg,${colors.navy},${colors.primaryPressed});border-radius:11px;padding:8px 11px;text-align:center;color:#fff}
 .invoice-title{font-size:22px;font-weight:900;letter-spacing:.6px}
 .invoice-number{font-size:12px;font-weight:900;color:${colors.secondary};margin-top:4px}
 .invoice-date{font-size:9px;margin-top:4px;color:rgba(255,255,255,.86)}
@@ -310,20 +313,19 @@ tbody tr:last-child td{border-bottom:0}
 .provider-net{background:${colors.navy};color:#fff;font-weight:900}
 .danger{color:${colors.danger}}
 .verify-note{margin-top:6px;padding:4px 7px;border-radius:7px;background:${colors.infoSoft};border:1px solid ${colors.infoBorder};font-size:6.9px;line-height:1.18;color:${colors.info}}
-.footer{margin-top:6px;background:linear-gradient(135deg,${colors.navy},${colors.primaryPressed});border-radius:9px;color:#fff;padding:6px;display:grid;grid-template-columns:1fr 1.25fr;gap:7px;align-items:center}
+.footer{margin-top:6px;background:linear-gradient(135deg,${colors.navy},${colors.primaryPressed});border-radius:9px;color:#fff;padding:6px}
 .help-title{color:${colors.secondary};font-size:8.5px;font-weight:900;margin-bottom:2px}
 .help-row{font-size:6.7px;margin:1px 0;display:flex;justify-content:space-between;gap:5px}
 .help-row span{color:rgba(255,255,255,.7)}
 .socials{font-size:6.1px;line-height:1.18;color:rgba(255,255,255,.76);margin-top:2px}
-.qr-box{display:flex;gap:6px;align-items:center;border-left:1px solid rgba(255,255,255,.2);padding-left:7px}
-.qr-box img,.qr-placeholder{width:58px;height:58px;background:#fff;border-radius:5px;padding:3px;object-fit:contain;flex:0 0 auto}
-.qr-placeholder{display:flex;align-items:center;justify-content:center;color:${colors.navy};font-size:18px;font-weight:900}
-.qr-box strong{display:block;color:${colors.secondary};font-size:9px}
+.qr-box{display:flex;gap:6px;align-items:center;flex-shrink:0;border:1px solid ${colors.border};border-radius:8px;padding:5px}
+.qr-box svg{display:block;width:94px;height:94px;background:#fff;flex:0 0 auto}
+.qr-box strong{display:block;color:${colors.navy};font-size:9px}
 .qr-box span{display:block;font-size:7.8px;font-weight:800;margin-top:2px}
-.qr-box small{display:block;font-size:6.6px;line-height:1.2;color:rgba(255,255,255,.72);margin-top:3px}
+.qr-box small{display:block;font-size:7px;line-height:1.2;color:${colors.textSecondary};margin-top:3px}
 .legal{text-align:center;font-size:6px;line-height:1.15;color:${colors.textMuted};margin-top:4px}
 .header,.steps,.info-grid,.summary,.provider-statement,.footer{break-inside:avoid;page-break-inside:avoid}
-@media(max-width:650px){.header,.info-grid,.summary{display:block}.invoice-box{margin-top:14px}.panel,.totals{width:100%;margin-top:10px}.footer{grid-template-columns:1fr}.qr-box{border-left:0;border-top:1px solid rgba(255,255,255,.2);padding-left:0;padding-top:12px}}
+@media screen and (max-width:650px){.header,.info-grid,.summary{display:block}.invoice-box{margin-top:14px}.panel,.totals{width:100%;margin-top:10px}.qr-box{margin-top:8px}}
 </style>
 </head>
 <body>
@@ -343,6 +345,7 @@ tbody tr:last-child td{border-bottom:0}
       <div class="invoice-date">Issued: ${esc(fmtDate(b.createdAt))}</div>
       <div class="status">${esc(badge)}</div>
     </div>
+    ${qrBlock}
   </header>
 
   <div class="rule"></div>
@@ -406,7 +409,7 @@ tbody tr:last-child td{border-bottom:0}
   ${providerStatement}
 
   <div class="verify-note">
-    Payment is made directly according to the confirmed booking terms. The QR below is for invoice authenticity verification only &mdash; it is not a payment QR.
+    Payment follows the confirmed booking terms. ${isVerifiedInvoice ? "Use the QR near the invoice number to verify authenticity." : "This booking summary is awaiting a signed invoice."}
   </div>
 
   <footer class="footer">
@@ -415,7 +418,6 @@ tbody tr:last-child td{border-bottom:0}
       ${supportRows.replace(/<div>/g, '<div class="help-row">').replace(/<span>/g, '<span>')}
       ${socialText ? `<div class="socials">${esc(socialText)}</div>` : ""}
     </div>
-    ${qrBlock}
   </footer>
 
   <div class="legal">
@@ -547,20 +549,25 @@ async function runInvoiceFileAction(
     opts?.onState?.(true);
 
     if (Platform.OS === "web") {
-      const resolved = await resolveInvoiceRecord(booking);
-      const html = buildHtml(resolved, role);
-      const printWindow = window.open("", "_blank", "noopener,noreferrer");
+      // Open during the tap so browser popup handling does not block the PDF.
+      const printWindow = window.open("", "_blank");
 
       if (!printWindow) {
         throw new Error("Unable to open the browser print window.");
       }
 
       printWindow.opener = null;
-      printWindow.document.write(html);
-      printWindow.document.close();
-      printWindow.focus();
-      printWindow.print();
-      return;
+      try {
+        const resolved = await resolveInvoiceRecord(booking);
+        printWindow.document.write(buildHtml(resolved, role));
+        printWindow.document.close();
+        printWindow.focus();
+        printWindow.print();
+        return;
+      } catch (error) {
+        printWindow.close();
+        throw error;
+      }
     }
 
     const { uri, invoiceNumber } =

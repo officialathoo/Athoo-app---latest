@@ -18,6 +18,7 @@ import { Image, Platform, type ImageStyle, type StyleProp } from "react-native";
 import * as FileSystem from "expo-file-system/legacy";
 import { api, getToken } from "@/services/api";
 import { getDeviceId } from "@/services/deviceIdentity";
+import { normalizeStoredMediaPath } from "./storedMediaPath";
 
 // ─── Resolve API base ─────────────────────────────────────────────────────────
 
@@ -29,10 +30,10 @@ export const STORAGE_API_BASE: string = api.baseUrl;
  * Returns true when the value is a stored objectPath.
  */
 export function isStoragePath(value: string | null | undefined): boolean {
-  if (!value) return false;
+  const path = normalizeStoredMediaPath(value);
   return (
-    value.startsWith("/objects/") ||
-    value.startsWith("https://res.cloudinary.com/")
+    path.startsWith("/objects/") ||
+    path.startsWith("https://res.cloudinary.com/")
   );
 }
 
@@ -42,10 +43,10 @@ export function isStoragePath(value: string | null | undefined): boolean {
  * - data: URIs and https URLs (legacy Cloudinary): returned as-is
  */
 export function getPrivateFileUrl(objectPath: string | null | undefined): string {
-  if (!objectPath) return "";
-  if (objectPath.startsWith("data:")) return objectPath;
-  if (objectPath.startsWith("http")) return objectPath;
-  return `${STORAGE_API_BASE}/api/storage${objectPath}`;
+  const path = normalizeStoredMediaPath(objectPath);
+  if (/^(?:https?:\/\/|data:)/i.test(path)) return path;
+  if (!path.startsWith("/objects/")) return "";
+  return `${STORAGE_API_BASE}/api/storage${path}`;
 }
 
 /**
@@ -383,17 +384,19 @@ export function PrivateImage({
 }: PrivateImageProps): React.ReactElement | null {
   const [resolved, setResolved] = useState<{ path: string; source: { uri: string; headers?: Record<string, string> } } | null>(null);
   const [failedPath, setFailedPath] = useState<string | null>(null);
-  const direct = objectPath?.startsWith("data:") || objectPath?.startsWith("http");
+  const normalizedPath = normalizeStoredMediaPath(objectPath);
+  const direct = /^(?:https?:\/\/|data:)/i.test(normalizedPath);
   const source = direct && objectPath
-    ? { uri: optimizeCloudinaryImageUrl(objectPath) }
+    ? { uri: optimizeCloudinaryImageUrl(normalizedPath) }
     : resolved?.path === objectPath ? resolved?.source : undefined;
   const failed = failedPath !== null && failedPath === objectPath;
 
   useEffect(() => {
     setFailedPath(null);
     if (!objectPath || direct) return;
-    let active = true;
     const base = getPrivateFileUrl(objectPath);
+    if (!base) return;
+    let active = true;
     void api.createPurposeToken("object-read")
       .then(({ token }) => {
         if (!active) return;

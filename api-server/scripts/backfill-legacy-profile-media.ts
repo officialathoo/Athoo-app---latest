@@ -66,6 +66,7 @@ import {
   type StorageProvider,
 } from "../src/lib/storageProvider.ts";
 import {
+  getUploadScannerStatus,
   scanStoredUpload,
   type UploadScanResult,
 } from "../src/lib/uploadScanner.ts";
@@ -110,6 +111,10 @@ const options =
   parseLegacyProfileMediaBackfillOptions(
     process.argv.slice(2),
   );
+
+if (options.execute && !getUploadScannerStatus().productionSafe) {
+  throw new Error("Legacy profile media recovery requires a configured external malware scanner.");
+}
 
 const provider =
   getConfiguredStorageProvider();
