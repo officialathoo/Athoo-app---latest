@@ -92,9 +92,10 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
   assert.equal(verifyStatus, 200, verified.code);
   assert.equal(verified.isNewUser, true);
   assert.ok(verified.registrationToken);
+  const journeyPassword = "isolated-ci-journey-password-only";
   const validRegistration = {
     name: "آزمائشی صارف", phone: details.phone, role: "customer",
-    registrationToken: verified.registrationToken, termsAccepted: true, privacyAccepted: true,
+    registrationToken: verified.registrationToken, termsAccepted: true, privacyAccepted: true, password: journeyPassword,
   };
   assert.equal((await request("register", { ...validRegistration, termsAccepted: "true" }))[0], 400);
   assert.equal((await request("register", { ...validRegistration, name: ["not text"] }))[0], 400);
@@ -135,7 +136,13 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
 
   await t.test("customer and provider complete a booking through public API actions", async () => {
     const providerDevice = "isolated-journey-provider-device";
-    const customer = { token: registration.token, device: "isolated-registration-client" };
+    const customerDevice = "isolated-registration-client";
+    const signedCustomer = await apiRequest("/auth/login", {
+      device: customerDevice, body: { identifier: details.phone, password: journeyPassword, role: "customer" },
+    });
+    assert.equal(signedCustomer.status, 200, JSON.stringify(signedCustomer.payload));
+    const customer = { token: signedCustomer.payload.token, device: customerDevice };
+    registration.token = customer.token;
     const signup = { phone: "03000000241", purpose: "registration", role: "provider" };
     const [sendStatus] = await request("send-otp", signup);
     assert.equal(sendStatus, 200);
@@ -174,7 +181,7 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
     const scheduledDate = new Date(`${nextDate}T12:00:00Z`).getUTCDay() === 0 ? dateAfter(3) : nextDate;
     const bookingInput = {
       providerId, clientRequestId: "journey-booking-one", service: "Cleaning",
-      address: "CI service address, Islamabad", locationCity: "Islamabad", locationArea: "G-8",
+      address: "CI service address, Islamabad", locationCity: "Islamabad", locationArea: "G-8", locationProvince: "Islamabad Capital Territory",
       locationCountryCode: "PK", locationSource: "map", locationConfirmedAt: new Date().toISOString(),
       pickedLat: 33.7, pickedLng: 73.05, scheduledDate, scheduledTime: "11:00 AM",
       price: 600, visitCharge: 100,
@@ -231,6 +238,10 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
     assert.equal(issued.status, 200, JSON.stringify(issued.payload));
     assert.match(issued.payload.invoice.verification.qrCodeDataUri, /^data:image\/svg\+xml;base64,/);
     assert.equal((await apiRequest(invoicePath, provider)).payload.invoice.invoiceNumber, issued.payload.invoice.invoiceNumber);
+    const verificationUrl = new URL(issued.payload.invoice.verification.verificationUrl);
+    const verifiedInvoice = await fetch(base + verificationUrl.pathname + verificationUrl.search, { signal: AbortSignal.timeout(10_000) });
+    assert.equal(verifiedInvoice.status, 200);
+    assert.match(await verifiedInvoice.text(), new RegExp(issued.payload.invoice.invoiceNumber));
 
     // Manual receipts are only simulated in the disposable CI database.
     const receipts = await Promise.all([
