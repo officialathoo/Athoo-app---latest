@@ -168,11 +168,15 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
     const availability = await apiRequest("/providers/availability", { ...provider, method: "PATCH", body: { isAvailable: true } });
     assert.equal(availability.status, 200, JSON.stringify(availability.payload));
 
+    const discovery = await apiRequest(`/providers/${providerId}`, customer);
+    assert.equal(discovery.status, 200, JSON.stringify(discovery.payload));
+    const nextDate = dateAfter(2);
+    const scheduledDate = new Date(`${nextDate}T12:00:00Z`).getUTCDay() === 0 ? dateAfter(3) : nextDate;
     const bookingInput = {
       providerId, clientRequestId: "journey-booking-one", service: "Cleaning",
       address: "CI service address, Islamabad", locationCity: "Islamabad", locationArea: "G-8",
       locationCountryCode: "PK", locationSource: "map", locationConfirmedAt: new Date().toISOString(),
-      pickedLat: 33.7, pickedLng: 73.05, scheduledDate: dateAfter(2), scheduledTime: "11:00 AM",
+      pickedLat: 33.7, pickedLng: 73.05, scheduledDate, scheduledTime: "11:00 AM",
       price: 600, visitCharge: 100,
     };
     const booked = await apiRequest("/bookings", { ...customer, body: bookingInput });
