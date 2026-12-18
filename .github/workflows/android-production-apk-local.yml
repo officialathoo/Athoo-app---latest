@@ -89,6 +89,19 @@ jobs:
           printf 'EAS_PROJECT_ID=%s\n' "$EAS_PROJECT_ID" >> "$GITHUB_ENV"
           node -e 'const a=require("./app.config.js").expo;if(a.android.package!=="com.athoo26436.athooapp" || a.extra.API_BASE_URL!==process.env.EXPO_PUBLIC_API_BASE_URL || a.extra.eas.projectId!==process.env.EAS_PROJECT_ID) process.exit(1);'
           npx --yes eas-cli@21 project:info
+      - name: Load configured Android Firebase client file
+        env:
+          ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_GOOGLE_SERVICES_JSON" ]; then
+            echo "Android Firebase client file is not configured for this build."
+            exit 0
+          fi
+          umask 077
+          config_path="$RUNNER_TEMP/athoo-google-services.json"
+          printf '%s' "$ANDROID_GOOGLE_SERVICES_JSON" > "$config_path"
+          printf 'GOOGLE_SERVICES_JSON=%s\n' "$config_path" >> "$GITHUB_ENV"
       - name: Generate Android sources with the locked Expo toolchain
         working-directory: athoo-app
         run: |
@@ -115,11 +128,11 @@ jobs:
           EAS_LOCAL_BUILD_WORKINGDIR: ${{ runner.temp }}/athoo-eas-local
         run: |
           set -euo pipefail
-          npx --yes eas-cli@21 build --local --platform android --profile production-apk --non-interactive --output "$RUNNER_TEMP/ATHOO-Android-Invoice-Fix.apk"
+          npx --yes eas-cli@21 build --local --platform android --profile production-apk --non-interactive --output "$RUNNER_TEMP/ATHOO-Android-Updated.apk"
       - name: Check release APK and package metadata
         run: |
           set -euo pipefail
-          apk="$RUNNER_TEMP/ATHOO-Android-Invoice-Fix.apk"
+          apk="$RUNNER_TEMP/ATHOO-Android-Updated.apk"
           build_tools="$(find "$ANDROID_HOME/build-tools" -name apksigner -printf '%h\n' | sort -V | tail -n1)"
           "$build_tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/athoo-apk-signature.txt"
           if grep -Eiq 'CN=Android Debug|fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c' "$RUNNER_TEMP/athoo-apk-signature.txt"; then
@@ -135,11 +148,12 @@ jobs:
               assert b"https://athoo-api.onrender.com" in bundle
               assert b"The image session changed." in bundle
               assert b"Road route unavailable" in bundle
+              assert b"Awaiting invoice" in bundle
               assert b"athoo-android-verification.onrender.com" not in bundle
           PY
           sha256sum "$apk"
       - uses: actions/upload-artifact@v6
         with:
-          name: ATHOO-Android-Invoice-Fix
-          path: ${{ runner.temp }}/ATHOO-Android-Invoice-Fix.apk
+          name: ATHOO-Android-Updated
+          path: ${{ runner.temp }}/ATHOO-Android-Updated.apk
           if-no-files-found: error
