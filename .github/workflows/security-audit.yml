@@ -1,7 +1,7 @@
 name: ATHOO Security Audit
 on:
   push:
-    branches: [audit/security-verification-v2.2]
+    branches: [audit/security-verification-v2.2, audit/customer-provider-journey]
   workflow_dispatch:
 permissions:
   contents: read

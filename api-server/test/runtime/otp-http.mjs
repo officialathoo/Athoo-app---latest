@@ -68,10 +68,10 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
   assert.equal(deepHealth.checks.database.ok, true);
   assert.equal(Object.hasOwn(deepHealth.checks.queue, "handlers"), false);
 
-  async function request(path, body) {
+  async function request(path, body, device = "isolated-registration-client") {
     const response = await fetch(`${base}/api/auth/${path}`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-forwarded-proto": "https" },
+      headers: { "content-type": "application/json", "x-forwarded-proto": "https", "x-athoo-device-id": device },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(10_000),
     });
@@ -132,6 +132,122 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
     });
     return { status: response.status, headers: response.headers, payload: await response.json() };
   }
+
+  await t.test("customer and provider complete a booking through public API actions", async () => {
+    const providerDevice = "isolated-journey-provider-device";
+    const customer = { token: registration.token, device: "isolated-registration-client" };
+    const signup = { phone: "03000000241", purpose: "registration", role: "provider" };
+    const [sendStatus] = await request("send-otp", signup);
+    assert.equal(sendStatus, 200);
+    const otp = deliveredMessage?.text.match(/\b[0-9]{4}\b/)?.[0];
+    assert.ok(otp);
+    const [verifyStatus, verified] = await request("verify-otp", { ...signup, code: otp });
+    assert.equal(verifyStatus, 200);
+    const dateAfter = (days) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+    const [signupStatus, signedProvider] = await request("register", {
+      name: "CI Journey Provider", phone: signup.phone, role: "provider",
+      registrationToken: verified.registrationToken, termsAccepted: true, privacyAccepted: true,
+      password: fixturePassword, fatherName: "CI Fixture", cnicNumber: "0000100000241",
+      cnicLifetime: true, policeIssuedAt: dateAfter(-2), policeExpiresAt: dateAfter(30),
+      services: ["Cleaning"], ratePerHour: 600,
+    });
+    assert.equal(signupStatus, 200, JSON.stringify(signedProvider));
+    assert.equal(signedProvider.user.isAvailable, false);
+    const providerId = signedProvider.user.id;
+    // External identity-document review is a separate flow. Seed the approved
+    // decision in the isolated database before exercising provider availability.
+    await database.query(
+      "UPDATE users SET verification_status = 'approved', is_verified = true, latitude = '33.70', longitude = '73.05' WHERE id = $1",
+      [providerId],
+    );
+    const signed = await apiRequest("/auth/login", {
+      device: providerDevice, body: { identifier: signup.phone, password: fixturePassword, role: "provider" },
+    });
+    assert.equal(signed.status, 200, JSON.stringify(signed.payload));
+    const provider = { token: signed.payload.token, device: providerDevice };
+    const availability = await apiRequest("/providers/availability", { ...provider, method: "PATCH", body: { isAvailable: true } });
+    assert.equal(availability.status, 200, JSON.stringify(availability.payload));
+
+    const bookingInput = {
+      providerId, clientRequestId: "journey-booking-one", service: "Cleaning",
+      address: "CI service address, Islamabad", locationCity: "Islamabad", locationArea: "G-8",
+      locationCountryCode: "PK", locationSource: "map", locationConfirmedAt: new Date().toISOString(),
+      pickedLat: 33.7, pickedLng: 73.05, scheduledDate: dateAfter(2), scheduledTime: "11:00 AM",
+      price: 600, visitCharge: 100,
+    };
+    const booked = await apiRequest("/bookings", { ...customer, body: bookingInput });
+    assert.ok([200, 201].includes(booked.status), JSON.stringify(booked.payload));
+    const id = booked.payload.booking.id;
+    const job = `/bookings/${id}`;
+    const repeated = await apiRequest("/bookings", { ...customer, body: bookingInput });
+    assert.equal(repeated.payload.booking.id, id);
+    assert.equal(repeated.payload.duplicate, true);
+    const accepted = await apiRequest(`${job}/status`, { ...provider, method: "PATCH", body: { status: "accepted" } });
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.payload));
+    assert.equal(accepted.payload.booking.status, "accepted");
+    const open = await apiRequest("/chat", { ...customer, body: { otherUserId: providerId, bookingId: id } });
+    assert.ok([200, 201].includes(open.status), JSON.stringify(open.payload));
+    const messages = `/chat/${open.payload.chat.id}/messages`;
+    const message = { text: "CI journey message", clientMessageId: "journey-text-one" };
+    const sent = await apiRequest(messages, { ...customer, body: message });
+    assert.ok([200, 201].includes(sent.status), JSON.stringify(sent.payload));
+    assert.equal((await apiRequest(messages, { ...customer, body: message })).payload.duplicate, true);
+    await database.query(
+      `INSERT INTO messages (id, chat_id, sender_id, sender_name, text, created_at)
+       SELECT 'journey-history-' || i, $1, $2, 'CI Fixture', 'CI older message',
+              (now() AT TIME ZONE 'UTC') - (i || ' minutes')::interval
+       FROM generate_series(1, 55) i`,
+      [open.payload.chat.id, registration.user.id],
+    );
+    const inbox = await apiRequest(messages, provider);
+    assert.equal(inbox.status, 200);
+    assert.equal(inbox.payload.messages.length, 50);
+    assert.equal(inbox.payload.messages.at(-1).id, sent.payload.message.id);
+
+    const arrived = await apiRequest(`${job}/arrived`, { ...provider, body: { latitude: 33.7, longitude: 73.05, accuracy: 15 } });
+    assert.equal(arrived.status, 200, JSON.stringify(arrived.payload));
+    assert.ok(arrived.payload.booking.providerArrivedAt);
+    const customerBooking = await apiRequest(job, customer);
+    const start = customerBooking.payload.booking.startPin;
+    assert.match(start, /^\d{4}$/);
+    assert.ok(!(await apiRequest(job, provider)).payload.booking.startPin);
+    const started = await apiRequest(`${job}/verify-start-pin`, { ...provider, body: { pin: start } });
+    assert.equal(started.status, 200, JSON.stringify(started.payload));
+    assert.equal(started.payload.booking.status, "in_progress");
+    assert.equal((await apiRequest(job, customer)).payload.booking.jobStartedAt, started.payload.booking.jobStartedAt);
+    assert.equal((await apiRequest(`${job}/generate-complete-pin`, { ...provider, body: {} })).status, 200);
+    const complete = (await apiRequest(job, customer)).payload.booking.completePin;
+    assert.match(complete, /^\d{4}$/);
+    const finished = await apiRequest(`${job}/verify-complete-pin`, { ...provider, body: { pin: complete } });
+    assert.equal(finished.status, 200, JSON.stringify(finished.payload));
+    assert.equal(finished.payload.booking.status, "completed");
+
+    const invoicePath = `/invoices/booking/${id}`;
+    const issued = await apiRequest(invoicePath, customer);
+    assert.equal(issued.status, 200, JSON.stringify(issued.payload));
+    assert.match(issued.payload.invoice.verification.qrCodeDataUri, /^data:image\/svg\+xml;base64,/);
+    assert.equal((await apiRequest(invoicePath, provider)).payload.invoice.invoiceNumber, issued.payload.invoice.invoiceNumber);
+
+    // Manual receipts are only simulated in the disposable CI database.
+    const receipts = await Promise.all([
+      apiRequest(`${job}/mark-paid`, { ...customer, body: {} }),
+      apiRequest(`${job}/mark-received`, { ...provider, body: {} }),
+      apiRequest(`${job}/mark-received`, { ...provider, body: {} }),
+    ]);
+    assert.deepEqual(receipts.map(receipt => receipt.status), [200, 200, 200]);
+    const settled = (await apiRequest(job, customer)).payload.booking;
+    assert.equal(settled.paymentStatus, "received");
+    assert.ok(settled.paidAt && settled.receivedAt);
+    assert.equal((await apiRequest(invoicePath, customer)).payload.invoice.status, "paid");
+
+    const reviewed = await apiRequest(`${job}/rate`, {
+      ...customer, method: "PATCH", body: { rating: 5, review: "CI journey review" },
+    });
+    assert.equal(reviewed.status, 200, JSON.stringify(reviewed.payload));
+    const reviews = await apiRequest(`/providers/${providerId}/reviews`);
+    assert.equal(reviews.status, 200);
+    assert.equal(reviews.payload.reviews.filter(review => review.review === "CI journey review").length, 1);
+  });
 
   await t.test("an overdue provider can submit a receipt and regain access only after approval", async () => {
     const proof = `/objects/uploads/private/${providerId}/2026-12-15/fixture-commission-payment-receipt.png`;

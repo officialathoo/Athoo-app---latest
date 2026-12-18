@@ -2,7 +2,7 @@ import { parsePlainText } from "../lib/contentSecurity";
 import crypto from "crypto";
 import { Router } from "express";
 import type { Response } from "express";
-import { and, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { bookingsTable, chatsTable, messagesTable, usersTable } from "@workspace/db/schema";
 import { logger } from "../lib/logger";
@@ -172,7 +172,10 @@ router.get("/:chatId/messages", requireAuth, async (req: AuthRequest, res: Respo
       if (Number.isNaN(sinceDate.getTime())) return res.status(400).json({ error: "Invalid since timestamp" });
       whereCondition = and(whereCondition, sql`${messagesTable.createdAt} > ${sinceDate}`);
     }
-    const messages = await db.select().from(messagesTable).where(whereCondition).orderBy(messagesTable.createdAt).limit(limitNum);
+    const order = req.query.since ? asc : desc;
+    const messages = await db.select().from(messagesTable).where(whereCondition)
+      .orderBy(order(messagesTable.createdAt), order(messagesTable.id)).limit(limitNum);
+    if (!req.query.since) messages.reverse();
     return res.json({ messages, chatLocked: chat.isLocked, lockedReason: chat.lockedReason || null });
   } catch (error) {
     logger.error({ err: error }, "messages list error");

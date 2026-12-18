@@ -1681,6 +1681,11 @@ router.post("/:id/mark-paid", requireAuth, async (req: AuthRequest, res: Respons
       return changed;
     });
     if (!updated) {
+      const current = await db.query.bookingsTable.findFirst({ where: eq(bookingsTable.id, booking.id) });
+      if (current && ["paid", "received"].includes(String(current.paymentStatus))) {
+        res.json({ booking: sanitizeBookingForViewer(current as any, req.user!.role, userId), duplicate: true });
+        return;
+      }
       res.status(409).json({ error: "Payment state changed on another device" });
       return;
     }
@@ -1736,7 +1741,7 @@ router.post("/:id/mark-received", requireAuth, async (req: AuthRequest, res: Res
     }
     const updated = await db.transaction(async (tx) => {
       const [changed] = await tx.update(bookingsTable)
-        .set({ paymentStatus: "received", receivedAt: new Date(), paidAt: booking.paidAt || new Date(), updatedAt: new Date() })
+        .set({ paymentStatus: "received", receivedAt: new Date(), paidAt: sql`coalesce(${bookingsTable.paidAt}, now())`, updatedAt: new Date() })
         .where(and(eq(bookingsTable.id, req.params.id as string), eq(bookingsTable.providerId, userId), eq(bookingsTable.status, "completed"), inArray(bookingsTable.paymentStatus, ["pending", "paid"])))
         .returning();
       if (!changed) return null;
@@ -1746,6 +1751,11 @@ router.post("/:id/mark-received", requireAuth, async (req: AuthRequest, res: Res
       return changed;
     });
     if (!updated) {
+      const current = await db.query.bookingsTable.findFirst({ where: eq(bookingsTable.id, booking.id) });
+      if (current?.paymentStatus === "received") {
+        res.json({ booking: sanitizeBookingForViewer(current as any, req.user!.role, userId), duplicate: true });
+        return;
+      }
       res.status(409).json({ error: "Payment state changed on another device" });
       return;
     }
