@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
+import { ActivityIndicator, Platform, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { Video, ResizeMode, type AVPlaybackStatus } from "expo-av";
 import { Icon } from "./Icon";
 import { useTheme } from "@/context/ThemeContext";
@@ -24,7 +24,7 @@ export function VideoPlayer({ uri, style, testID, accessibilityLabel, loadingTes
   const [preparing, setPreparing] = useState(true);
   const [buffering, setBuffering] = useState(false);
   const [error, setError] = useState(false);
-  const [resolvedUri, setResolvedUri] = useState<string | null>(null);
+  const [resolved, setResolved] = useState<{ input: string; source: { uri: string; headers?: Record<string, string> } } | null>(null);
   const containerAccessibilityLabel = accessibilityLabel ?? "Video player";
 
   useEffect(() => {
@@ -33,9 +33,9 @@ export function VideoPlayer({ uri, style, testID, accessibilityLabel, loadingTes
     setError(false);
     setPreparing(true);
     setBuffering(false);
+    setResolved(null);
 
     if (!uri) {
-      setResolvedUri(null);
       setPreparing(false);
       return () => {
         mounted = false;
@@ -43,22 +43,29 @@ export function VideoPlayer({ uri, style, testID, accessibilityLabel, loadingTes
     }
 
     if (uri.startsWith("http") || uri.startsWith("data:") || uri.startsWith("file:")) {
-      setResolvedUri(uri.startsWith("http") ? optimizeCloudinaryVideoUrl(uri) : uri);
+      setResolved({ input: uri, source: { uri: uri.startsWith("http") ? optimizeCloudinaryVideoUrl(uri) : uri } });
       return () => {
         mounted = false;
       };
     }
 
     const base = getPrivateFileUrl(uri);
+    if (!base) {
+      setPreparing(false);
+      setError(true);
+      return;
+    }
     api.createPurposeToken("object-read")
       .then(({ token }) => {
         if (mounted) {
-          setResolvedUri(`${base}?token=${encodeURIComponent(token)}`);
+          const source = Platform.OS === "web"
+            ? { uri: `${base}?token=${encodeURIComponent(token)}` }
+            : { uri: base, headers: { Authorization: `Bearer ${token}` } };
+          setResolved({ input: uri, source });
         }
       })
       .catch(() => {
         if (mounted) {
-          setResolvedUri(null);
           setPreparing(false);
           setBuffering(false);
           setError(true);
@@ -70,7 +77,7 @@ export function VideoPlayer({ uri, style, testID, accessibilityLabel, loadingTes
     };
   }, [uri]);
 
-  const source = useMemo(() => (resolvedUri ? { uri: resolvedUri } : null), [resolvedUri]);
+  const source = resolved?.input === uri ? resolved.source : null;
 
   const handlePlaybackStatusUpdate = useCallback((status: AVPlaybackStatus) => {
     if (!status.isLoaded) {
