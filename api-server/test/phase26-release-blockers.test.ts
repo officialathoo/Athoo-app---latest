@@ -57,7 +57,7 @@ test("payment accounts support verified shared QR uploads and app display", asyn
   const providerPage = await source("athoo-app/app/(provider)/pay-commission.tsx");
   const migration = await source("deploy/migrations/20260720_phase26_release_blockers.sql");
   assert.match(migration, /qr_code_url TEXT/);
-  assert.match(payments, /await isCleanOwnedUploadObjectPath\(normalizedQrCodeUrl, req\.user!\.userId, \["shared"\]\)/);
+  assert.match(payments, /await isCleanOwnedUploadObjectPath\(normalizedQrCodeUrl, req\.user!\.userId, \["shared"\], UPLOADED_IMAGE_TYPES\)/);
   assert.match(adminPage, /Upload QR image/);
   assert.match(adminPage, /uploadFile\(file, "shared"\)/);
   assert.match(providerPage, /PrivateImage objectPath=\{acct\.qrCodeUrl\}/);

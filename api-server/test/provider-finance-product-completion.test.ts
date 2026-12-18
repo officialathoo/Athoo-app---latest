@@ -17,7 +17,7 @@ const admin = fs.readFileSync(new URL("../src/routes/admin.ts", import.meta.url)
   );
   assert.match(
     payments,
-    /normalizedQrCodeUrl && !\(await isCleanOwnedUploadObjectPath\(normalizedQrCodeUrl, req\.user!\.userId, \["shared"\]\)\)/,
+    /normalizedQrCodeUrl && !\(await isCleanOwnedUploadObjectPath\(normalizedQrCodeUrl, req\.user!\.userId, \["shared"\], UPLOADED_IMAGE_TYPES\)\)/,
   );
   assert.doesNotMatch(
     payments,

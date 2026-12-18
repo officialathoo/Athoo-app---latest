@@ -35,6 +35,13 @@ interface Invoice {
   updatedAt: string;
 }
 
+type InvoicePrintSettings = {
+  platformName?: string;
+  supportEmail?: string;
+  supportPhone?: string;
+  invoiceBusiness?: Partial<Record<"name" | "address" | "website" | "instagram" | "facebook" | "x" | "whatsapp", string>>;
+};
+
 const STATUS_OPTIONS = [
   { value: "all", label: "All Statuses" },
   { value: "issued", label: "Issued" },
@@ -129,12 +136,20 @@ export function InvoicesPage() {
   const paged = invoices;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
-  function buildInvoiceHtml(inv: Invoice, qrCodeDataUri: string) {
+  function buildInvoiceHtml(inv: Invoice, qrCodeDataUri: string, settings?: InvoicePrintSettings) {
     const serviceAmount = Number(inv.subtotal || 0);
     const visitCharge = Number(inv.visitCharge || 0);
     const jobNumber = inv.bookingPublicId || inv.bookingId;
     const rate = Number(inv.ratePerHour || 0);
     const duration = Number(inv.durationMinutes || 0);
+    const business = settings?.invoiceBusiness;
+    const brand = business?.name || settings?.platformName || "Athoo";
+    const contacts = [business?.website?.replace(/^https:\/\//i, ""), settings?.supportEmail, settings?.supportPhone]
+      .filter(Boolean).map(escapeHtml).join(" &middot; ");
+    const socials = [
+      ["Instagram", business?.instagram], ["Facebook", business?.facebook], ["X", business?.x], ["WhatsApp", business?.whatsapp],
+    ].filter(([, url]) => Boolean(url)).map(([label, url]) =>
+      `${escapeHtml(label)}: ${escapeHtml(url?.replace(/^https:\/\//i, ""))}`).join(" &middot; ");
     return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Invoice ${escapeHtml(inv.invoiceNumber)}</title>
 <style>
   @page{size:A4;margin:14mm}
@@ -143,7 +158,7 @@ export function InvoicesPage() {
   .page{min-height:265mm;width:100%;display:flex;flex-direction:column}
   .header{display:flex;justify-content:space-between;align-items:flex-start;gap:5mm;border-bottom:2px solid #1a6ee0;padding-bottom:6mm}
   .brand{display:flex;gap:3mm;align-items:center}.logo{width:11mm;height:11mm;object-fit:contain}.brand-name{font-size:19pt;font-weight:700;color:#0b2a5b}
-  .brand-sub,.status,.small,.detail,.label{font-size:9pt;color:#475569}
+  .brand-sub,.status,.small,.detail,.label{font-size:9pt;color:#475569}.business-address{white-space:pre-line;overflow-wrap:anywhere;max-width:80mm}
   .meta-group{display:flex;gap:5mm}.meta{text-align:right}.title{font-size:16pt;font-weight:700;color:#0b2a5b}.number{font-weight:700}
   .qr{width:27mm;text-align:center;font-size:8pt;color:#475569}.qr img{width:27mm;height:27mm;display:block}
   .refs,.parties,.finance{display:grid;grid-template-columns:repeat(2,1fr);gap:4mm 7mm;margin:6mm 0}
@@ -151,12 +166,12 @@ export function InvoicesPage() {
   table{width:100%;border-collapse:collapse;break-inside:avoid}
   th,td{padding:3.5mm 2.5mm;border-bottom:1px solid #cbd5e1;text-align:left}.amount{text-align:right;white-space:nowrap}
   th{background:#f1f5f9;color:#0b2a5b;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-  .total td{border-top:2px solid #0b2a5b;color:#0b2a5b;font-size:12pt;font-weight:700}.footer{margin-top:auto;border-top:1px solid #cbd5e1;padding-top:5mm;font-size:9pt;color:#475569}
+  .total td{border-top:2px solid #0b2a5b;color:#0b2a5b;font-size:12pt;font-weight:700}.footer{margin-top:auto;border-top:1px solid #cbd5e1;padding-top:5mm;font-size:9pt;color:#475569;overflow-wrap:anywhere}.footer div{margin-top:1mm}
   .header,.refs,.parties,.finance,.footer{break-inside:avoid}
   @media screen{.page{max-width:182mm;padding:6mm;margin:0 auto}}
 
 </style></head><body><main class="page">
-<header class="header"><div class="brand"><img class="logo" src="${escapeHtml(`${window.location.origin}/logo.png`)}" alt="Athoo logo"><div><div class="brand-name">ATHOO</div><div class="brand-sub">Home Services · Pakistan</div></div></div><div class="meta-group"><div class="meta"><div class="title">INVOICE</div><div class="number">${escapeHtml(inv.invoiceNumber)}</div><div class="status">${escapeHtml(inv.status)}</div></div><div class="qr"><img src="${escapeHtml(qrCodeDataUri)}" alt="Invoice verification QR">Scan to verify</div></div></header>
+<header class="header"><div class="brand"><img class="logo" src="${escapeHtml(`${window.location.origin}/logo.png`)}" alt="Athoo logo"><div><div class="brand-name">${escapeHtml(brand)}</div><div class="brand-sub">Home Services · Pakistan</div>${business?.address ? `<div class="detail business-address">${escapeHtml(business.address)}</div>` : ""}</div></div><div class="meta-group"><div class="meta"><div class="title">INVOICE</div><div class="number">${escapeHtml(inv.invoiceNumber)}</div><div class="status">${escapeHtml(inv.status)}</div></div><div class="qr"><img src="${escapeHtml(qrCodeDataUri)}" alt="Invoice verification QR">Scan to verify</div></div></header>
 <section class="body">
 <div class="refs"><div class="ref"><div class="label">Job number</div><div class="value">${escapeHtml(jobNumber)}</div></div><div class="ref"><div class="label">Issued</div><div class="value">${escapeHtml(formatDate(inv.createdAt))}</div></div><div class="ref"><div class="label">Completed</div><div class="value">${escapeHtml(inv.jobCompletedAt ? formatDate(inv.jobCompletedAt) : `${inv.scheduledDate} ${inv.scheduledTime}`)}</div></div></div>
 <div class="parties"><div class="party"><div class="label">Customer</div><strong>${escapeHtml(inv.customerName)}</strong><div class="detail">${escapeHtml(inv.address || "—")}</div></div><div class="party"><div class="label">Provider</div><strong>${escapeHtml(inv.providerName)}</strong><div class="detail">${escapeHtml(inv.service.replace(/_/g, " "))}</div></div></div>
@@ -166,15 +181,16 @@ ${visitCharge > 0 ? `<tr><td>Visit / travelling charge</td><td class="amount">Rs
 ${inv.discountAmount > 0 ? `<tr><td>Discount</td><td class="amount">−Rs. ${inv.discountAmount.toLocaleString()}</td></tr>` : ""}
 <tr class="total"><td>TOTAL</td><td class="amount">Rs. ${Number(inv.totalAmount || 0).toLocaleString()}</td></tr></tbody></table>
 <div class="finance"><div class="ref"><div class="label">Athoo commission</div><div class="value">Rs. ${Number(inv.commissionAmount || 0).toLocaleString()}</div></div><div class="ref"><div class="label">Provider amount</div><div class="value">Rs. ${Number(inv.providerAmount || 0).toLocaleString()}</div></div></div>
-</section><footer class="footer">Electronically issued by Athoo.</footer></main></body></html>`;
+</section><footer class="footer">Electronically issued.${contacts ? `<div>${contacts}</div>` : ""}${socials ? `<div>${socials}</div>` : ""}</footer></main></body></html>`;
   }
 
   async function printInvoice(inv: Invoice) {
     setPrinting(true);
     try {
-      const { verification } = await api<{ verification: { qrCodeDataUri: string } }>(
-        `/api/admin/invoices/${encodeURIComponent(inv.id)}/verification`,
-      );
+      const [{ verification }, publicSettings] = await Promise.all([
+        api<{ verification: { qrCodeDataUri: string } }>(`/api/admin/invoices/${encodeURIComponent(inv.id)}/verification`),
+        api<{ settings: InvoicePrintSettings }>("/api/settings/public").catch(() => undefined),
+      ]);
       if (!/^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/.test(verification?.qrCodeDataUri ?? "")) {
         throw new Error("The invoice verification QR is unavailable.");
       }
@@ -183,7 +199,7 @@ ${inv.discountAmount > 0 ? `<tr><td>Discount</td><td class="amount">−Rs. ${inv
       Object.assign(frame.style, {
         position: "fixed", right: "0", bottom: "0", width: "0", height: "0", border: "0",
       });
-      frame.srcdoc = buildInvoiceHtml(inv, verification.qrCodeDataUri);
+      frame.srcdoc = buildInvoiceHtml(inv, verification.qrCodeDataUri, publicSettings?.settings);
       frame.onload = () => {
         frame.contentWindow?.focus();
         frame.contentWindow?.print();

@@ -114,9 +114,21 @@ async function resolveInvoiceRecord(
   }
 }
 
+type InvoicePrintSettings = {
+  platformName?: string;
+  supportEmail?: string;
+  supportPhone?: string;
+  invoiceBusiness?: Partial<Record<"name" | "address" | "website" | "instagram" | "facebook" | "x" | "whatsapp", string>>;
+};
+
+async function loadPrintSettings(): Promise<InvoicePrintSettings | undefined> {
+  return api.getPublicSettings().then(response => response.settings).catch(() => undefined);
+}
+
 export function buildHtml(
   b: InvoiceBookingLike,
   role: "customer" | "provider",
+  settings?: InvoicePrintSettings,
 ): string {
   const no = fallbackInvoiceNo(b);
   const service = b.service || b.serviceLabel || "Service";
@@ -165,8 +177,18 @@ export function buildHtml(
     ratePerHour > 0 ? `${money(ratePerHour)} / hour` : "",
     durationMinutes > 0 ? `${durationMinutes} min` : "",
   ].filter(Boolean).join(" · ");
-  const contacts = [invoiceConfig.contacts.websiteDisplay, invoiceConfig.contacts.email, invoiceConfig.contacts.phoneDisplay]
-    .filter(Boolean).map(esc).join(" &middot; ");
+  const business = settings?.invoiceBusiness;
+  const brandName = business?.name || settings?.platformName || invoiceConfig.brandName;
+  const contacts = [
+    business ? business.website?.replace(/^https:\/\//i, "") : invoiceConfig.contacts.websiteDisplay,
+    settings?.supportEmail ?? invoiceConfig.contacts.email,
+    settings?.supportPhone ?? invoiceConfig.contacts.phoneDisplay,
+  ].filter(Boolean).map(esc).join(" &middot; ");
+  const social = (business ? [
+    ["Instagram", business.instagram], ["Facebook", business.facebook], ["X", business.x], ["WhatsApp", business.whatsapp],
+  ] : invoiceConfig.socialLinks.map(link => [link.label, link.url]))
+    .filter(([, url]) => Boolean(url))
+    .map(([label, url]) => `${esc(label)}: ${esc(url?.replace(/^https:\/\//i, ""))}`).join(" &middot; ");
   const qrBlock = isVerifiedInvoice
     ? `<div class="verification">${invoiceQr}<span>Scan to verify</span></div>`
     : "";
@@ -180,7 +202,7 @@ export function buildHtml(
 html,body{margin:0;padding:0;background:#fff;color:${colors.text};font-family:Arial,Helvetica,sans-serif;font-size:10pt;line-height:1.45}
 .page{width:100%;min-height:265mm;display:flex;flex-direction:column}
 .header{display:flex;align-items:flex-start;justify-content:space-between;gap:6mm;padding-bottom:6mm;border-bottom:2px solid ${colors.primary};break-inside:avoid}
-.brand{display:flex;align-items:center;gap:3mm;min-width:0}.brand img{width:11mm;height:11mm;object-fit:contain}.brand strong{display:block;font-size:19pt;line-height:1.12;color:${colors.navy}}.brand small{color:${colors.textSecondary}}
+.brand{display:flex;align-items:center;gap:3mm;min-width:0}.brand img{width:11mm;height:11mm;object-fit:contain}.brand strong{display:block;font-size:19pt;line-height:1.12;color:${colors.navy}}.brand small{color:${colors.textSecondary}}.business-address{white-space:pre-line;overflow-wrap:anywhere;max-width:80mm;margin-top:1.5mm}
 .invoice-meta{display:flex;gap:5mm;align-items:flex-start;text-align:right}.invoice-meta h1{margin:0 0 1mm;font-size:16pt;color:${colors.navy};line-height:1.2}
 .invoice-meta p{margin:1mm 0}.invoice-meta .number{font-weight:700;overflow-wrap:anywhere}.status{font-size:9pt;color:${colors.textSecondary}}
 .verification{flex:none;text-align:center;font-size:8pt;color:${colors.textSecondary}}.verification svg{display:block;width:27mm;height:27mm}
@@ -190,13 +212,13 @@ table{width:100%;border-collapse:collapse;margin-top:2mm;break-inside:avoid}th,t
 .amount{text-align:right;white-space:nowrap}.muted{font-size:9pt;color:${colors.textSecondary};margin-top:1mm}
 .totals{align-self:flex-end;width:84mm;max-width:100%;margin-top:5mm;break-inside:avoid}.total-line,.provider-statement>div{display:flex;justify-content:space-between;gap:4mm;padding:2mm 0}.grand-total{border-top:2px solid ${colors.navy};font-size:12pt;color:${colors.navy}}
 .provider-statement{margin-top:7mm;padding-top:4mm;border-top:1px solid ${colors.border};break-inside:avoid}.provider-net{font-weight:700;color:${colors.navy}}
-.footer{margin-top:auto;padding-top:5mm;border-top:1px solid ${colors.border};color:${colors.textSecondary};font-size:9pt;break-inside:avoid}.footer p{margin:0 0 2mm}
+.footer{margin-top:auto;padding-top:5mm;border-top:1px solid ${colors.border};color:${colors.textSecondary};font-size:9pt;break-inside:avoid}.footer p{margin:0 0 2mm;overflow-wrap:anywhere}
 @media screen{.page{max-width:182mm;margin:0 auto;padding:6mm}.invoice-meta{flex-wrap:wrap;justify-content:flex-end}}
 @media screen and (max-width:560px){.header,.invoice-meta{flex-wrap:wrap}.invoice-meta{text-align:left;justify-content:flex-start}.page{min-height:0}}
 </style>
 </head><body><main class="page">
   <header class="header">
-    <div class="brand"><img src="${invoiceLogoDataUri}" alt=""><div><strong>${esc(invoiceConfig.brandName)}</strong><small>${esc(invoiceConfig.descriptor)}</small></div></div>
+    <div class="brand"><img src="${invoiceLogoDataUri}" alt=""><div><strong>${esc(brandName)}</strong><small>${esc(invoiceConfig.descriptor)}</small>${business?.address ? `<div class="muted business-address">${esc(business.address)}</div>` : ""}</div></div>
     <div class="invoice-meta">
       <div><h1>${documentTitle}</h1><p class="number">${esc(no)}</p><p>${isVerifiedInvoice ? "Issued" : "Date"}: ${esc(fmtDate(b.createdAt))}</p><p class="status">${esc(badge)}</p></div>
       ${qrBlock}
@@ -220,8 +242,9 @@ table{width:100%;border-collapse:collapse;margin-top:2mm;break-inside:avoid}th,t
   </section>
   ${providerStatement}
   <footer class="footer">
-    ${isVerifiedInvoice ? "<p>Electronically issued by Athoo.</p>" : "<p>Booking summary. The signed invoice is awaiting issuance.</p>"}
+    ${isVerifiedInvoice ? "<p>Electronically issued.</p>" : "<p>Booking summary. The signed invoice is awaiting issuance.</p>"}
     ${contacts ? `<p>${contacts}</p>` : ""}
+    ${social ? `<p>${social}</p>` : ""}
   </footer>
 </main></body></html>`;
 }
@@ -247,9 +270,9 @@ async function createInvoicePdf(
   booking: InvoiceBookingLike,
   role: "customer" | "provider",
 ): Promise<{ uri: string; invoiceNumber: string }> {
-  const resolved = await resolveInvoiceRecord(booking);
+  const [resolved, settings] = await Promise.all([resolveInvoiceRecord(booking), loadPrintSettings()]);
   const invoiceNumber = fallbackInvoiceNo(resolved);
-  const html = buildHtml(resolved, role);
+  const html = buildHtml(resolved, role, settings);
 
 
   let uri: string;
@@ -356,8 +379,8 @@ async function runInvoiceFileAction(
 
       printWindow.opener = null;
       try {
-        const resolved = await resolveInvoiceRecord(booking);
-        printWindow.document.write(buildHtml(resolved, role));
+        const [resolved, settings] = await Promise.all([resolveInvoiceRecord(booking), loadPrintSettings()]);
+        printWindow.document.write(buildHtml(resolved, role, settings));
         printWindow.document.close();
         printWindow.focus();
         printWindow.print();

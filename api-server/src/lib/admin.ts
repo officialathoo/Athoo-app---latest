@@ -1,3 +1,4 @@
+import { EMPTY_INVOICE_BUSINESS, parseInvoiceBusiness, type InvoiceBusiness } from "../domain/invoiceBusiness";
 import { currentCommissionLimit, type CommissionLimitChange } from "../domain/commissionDeadline";
 import crypto from "crypto";
 import { db } from "@workspace/db";
@@ -26,6 +27,7 @@ export type PlatformSettings = {
   platformName: string;
   supportPhone: string;
   supportEmail: string;
+  invoiceBusiness: InvoiceBusiness;
   maintenanceMode: boolean;
   defaultVisitCharge: number;
   maxBookingsPerDay: number;
@@ -87,6 +89,7 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   platformName: "Athoo",
   supportPhone: "+92 339 0051068",
   supportEmail: "support@athoo.pk",
+  invoiceBusiness: EMPTY_INVOICE_BUSINESS,
   maintenanceMode: false,
   defaultVisitCharge: 200,
   maxBookingsPerDay: 10,
@@ -179,6 +182,7 @@ export async function getPlatformSettings({ fresh = false, reader = db }: {
     platformName: str("platformName", DEFAULT_PLATFORM_SETTINGS.platformName),
     supportPhone: str("supportPhone", DEFAULT_PLATFORM_SETTINGS.supportPhone),
     supportEmail: str("supportEmail", DEFAULT_PLATFORM_SETTINGS.supportEmail),
+    invoiceBusiness: parseInvoiceBusiness(v.invoiceBusiness) ?? EMPTY_INVOICE_BUSINESS,
     maintenanceMode: bool("maintenanceMode", DEFAULT_PLATFORM_SETTINGS.maintenanceMode),
     defaultVisitCharge: num("defaultVisitCharge", DEFAULT_PLATFORM_SETTINGS.defaultVisitCharge),
     maxBookingsPerDay: num("maxBookingsPerDay", DEFAULT_PLATFORM_SETTINGS.maxBookingsPerDay),
@@ -345,6 +349,11 @@ export async function savePlatformSettings(input: Partial<PlatformSettings>): Pr
     }
   }
 
+  const invoiceBusiness = input.invoiceBusiness === undefined
+    ? current.invoiceBusiness
+    : parseInvoiceBusiness(input.invoiceBusiness, current.invoiceBusiness);
+  if (!invoiceBusiness) throw new PlatformSettingsValidationError("Enter valid invoice details and HTTPS links for the selected website or social network.");
+
   const next: PlatformSettings = {
     commissionRate: takeNum("commissionRate"),
     defaultCommissionLimit: limitChanged ? requestedLimit! : current.defaultCommissionLimit,
@@ -353,6 +362,7 @@ export async function savePlatformSettings(input: Partial<PlatformSettings>): Pr
     platformName: takeStr("platformName"),
     supportPhone: takeStr("supportPhone"),
     supportEmail: takeStr("supportEmail"),
+    invoiceBusiness,
     maintenanceMode: takeBool("maintenanceMode"),
     defaultVisitCharge: takeNum("defaultVisitCharge"),
     maxBookingsPerDay: takeNum("maxBookingsPerDay"),

@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
 import { Loader2, Plus, Pencil, Trash2, X, Building2, ImagePlus } from "lucide-react";
+import { usePermissions } from "@/hooks/usePermissions";
 import { uploadFile } from "@/lib/storage";
 import { StorageImage } from "@/components/ui/StorageImage";
 
@@ -21,12 +22,14 @@ type Account = {
 
 export function PaymentAccountsPage() {
   const qc = useQueryClient();
+  const { hasPermission } = usePermissions();
+  const canWrite = hasPermission("finance.write");
   const { toast } = useToast();
   const [editing, setEditing] = useState<Account | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["admin", "payment-accounts"],
     queryFn: () => api<{ accounts: Account[] }>("/api/admin/payments/accounts"),
   });
@@ -47,9 +50,10 @@ export function PaymentAccountsPage() {
   });
 
   const remove = useMutation({
-    mutationFn: (id: string) => api(`/api/admin/payments/accounts/${encodeURIComponent(id)}`, { method: "DELETE" }),
-    onSuccess: () => {
+    mutationFn: (id: string) => api<{ outcome: "deleted" | "deactivated" }>(`/api/admin/payments/accounts/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    onSuccess: (result) => {
       setConfirmDeleteId(null);
+      toast({ title: result.outcome === "deactivated" ? "Archived. Existing payment history is preserved." : "Payment account deleted." });
       qc.invalidateQueries({ queryKey: ["admin", "payment-accounts"] });
     },
     onError: (error: Error) => toast({ title: "Could not remove account", description: error.message, variant: "destructive" }),
@@ -64,13 +68,14 @@ export function PaymentAccountsPage() {
           <h1 className="text-2xl font-semibold text-slate-900">Payment Accounts</h1>
           <p className="text-sm text-slate-500">Bank, JazzCash and Easypaisa accounts where providers send commission payments.</p>
         </div>
-        <button onClick={() => { setEditing(null); setShowForm(true); }} className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium">
+        <button disabled={!canWrite} onClick={() => { setEditing(null); setShowForm(true); }} className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium">
           <Plus size={16} /> New account
         </button>
       </div>
 
-      {showForm && (
+      {showForm && canWrite && (
         <AccountForm
+          key={editing?.id ?? "new"}
           initial={editing}
           onCancel={() => { setShowForm(false); setEditing(null); }}
           onSave={(p) => save.mutate({ ...p, id: editing?.id })}
@@ -81,6 +86,11 @@ export function PaymentAccountsPage() {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {isLoading ? (
           <div className="col-span-full flex items-center justify-center py-16"><Loader2 className="animate-spin text-slate-400" /></div>
+        ) : isError ? (
+          <div className="col-span-full rounded-xl border bg-white p-6 text-center text-sm text-red-700">
+            <p>{error.message || "Unable to load payment accounts."}</p>
+            <button type="button" onClick={() => void refetch()} className="mt-2 font-semibold text-blue-700">Try again</button>
+          </div>
         ) : accounts.length === 0 ? (
           <div className="col-span-full bg-white border border-slate-200 rounded-xl p-10 text-center text-slate-500">
             No payment accounts yet.
@@ -103,14 +113,14 @@ export function PaymentAccountsPage() {
                 </div>
               </div>
               <div className="flex items-center gap-1">
-                <button onClick={() => { setEditing(a); setShowForm(true); }} className="p-2 text-slate-500 hover:bg-slate-100 rounded-lg"><Pencil size={16} /></button>
+                <button disabled={!canWrite} onClick={() => { setEditing(a); setShowForm(true); }} className="p-2 text-slate-500 hover:bg-slate-100 rounded-lg"><Pencil size={16} /></button>
                 {confirmDeleteId === a.id ? (
                   <span className="inline-flex items-center gap-1">
                     <button onClick={() => remove.mutate(a.id)} disabled={remove.isPending} className="px-2 py-1 text-xs bg-red-600 text-white rounded-lg hover:bg-red-700">Confirm</button>
                     <button onClick={() => setConfirmDeleteId(null)} className="px-2 py-1 text-xs text-slate-500 hover:bg-slate-100 rounded-lg">Cancel</button>
                   </span>
                 ) : (
-                  <button onClick={() => setConfirmDeleteId(a.id)} className="p-2 text-red-500 hover:bg-red-50 rounded-lg"><Trash2 size={16} /></button>
+                  <button disabled={!canWrite} onClick={() => setConfirmDeleteId(a.id)} className="p-2 text-red-500 hover:bg-red-50 rounded-lg"><Trash2 size={16} /></button>
                 )}
               </div>
             </div>
@@ -192,7 +202,7 @@ function AccountForm({ initial, onCancel, onSave, saving }: { initial: Account |
         <button onClick={onCancel} className="px-4 py-2 text-sm text-slate-700 hover:bg-slate-100 rounded-lg">Cancel</button>
         <button
           disabled={saving || uploadingQr || !label.trim() || !accountTitle.trim() || !accountNumber.trim()}
-          onClick={() => onSave({ label, bankName: bankName || null, accountTitle, accountNumber, iban: iban || null, instructions: instructions || null, qrCodeUrl, isActive, sortOrder: Number(sortOrder) || 0 })}
+          onClick={() => onSave({ label, bankName: bankName || null, accountTitle, accountNumber, iban: iban || null, instructions: instructions || null, ...(qrCodeUrl !== (initial?.qrCodeUrl ?? null) ? { qrCodeUrl } : {}), isActive, sortOrder: Number(sortOrder) || 0 })}
           className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm rounded-lg inline-flex items-center gap-2"
         >
           {saving && <Loader2 size={14} className="animate-spin" />} Save

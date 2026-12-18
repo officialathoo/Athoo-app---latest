@@ -268,6 +268,45 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
     assert.equal(reviews.payload.reviews.filter(review => review.review === "CI journey review").length, 1);
   });
 
+  await t.test("admins update public invoice details and remove unused payment accounts", async () => {
+    const device = "isolated-admin-device";
+    const admin = await apiRequest("/auth/admin-login", {
+      device, body: { identifier: "03000000007", password: fixturePassword },
+    });
+    assert.equal(admin.status, 200);
+    const auth = { device, token: admin.payload.token };
+    const invoiceBusiness = {
+      name: "Athoo Fixture", address: "12 Fixture Business Road, Islamabad",
+      website: "https://athoo.pk", instagram: "https://instagram.com/athoo_fixture",
+    };
+    const saveSettings = body => apiRequest("/admin/settings", { ...auth, method: "PATCH", body });
+    assert.equal((await saveSettings({ invoiceBusiness: { instagram: "https://example.org/profile" } })).status, 400);
+    const saved = await saveSettings({ invoiceBusiness });
+    assert.equal(saved.status, 200, JSON.stringify(saved.payload));
+    const visible = await apiRequest("/settings/public");
+    assert.equal(visible.payload.settings.invoiceBusiness.address, invoiceBusiness.address);
+    assert.equal(visible.payload.settings.invoiceBusiness.instagram, invoiceBusiness.instagram);
+    assert.equal((await saveSettings({ invoiceBusiness: { instagram: "" } })).status, 200);
+    assert.equal((await apiRequest("/settings/public")).payload.settings.invoiceBusiness.instagram, "");
+
+    const body = { label: "CI unused payment account", accountTitle: "CI only", accountNumber: "0000", isActive: false };
+    const created = await apiRequest("/admin/payments/accounts", { ...auth, body });
+    assert.equal(created.status, 201, JSON.stringify(created.payload));
+    const accountId = created.payload.account.id;
+    const accountPath = `/admin/payments/accounts/${accountId}`;
+    const existingQr = "/objects/uploads/shared/fixture-original-editor/2026-12-18/qr.png";
+    await database.query("UPDATE payment_accounts SET qr_code_url = $1 WHERE id = $2", [existingQr, accountId]);
+    const edited = await apiRequest(accountPath, { ...auth, method: "PATCH", body: { label: "Updated CI account", qrCodeUrl: existingQr } });
+    assert.equal(edited.status, 200, JSON.stringify(edited.payload));
+    assert.equal(edited.payload.account.label, "Updated CI account");
+    assert.equal(edited.payload.account.qrCodeUrl, existingQr);
+    const deleted = await apiRequest(accountPath, { ...auth, method: "DELETE" });
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.payload.outcome, "deleted");
+    const listed = await apiRequest("/admin/payments/accounts", auth);
+    assert.ok(!listed.payload.accounts.some(account => account.id === accountId));
+  });
+
   await t.test("an overdue provider can submit a receipt and regain access only after approval", async () => {
     const proof = `/objects/uploads/private/${providerId}/2026-12-15/fixture-commission-payment-receipt.png`;
     await database.query("INSERT INTO payment_accounts (id, label, account_title, account_number) VALUES ('fixture-account', 'CI bank', 'CI account', '0000')");

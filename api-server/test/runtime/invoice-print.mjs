@@ -62,9 +62,15 @@ try {
     verification: { verificationUrl: url, qrCodeDataUri: createQrSvgDataUri(url) },
   };
   for (const role of ["customer", "provider"]) {
-    const html = buildHtml(inv, role);
+    const html = buildHtml(inv, role, {
+      platformName: "Athoo", supportEmail: "support@athoo.example", supportPhone: "+92 300 0000000",
+      invoiceBusiness: { address: "12 Example Business Road, Islamabad", website: "https://athoo.example",
+        instagram: "https://instagram.com/athoo_fixture", facebook: "https://facebook.com/athoo_fixture" },
+    });
     assert.match(html, /<svg [^>]*aria-label="Invoice verification QR"/);
     assert.match(html, /Rs\. 1,650/);
+    assert.match(html, /12 Example Business Road/);
+    assert.match(html, /instagram\.com\/athoo_fixture/);
     assert.doesNotMatch(html, /Compare Offers|Fast.*Reliable|VERIFICATION PENDING/);
     const source = join(temp, `${role}.html`);
     const pdf = join(previewDir, `ATHOO-A4-${role}-preview.pdf`);
