@@ -256,6 +256,7 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
     const settled = (await apiRequest(job, customer)).payload.booking;
     assert.equal(settled.paymentStatus, "received");
     assert.ok(settled.paidAt && settled.receivedAt);
+    assert.ok(Date.parse(settled.paidAt) <= Date.parse(settled.receivedAt), "payment time cannot be later than receipt");
     assert.equal((await apiRequest(invoicePath, customer)).payload.invoice.status, "paid");
 
     const reviewed = await apiRequest(`${job}/rate`, {

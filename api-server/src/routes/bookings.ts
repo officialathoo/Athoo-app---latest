@@ -1741,7 +1741,7 @@ router.post("/:id/mark-received", requireAuth, async (req: AuthRequest, res: Res
     }
     const updated = await db.transaction(async (tx) => {
       const [changed] = await tx.update(bookingsTable)
-        .set({ paymentStatus: "received", receivedAt: new Date(), paidAt: sql`coalesce(${bookingsTable.paidAt}, now())`, updatedAt: new Date() })
+        .set({ paymentStatus: "received", receivedAt: new Date(), paidAt: sql`coalesce(${bookingsTable.paidAt}, now() AT TIME ZONE 'UTC')`, updatedAt: new Date() })
         .where(and(eq(bookingsTable.id, req.params.id as string), eq(bookingsTable.providerId, userId), eq(bookingsTable.status, "completed"), inArray(bookingsTable.paymentStatus, ["pending", "paid"])))
         .returning();
       if (!changed) return null;
