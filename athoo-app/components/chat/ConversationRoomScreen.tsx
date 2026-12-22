@@ -569,6 +569,7 @@ export function ConversationRoomScreen({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={tr("Start voice call")}
+          accessibilityState={{ disabled: calling || !resolvedOtherUserId, busy: calling }}
           disabled={
             calling || !resolvedOtherUserId
           }

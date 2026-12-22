@@ -371,7 +371,7 @@ export function ConversationListScreen({
               {query.length > 0 ? (
                 <Pressable
                   onPress={() => setQuery("")}
-                  hitSlop={8}
+                  style={styles.clearSearch}
                   accessibilityRole="button"
                   accessibilityLabel={tr("Clear search")}
                 >
@@ -393,24 +393,9 @@ export function ConversationListScreen({
                   <Pressable
                     accessibilityRole="button"
                     onPress={() => setQuery("")}
-                    style={({ pressed }) => [
-                      styles.noMatchesAction,
-                      {
-                        backgroundColor: accent,
-                        opacity: pressed ? 0.82 : 1,
-                      },
-                    ]}
+                    style={({ pressed }) => [styles.noMatchesAction, pressed && styles.cardPressed]}
                   >
-                    <Text
-                      style={[
-                        styles.noMatchesActionText,
-                        {
-                          color: accentText,
-                        },
-                      ]}
-                    >
-                      {tr("Clear search")}
-                    </Text>
+                    <Text style={styles.noMatchesActionText}>{tr("Clear search")}</Text>
                   </Pressable>
                 </View>
               </AnimatedCard>
@@ -782,8 +767,9 @@ function createStyles(theme: AthooTheme) {
     noMatchesIcon: { width: 54, height: 54, borderRadius: theme.radius.lg, alignItems: "center", justifyContent: "center", marginBottom: 12 },
     noMatchesTitle: { ...theme.typography.h2, color: theme.colors.text, textAlign: "center" },
     noMatchesText: { marginTop: 6, ...theme.typography.body, color: theme.colors.textSecondary, textAlign: "center", maxWidth: 330 },
-    noMatchesAction: { minHeight: 42, marginTop: 14, paddingHorizontal: 16, borderRadius: theme.radius.md, alignItems: "center", justifyContent: "center" },
-    noMatchesActionText: { fontSize: 13, fontWeight: "900" },
+    clearSearch: { width: redesign.control.iconButtonSize, minHeight: redesign.control.compactHeight, alignItems: "center", justifyContent: "center", marginEnd: -6 },
+    noMatchesAction: { minHeight: redesign.control.compactHeight, marginTop: 14, paddingHorizontal: 16, borderRadius: theme.radius.md, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.surfaceAlt, borderWidth: 1, borderColor: theme.colors.border },
+    noMatchesActionText: { ...theme.typography.label, color: theme.colors.primary, textAlign: "center" },
     sectionHeader: {
       flexDirection: "row",
       alignItems: "center",

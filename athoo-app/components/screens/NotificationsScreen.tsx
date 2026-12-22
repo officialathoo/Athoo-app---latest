@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/Button";
 import { AnimatedCard } from "@/components/ui/AnimatedCard";
 import { Icon } from "@/components/ui/Icon";
 import {
@@ -9,13 +10,14 @@ import { useTheme } from "@/context/ThemeContext";
 import type { AthooTheme } from "@/design/theme";
 import { redesign } from "@/design/redesign";
 import { responsiveContent } from "@/components/design";
-import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
 import React, { useMemo, useState } from "react";
 import {
   Alert,
+  Modal,
   Platform,
   Pressable,
+  ScrollView,
   SectionList,
   StyleSheet,
   Text,
@@ -39,17 +41,17 @@ function notificationVisual(
   const colors = theme.colors;
   const map: Record<AppNotif["type"], NotificationVisual> = {
     booking: { icon: "calendar", color: colors.primary, label: "Booking" },
-    negotiation: { icon: "dollar-sign", color: colors.secondary, label: "Negotiation" },
-    message: { icon: "message-circle", color: colors.accent, label: "Message" },
-    system: { icon: "shield", color: colors.info, label: "Account" },
-    success: { icon: "check-circle", color: colors.success, label: "Update" },
+    negotiation: { icon: "dollar-sign", color: colors.primary, label: "Negotiation" },
+    message: { icon: "message-circle", color: colors.primary, label: "Message" },
+    system: { icon: "shield", color: colors.primary, label: "Account" },
+    success: { icon: "check-circle", color: colors.primary, label: "Update" },
     warning: { icon: "alert-triangle", color: colors.warning, label: "Important" },
-    broadcast: { icon: "radio", color: colors.secondary, label: "Job Alert" },
-    premium: { icon: "crown", color: colors.premium, label: "Premium" },
-    call: { icon: "phone-call", color: colors.success, label: "Call" },
-    refund: { icon: "rotate-ccw", color: colors.info, label: "Refund" },
-    withdrawal: { icon: "credit-card", color: colors.success, label: "Withdrawal" },
-    support: { icon: "headphones", color: colors.accent, label: "Support" },
+    broadcast: { icon: "radio", color: colors.primary, label: "Job Alert" },
+    premium: { icon: "crown", color: colors.primary, label: "Premium" },
+    call: { icon: "phone-call", color: colors.primary, label: "Call" },
+    refund: { icon: "rotate-ccw", color: colors.primary, label: "Refund" },
+    withdrawal: { icon: "credit-card", color: colors.primary, label: "Withdrawal" },
+    support: { icon: "headphones", color: colors.primary, label: "Support" },
     invoice: { icon: "file-text", color: colors.textSecondary, label: "Invoice" },
   };
   return map[type] || map.system;
@@ -74,10 +76,10 @@ export function NotificationsScreen({ role }: { role: Role }) {
   const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [filter, setFilter] = useState<Filter>("all");
+  const [showClearConfirmation, setShowClearConfirmation] = useState(false);
   const [expandedMessageId, setExpandedMessageId] = useState<string | null>(null);
 
   const accent = theme.colors.primary;
-  const accentPressed = theme.colors.primaryPressed;
   const accentText = theme.dark ? theme.colors.onLight : theme.colors.onBrand;
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   const localizedText = { textAlign, writingDirection } as const;
@@ -128,15 +130,17 @@ export function NotificationsScreen({ role }: { role: Role }) {
     return tr("{{count}} day(s) ago", { count: formatNumber(Math.floor(seconds / 86400)) });
   };
 
+  const clearTitle = tr("Clear notification inbox");
+  const clearCopy = tr("Remove all notifications from your Athoo inbox? This does not change your push settings.");
   const confirmClear = () => {
-    Alert.alert(
-      tr("Clear notification inbox"),
-      tr("Remove all notifications from your Athoo inbox? This does not change your push settings."),
-      [
-        { text: tr("Cancel"), style: "cancel" },
-        { text: tr("Clear inbox"), style: "destructive", onPress: clearAll },
-      ],
-    );
+    if (Platform.OS === "web") {
+      setShowClearConfirmation(true);
+      return;
+    }
+    Alert.alert(clearTitle, clearCopy, [
+      { text: tr("Cancel"), style: "cancel" },
+      { text: tr("Clear inbox"), style: "destructive", onPress: clearAll },
+    ]);
   };
 
   const emptyTitle = filter === "unread" ? tr("No unread notifications") : tr("No notifications yet");
@@ -196,29 +200,30 @@ export function NotificationsScreen({ role }: { role: Role }) {
         ListHeaderComponent={
           <View>
         <AnimatedCard direction="fade" style={styles.summaryMotion}>
-          <LinearGradient colors={[accent, accentPressed]} style={styles.summaryCard}>
+          <View style={styles.summaryCard}>
             <View style={styles.summaryTop}>
               <View style={styles.summaryIcon}>
-                <Icon name="bell" size={22} color={accentText} />
+                <Icon name="bell" size={22} color={accent} />
               </View>
               <View style={styles.summaryCopy}>
-                <Text style={[styles.summaryCount, { color: accentText }]}>
+                <Text style={[styles.summaryCount, { color: theme.colors.text }]}>
                   {formatNumber(unreadCount)}
                 </Text>
-                <Text style={[styles.summaryLabel, { color: accentText }]}>
+                <Text style={[styles.summaryLabel, { color: theme.colors.text }]}>
                   {unreadCount === 1 ? tr("unread notification") : tr("unread notifications")}
                 </Text>
               </View>
               <View style={styles.summaryTotal}>
-                <Text style={[styles.summaryTotalValue, { color: accentText }]}>
+                <Text style={[styles.summaryTotalValue, { color: theme.colors.text }]}>
                   {formatNumber(roleNotifications.length)}
                 </Text>
-                <Text style={[styles.summaryTotalLabel, { color: accentText }]}>{tr("Inbox")}</Text>
+                <Text style={[styles.summaryTotalLabel, { color: theme.colors.text }]}>{tr("Inbox")}</Text>
               </View>
             </View>
 
             <View style={styles.summaryActions}>
               <Pressable
+                accessibilityRole="button"
                 disabled={unreadCount === 0}
                 onPress={markAllRead}
                 style={({ pressed }) => [
@@ -227,11 +232,12 @@ export function NotificationsScreen({ role }: { role: Role }) {
                   pressed && unreadCount > 0 && styles.summaryActionPressed,
                 ]}
               >
-                <Icon name="check-circle" size={15} color={accentText} />
-                <Text style={[styles.summaryActionText, { color: accentText }]}>{tr("Mark all read")}</Text>
+                <Icon name="check-circle" size={15} color={accent} />
+                <Text style={[styles.summaryActionText, { color: theme.colors.text }]}>{tr("Mark all read")}</Text>
               </Pressable>
 
               <Pressable
+                accessibilityRole="button"
                 disabled={roleNotifications.length === 0}
                 onPress={confirmClear}
                 style={({ pressed }) => [
@@ -240,11 +246,11 @@ export function NotificationsScreen({ role }: { role: Role }) {
                   pressed && roleNotifications.length > 0 && styles.summaryActionPressed,
                 ]}
               >
-                <Icon name="trash-2" size={15} color={accentText} />
-                <Text style={[styles.summaryActionText, { color: accentText }]}>{tr("Clear inbox")}</Text>
+                <Icon name="trash-2" size={15} color={theme.colors.danger} />
+                <Text style={[styles.summaryActionText, { color: theme.colors.danger }]}>{tr("Clear inbox")}</Text>
               </Pressable>
             </View>
-          </LinearGradient>
+          </View>
         </AnimatedCard>
 
         <View style={styles.filterRow}>
@@ -257,27 +263,28 @@ export function NotificationsScreen({ role }: { role: Role }) {
               <Pressable
                 key={value}
                 accessibilityRole="button"
+                accessibilityState={{ selected: active }}
                 onPress={() => setFilter(value)}
                 style={({ pressed }) => [
                   styles.filterButton,
                   {
-                    backgroundColor: active ? accent : theme.colors.surface,
+                    backgroundColor: active ? theme.colors.infoSoft : theme.colors.surface,
                     borderColor: active ? accent : theme.colors.border,
                   },
                   pressed && styles.pressed,
                 ]}
               >
-                <Text style={[styles.filterText, { color: active ? accentText : theme.colors.textSecondary }]}>
+                <Text style={[styles.filterText, { color: active ? accent : theme.colors.textSecondary }]}>
                   {label}
                 </Text>
                 {value === "unread" && unreadCount > 0 ? (
                   <View
                     style={[
                       styles.filterCount,
-                      { backgroundColor: active ? "rgba(255,255,255,0.22)" : theme.colors.surfaceAlt },
+                      { backgroundColor: theme.colors.surfaceAlt },
                     ]}
                   >
-                    <Text style={[styles.filterCountText, { color: active ? accentText : accent }]}>
+                    <Text style={[styles.filterCountText, { color: accent }]}>
                       {unreadCount > 99 ? "99+" : formatNumber(unreadCount)}
                     </Text>
                   </View>
@@ -354,7 +361,7 @@ export function NotificationsScreen({ role }: { role: Role }) {
                             localizedText,
                             unread && styles.itemTitleUnread,
                           ]}
-                          numberOfLines={1}
+                          numberOfLines={2}
                         >
                           {notification.title}
                         </Text>
@@ -372,7 +379,7 @@ export function NotificationsScreen({ role }: { role: Role }) {
                         <Pressable
                           accessibilityRole="button"
                           accessibilityState={{ expanded: showFullMessage }}
-                          hitSlop={8}
+                          style={styles.inlineAction}
                           onPress={(event) => {
                             event.stopPropagation();
                             setExpandedMessageId(showFullMessage ? null : notification.id);
@@ -392,8 +399,8 @@ export function NotificationsScreen({ role }: { role: Role }) {
                           <Icon name="arrow-right" size={11} color={accent} />
                         </View>
                         {unread ? (
-                          <View style={[styles.unreadStatus, { backgroundColor: accent }]}>
-                            <Text style={[styles.unreadStatusText, { color: accentText }]}>
+                          <View style={[styles.unreadStatus, { backgroundColor: theme.colors.infoSoft }]}>
+                            <Text style={[styles.unreadStatusText, { color: accent }]}>
                               {tr("New")}
                             </Text>
                           </View>
@@ -404,7 +411,6 @@ export function NotificationsScreen({ role }: { role: Role }) {
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={tr("Dismiss {{title}}", { title: notification.title })}
-                      hitSlop={8}
                       onPress={(event) => {
                         event.stopPropagation();
                         dismiss(notification.id);
@@ -418,6 +424,30 @@ export function NotificationsScreen({ role }: { role: Role }) {
               );
         }}
       />
+      <Modal
+        transparent
+        visible={showClearConfirmation}
+        onRequestClose={() => setShowClearConfirmation(false)}
+      >
+        <View style={styles.confirmOverlay}>
+          <ScrollView style={styles.confirmPanel} contentContainerStyle={styles.confirmContent} accessibilityViewIsModal>
+            <Text accessibilityRole="header" style={[styles.headerTitle, localizedText]}>{clearTitle}</Text>
+            <Text style={[styles.confirmCopy, localizedText]}>{clearCopy}</Text>
+            <View style={styles.summaryActions}>
+              <Button title={tr("Cancel")} variant="outline" style={styles.confirmButton} onPress={() => setShowClearConfirmation(false)} />
+              <Button
+                title={tr("Clear inbox")}
+                variant="danger"
+                style={styles.confirmButton}
+                onPress={() => {
+                  setShowClearConfirmation(false);
+                  clearAll();
+                }}
+              />
+            </View>
+          </ScrollView>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -425,6 +455,11 @@ export function NotificationsScreen({ role }: { role: Role }) {
 function createStyles(theme: AthooTheme) {
   return StyleSheet.create({
     screen: { flex: 1 },
+    confirmOverlay: { flex: 1, alignItems: "center", justifyContent: "center", padding: 16, backgroundColor: theme.colors.overlay },
+    confirmPanel: { flexGrow: 0, width: "100%", maxWidth: 420, maxHeight: "90%", backgroundColor: theme.colors.surface, borderRadius: theme.radius.lg },
+    confirmContent: { padding: 16, gap: 12 },
+    confirmCopy: { ...theme.typography.body, color: theme.colors.textSecondary },
+    confirmButton: { flexGrow: 1, flexBasis: 112, minWidth: 0, paddingHorizontal: 10 },
     /* Header — compact, aligned to content margins */
     header: {
       minHeight: 62,
@@ -438,8 +473,8 @@ function createStyles(theme: AthooTheme) {
       borderBottomColor: theme.colors.border,
     },
     headerButton: {
-      width: 40,
-      height: 40,
+      width: redesign.control.iconButtonSize,
+      height: redesign.control.iconButtonSize,
       borderRadius: theme.radius.md,
       alignItems: "center",
       justifyContent: "center",
@@ -458,9 +493,11 @@ function createStyles(theme: AthooTheme) {
     summaryMotion: { width: "100%" },
     summaryCard: {
       borderRadius: theme.radius.xl,
-      paddingVertical: 9,
-      paddingHorizontal: 14,
-      gap: 8,
+      padding: 12,
+      gap: 12,
+      backgroundColor: theme.colors.surface,
+      borderWidth: redesign.visual.cardBorderWidth,
+      borderColor: theme.colors.border,
     },
     summaryTop: { flexDirection: "row", alignItems: "center", gap: 10 },
     summaryIcon: {
@@ -469,9 +506,9 @@ function createStyles(theme: AthooTheme) {
       borderRadius: theme.radius.md,
       alignItems: "center",
       justifyContent: "center",
-      backgroundColor: "rgba(255,255,255,0.16)",
+      backgroundColor: theme.colors.surfaceAlt,
     },
-    summaryCopy: { flex: 1 },
+    summaryCopy: { flex: 1, minWidth: 0 },
     summaryCount: { ...theme.typography.h3 },
     summaryLabel: {
       marginTop: 0,
@@ -479,7 +516,7 @@ function createStyles(theme: AthooTheme) {
       fontFamily: theme.typography.label.fontFamily,
       opacity: 0.88,
     },
-    summaryTotal: { alignItems: "flex-end" },
+    summaryTotal: { alignItems: "flex-end", maxWidth: "32%" },
     summaryTotalValue: { ...theme.typography.h3 },
     summaryTotalLabel: {
       marginTop: 1,
@@ -487,10 +524,13 @@ function createStyles(theme: AthooTheme) {
       fontFamily: theme.typography.label.fontFamily,
       opacity: 0.82,
     },
-    summaryActions: { flexDirection: "row", gap: 8 },
+    summaryActions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
     summaryAction: {
-      flex: 1,
-      minHeight: 32,
+      flexGrow: 1,
+      flexBasis: 116,
+      minWidth: 0,
+      minHeight: redesign.control.compactHeight,
+      paddingVertical: 6,
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "center",
@@ -498,8 +538,8 @@ function createStyles(theme: AthooTheme) {
       paddingHorizontal: 10,
       borderRadius: theme.radius.md,
       borderWidth: redesign.visual.cardBorderWidth,
-      borderColor: "rgba(255,255,255,0.22)",
-      backgroundColor: "rgba(255,255,255,0.12)",
+      borderColor: theme.colors.border,
+      backgroundColor: theme.colors.surfaceAlt,
     },
     summaryActionDisabled: { opacity: redesign.visual.disabledOpacity },
     summaryActionPressed: { opacity: 0.78, transform: [{ scale: redesign.visual.pressedScale }] },
@@ -507,12 +547,16 @@ function createStyles(theme: AthooTheme) {
       ...theme.typography.caption,
       fontFamily: theme.typography.label.fontFamily,
       fontWeight: "700",
+      flexShrink: 1,
+      textAlign: "center",
     },
 
     /* Filters — compact pills */
-    filterRow: { flexDirection: "row", gap: 8, marginTop: 10 },
+    filterRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 10 },
     filterButton: {
-      minHeight: 32,
+      minHeight: redesign.control.compactHeight,
+      maxWidth: "100%",
+      paddingVertical: 6,
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "center",
@@ -521,7 +565,7 @@ function createStyles(theme: AthooTheme) {
       borderRadius: theme.radius.pill,
       borderWidth: redesign.visual.cardBorderWidth,
     },
-    filterText: { ...theme.typography.caption, fontFamily: theme.typography.label.fontFamily },
+    filterText: { ...theme.typography.caption, fontFamily: theme.typography.label.fontFamily, flexShrink: 1 },
     filterCount: {
       minWidth: 18,
       height: 18,
@@ -600,6 +644,7 @@ function createStyles(theme: AthooTheme) {
       gap: 8,
       minHeight: 20,
     },
+    inlineAction: { minHeight: redesign.control.compactHeight, justifyContent: "center", alignSelf: "flex-start" },
     openHint: { flexDirection: "row", alignItems: "center", gap: 4, minWidth: 0, flexShrink: 1 },
     openHintText: { ...theme.typography.caption, fontFamily: theme.typography.label.fontFamily, flexShrink: 1 },
     unreadStatus: {
@@ -616,9 +661,8 @@ function createStyles(theme: AthooTheme) {
       fontWeight: "800",
     },
     dismissButton: {
-      width: 26,
-      height: 26,
-      marginTop: -2,
+      width: redesign.control.iconButtonSize,
+      height: redesign.control.iconButtonSize,
       borderRadius: theme.radius.md,
       alignItems: "center",
       justifyContent: "center",

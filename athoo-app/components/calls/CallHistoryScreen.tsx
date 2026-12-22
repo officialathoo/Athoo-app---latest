@@ -1,8 +1,8 @@
 import { Icon } from "@/components/ui/Icon";
-import { useAuth } from "@/context/AuthContext";
 import { useLang } from "@/context/LanguageContext";
 import { useTheme } from "@/context/ThemeContext";
 import type { AthooTheme } from "@/design/theme";
+import { redesign } from "@/design/redesign";
 import { radius, spacing } from "@/design/tokens";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { api } from "@/services/api";
@@ -69,8 +69,7 @@ function formatWhen(iso: string, locale: string): string {
 
 export function CallHistoryScreen({ role }: CallHistoryScreenProps) {
   const router = useRouter();
-  const { user } = useAuth();
-  const { t, isUrdu, translate: tr, textAlign, writingDirection } = useLang();
+  const { isUrdu, translate: tr, textAlign, writingDirection } = useLang();
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const insets = useSafeAreaInsets();
@@ -84,7 +83,7 @@ export function CallHistoryScreen({ role }: CallHistoryScreenProps) {
 
   const localizedText = { textAlign, writingDirection } as const;
   const locale = isUrdu ? "ur-PK" : "en-PK";
-  const accent = role === "customer" ? theme.colors.primary : theme.colors.secondary;
+  const accent = theme.colors.primary;
 
   const load = useCallback(async ({ showSpinner = true }: { showSpinner?: boolean } = {}) => {
     if (showSpinner) setLoading(true);
@@ -117,7 +116,7 @@ export function CallHistoryScreen({ role }: CallHistoryScreenProps) {
     } as any);
   }, [role, router]);
 
-  const renderItem = useCallback(({ item, index }: { item: CallEntry; index: number }) => {
+  const renderItem = useCallback(({ item }: { item: CallEntry }) => {
     const info = describeCall(item);
     const outgoing = item.direction === "outgoing";
     const duration = formatDuration(item.startedAt, item.endedAt);
@@ -128,41 +127,30 @@ export function CallHistoryScreen({ role }: CallHistoryScreenProps) {
     return (
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`${item.otherUserName || tr("Unknown")} - ${info.label}`}
+        accessibilityLabel={`${item.otherUserName || tr("Unknown")} - ${tr(info.label)}`}
         onPress={() => openChat(item)}
         style={({ pressed }) => [
           styles.row,
           { opacity: pressed ? 0.7 : 1 },
         ]}
       >
-        <View style={[styles.directionBadge, { backgroundColor: theme.colors.surfaceAlt }]}>
+        <View style={styles.directionBadge}>
           <Icon name={outgoing ? "call-made" : "call-received"} size={16} color={accent} />
         </View>
         <View style={styles.rowMain}>
-          <Text style={[styles.rowTitle, localizedText]} numberOfLines={1}>
+          <Text style={[styles.rowTitle, localizedText]} numberOfLines={2}>
             {item.otherUserName || tr("Unknown")}
           </Text>
           <View style={styles.rowMeta}>
-            <Icon name={outgoing ? "arrow-forward" : "arrow-back"} size={11} color={statusColor} />
-            <Text style={[styles.rowMetaText, { color: statusColor }]}>{tr(info.label)}</Text>
-            {duration ? (
-              <Text style={[styles.rowMetaText, styles.rowMetaDim]}>
-                {" · "}
-                {duration}
-              </Text>
-            ) : null}
-            {item.service ? (
-              <Text style={[styles.rowMetaText, styles.rowMetaDim]} numberOfLines={1}>
-                {" · "}
-                {item.service}
-              </Text>
-            ) : null}
+            <Text style={[styles.rowMetaText, localizedText, { color: statusColor }]}>{tr(info.label)}</Text>
+            {duration ? <Text style={[styles.rowMetaText, styles.rowMetaDim]}>{duration}</Text> : null}
           </View>
+          {item.service ? <Text style={[styles.rowMetaText, styles.rowMetaDim, localizedText]} numberOfLines={2}>{tr(item.service)}</Text> : null}
         </View>
         <Text style={[styles.rowWhen, localizedText]}>{formatWhen(item.createdAt, locale)}</Text>
       </Pressable>
     );
-  }, [accent, locale, localizedText, openChat, styles, t, theme, tr]);
+  }, [accent, locale, localizedText, openChat, styles, theme, tr]);
 
   const emptyLabel = error
     ? error
@@ -175,12 +163,7 @@ export function CallHistoryScreen({ role }: CallHistoryScreenProps) {
       <View style={styles.header}>
         <View style={styles.headerCopy}>
           <Text style={[styles.title, localizedText]}>{tr("Calls")}</Text>
-          <View style={[styles.headerMeta, isUrdu && styles.headerMetaRtl]}>
-            <Icon name="shield" size={13} color={accent} />
-            <Text style={[styles.headerMetaText, localizedText, { color: accent }]}>
-              {tr("Secure voice history")}
-            </Text>
-          </View>
+
         </View>
       </View>
 
@@ -232,18 +215,6 @@ function createStyles(theme: AthooTheme) {
       fontWeight: "800",
       color: theme.colors.text,
     },
-    headerMeta: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: spacing.sm,
-    },
-    headerMetaRtl: {
-      flexDirection: "row-reverse",
-    },
-    headerMetaText: {
-      fontSize: 12,
-      fontWeight: "600",
-    },
     listContent: {
       paddingHorizontal: spacing.lg,
       paddingBottom: spacing.xxl,
@@ -253,13 +224,16 @@ function createStyles(theme: AthooTheme) {
       alignItems: "center",
       gap: spacing.md,
       paddingVertical: spacing.md,
+      minHeight: redesign.control.largeHeight,
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: theme.colors.border,
     },
     directionBadge: {
-      width: 42,
-      height: 42,
-      borderRadius: 21,
+      width: 36,
+      height: 36,
+      borderRadius: theme.radius.md,
+      backgroundColor: theme.colors.surfaceAlt,
+      flexShrink: 0,
       alignItems: "center",
       justifyContent: "center",
     },
@@ -275,6 +249,9 @@ function createStyles(theme: AthooTheme) {
     },
     rowMeta: {
       flexDirection: "row",
+      flexWrap: "wrap",
+      columnGap: 8,
+      rowGap: 2,
       alignItems: "center",
     },
     rowMetaText: {
@@ -285,6 +262,7 @@ function createStyles(theme: AthooTheme) {
       color: theme.colors.textMuted,
     },
     rowWhen: {
+      maxWidth: "23%",
       fontSize: 12,
       fontWeight: "500",
       color: theme.colors.textMuted,

@@ -685,7 +685,7 @@ export default function SearchScreen() {
               placeholderTextColor={theme.colors.textMuted}
             />
             {query.length > 0 && (
-              <Pressable onPress={() => setQuery("")}>
+              <Pressable accessibilityRole="button" accessibilityLabel={tr("Clear search")} style={styles.clearSearch} onPress={() => setQuery("")}>
                 <Icon name="x" size={16} color={theme.colors.textMuted} />
               </Pressable>
             )}
@@ -698,7 +698,7 @@ export default function SearchScreen() {
             accessibilityLabel={showMap ? tr("Show provider list") : tr("Show provider map")}
             accessibilityState={{ selected: showMap }}
           >
-            <Icon name="map" size={20} color={showMap ? theme.colors.onBrand : theme.colors.primary} />
+            <Icon name="map" size={20} color={theme.colors.primary} />
           </Pressable>
         </View>
 
@@ -765,7 +765,7 @@ export default function SearchScreen() {
           <View style={styles.filterSummaryRow}>
             <View style={styles.filterSummaryLabel}>
               <Icon name="sliders" size={14} color={theme.colors.primary} />
-              <Text style={styles.filterSummaryText}>{tr("Filters applied")}</Text>
+              <Text style={[styles.filterSummaryText, localizedText]}>{tr("Filters applied")}</Text>
             </View>
             <Pressable
               onPress={() => {
@@ -1193,11 +1193,12 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderColor: theme.colors.border,
   },
 
-  searchInput: { flex: 1, ...theme.typography.body, color: theme.colors.text, paddingVertical: 0 },
+  clearSearch: { width: redesign.control.iconButtonSize, minHeight: redesign.control.compactHeight, alignItems: "center", justifyContent: "center", marginEnd: -6 },
+  searchInput: { flex: 1, minWidth: 0, ...theme.typography.body, color: theme.colors.text, paddingVertical: 0 },
 
   mapToggle: {
-    width: redesign.control.iconButtonSize,
-    height: redesign.control.iconButtonSize,
+    width: redesign.control.standardHeight,
+    minHeight: redesign.control.standardHeight,
     borderRadius: theme.radius.md,
     backgroundColor: theme.colors.surfaceAlt,
     alignItems: "center",
@@ -1206,7 +1207,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderColor: theme.colors.primary,
   },
 
-  mapToggleActive: { backgroundColor: theme.colors.primary },
+  mapToggleActive: { backgroundColor: theme.colors.infoSoft },
 
   filterScrollContent: { paddingRight: 8 },
   cityRow: { flexDirection: "row", gap: 6, alignItems: "center" },
@@ -1275,25 +1276,28 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     flex: 1,
   },
   filterSummaryText: {
-    fontSize: 11,
-    fontWeight: "700",
+    ...theme.typography.caption,
     color: theme.colors.textSecondary,
+    flexShrink: 1,
   },
   resetFiltersButton: {
-    minHeight: 48,
+    minHeight: redesign.control.compactHeight,
+    maxWidth: "50%",
+    paddingVertical: 6,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 5,
     paddingHorizontal: 10,
-    borderRadius: theme.radius.pill,
-    backgroundColor: theme.colors.infoSoft,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.surfaceAlt,
     borderWidth: 1,
-    borderColor: theme.colors.primary + "2A",
+    borderColor: theme.colors.border,
   },
   resetFiltersText: {
-    fontSize: 11,
-    fontWeight: "800",
+    ...theme.typography.label,
+    flexShrink: 1,
+    textAlign: "center",
     color: theme.colors.primary,
   },
 

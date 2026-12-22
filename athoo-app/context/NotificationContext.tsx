@@ -12,6 +12,8 @@ import React, {
 import { Animated, AppState, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import { Feather } from "@expo/vector-icons";
+import { redesign } from "@/design/redesign";
+import { useLang } from "@/context/LanguageContext";
 import { useTheme } from "@/context/ThemeContext";
 import type { AthooTheme } from "@/design/theme";
 import { useAuth } from "@/context/AuthContext";
@@ -115,29 +117,9 @@ const ICON_MAP: Record<NotifType, string> = {
 };
 
 function notificationAccent(type: NotifType, theme: AthooTheme): string {
-  switch (type) {
-    case "negotiation":
-    case "broadcast":
-      return theme.colors.secondary;
-    case "success":
-    case "call":
-    case "withdrawal":
-      return theme.colors.success;
-    case "warning":
-    case "premium":
-      return theme.colors.warning;
-    case "message":
-    case "support":
-      return theme.colors.accent;
-    case "refund":
-      return theme.colors.info;
-    case "system":
-    case "invoice":
-      return theme.colors.textSecondary;
-    case "booking":
-    default:
-      return theme.colors.primary;
-  }
+  if (type === "warning") return theme.dark ? theme.colors.text : theme.colors.warning;
+  if (type === "success") return theme.colors.success;
+  return theme.colors.primary;
 }
 
 function toStringValue(value: unknown): string | undefined {
@@ -252,6 +234,7 @@ function ToastBanner({
   const translateY = useRef(new Animated.Value(-100)).current;
   const opacity = useRef(new Animated.Value(0)).current;
   const { theme } = useTheme();
+  const { translate: tr, textAlign, writingDirection } = useLang();
   const styles = useMemo(() => createNotificationStyles(theme), [theme]);
   const icon = ICON_MAP[notif.type] || ICON_MAP.system;
   const color = notificationAccent(notif.type, theme);
@@ -292,38 +275,32 @@ function ToastBanner({
 
   return (
     <Animated.View style={[styles.toast, { transform: [{ translateY }], opacity }]}>
-      <Pressable style={styles.toastInner} onPress={onPress}>
-        <View style={[styles.toastIcon, { backgroundColor: color + "20" }]}>
-          <Feather name={icon as any} size={18} color={color} />
-        </View>
-
-        <View style={styles.toastBody}>
-          <Text style={styles.toastTitle} numberOfLines={1}>
-            {notif.title}
-          </Text>
-          <Text style={styles.toastMsg} numberOfLines={2}>
-            {notif.message}
-          </Text>
-        </View>
-
-        {notif.actionLabel ? (
-          <Pressable
-            style={[styles.toastAction, { backgroundColor: color + "20" }]}
-            onPress={() => {
-              notif.onAction?.();
-              onDismiss();
-            }}
-          >
-            <Text style={[styles.toastActionText, { color }]}>
-              {notif.actionLabel}
-            </Text>
-          </Pressable>
-        ) : null}
-
-        <Pressable onPress={onDismiss} style={styles.toastClose}>
-          <Feather name="x" size={14} color={theme.colors.textMuted} />
+      <View style={styles.toastRow}>
+        <Pressable style={styles.toastInner} onPress={onPress} accessibilityRole="button">
+          <View style={styles.toastIcon}>
+            <Feather name={icon as any} size={18} color={color} />
+          </View>
+          <View style={styles.toastBody}>
+            <Text style={[styles.toastTitle, { textAlign, writingDirection }]} numberOfLines={2}>{notif.title}</Text>
+            <Text style={[styles.toastMsg, { textAlign, writingDirection }]} numberOfLines={2}>{notif.message}</Text>
+          </View>
         </Pressable>
-      </Pressable>
+        <Pressable onPress={onDismiss} style={styles.toastClose} accessibilityRole="button" accessibilityLabel={tr("Dismiss notification")}>
+          <Feather name="x" size={17} color={theme.colors.textSecondary} />
+        </Pressable>
+      </View>
+      {notif.actionLabel ? (
+        <Pressable
+          style={styles.toastAction}
+          accessibilityRole="button"
+          onPress={() => {
+            notif.onAction?.();
+            onDismiss();
+          }}
+        >
+          <Text style={styles.toastActionText}>{notif.actionLabel}</Text>
+        </Pressable>
+      ) : null}
     </Animated.View>
   );
 }
@@ -823,38 +800,41 @@ const createNotificationStyles = (theme: AthooTheme) => StyleSheet.create({
     position: "absolute",
     left: 16,
     right: 16,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
+    gap: 4,
     backgroundColor: theme.colors.surface,
     borderRadius: 18,
-    padding: 14,
+    padding: 8,
     shadowColor: theme.colors.overlay,
     shadowOffset: { width: 0, height: 8 },
     shadowOpacity: 0.15,
-    shadowRadius: 20,
+    shadowRadius: 12,
     elevation: 12,
     borderWidth: 1,
     borderColor: theme.colors.border,
   },
 
+  toastRow: { flexDirection: "row", alignItems: "flex-start", gap: 4 },
   toastInner: {
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
     flex: 1,
+    minWidth: 0,
+    minHeight: redesign.control.compactHeight,
   },
 
   toastIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
+    width: 34,
+    height: 34,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.surfaceAlt,
     alignItems: "center",
     justifyContent: "center",
   },
 
   toastBody: {
     flex: 1,
+    minWidth: 0,
   },
 
   toastTitle: {
@@ -871,17 +851,21 @@ const createNotificationStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   toastAction: {
+    minHeight: redesign.control.compactHeight,
+    alignSelf: "flex-start",
+    justifyContent: "center",
     paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
   },
 
   toastActionText: {
-    fontSize: 11,
-    fontWeight: "700",
+    ...theme.typography.label,
+    color: theme.colors.primary,
   },
 
   toastClose: {
-    padding: 4,
+    width: redesign.control.iconButtonSize,
+    height: redesign.control.iconButtonSize,
+    alignItems: "center",
+    justifyContent: "center",
   },
 });
