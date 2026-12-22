@@ -1,6 +1,6 @@
 import React from "react";
 import { View } from "react-native";
-import { AppCard, AppText } from "@/components/design";
+import { AppText } from "@/components/design";
 import { useTheme } from "@/context/ThemeContext";
 
 interface ProviderMetricCardProps {
@@ -12,25 +12,13 @@ interface ProviderMetricCardProps {
 
 export function ProviderMetricCard({ label, value, tone = "primary", testID }: ProviderMetricCardProps) {
   const { theme } = useTheme();
-  const toneMap = {
-    primary: { foreground: theme.colors.primary, background: theme.colors.infoSoft },
-    danger: { foreground: theme.colors.danger, background: theme.colors.dangerSoft },
-    warning: { foreground: theme.colors.warning, background: theme.colors.warningSoft },
-    success: { foreground: theme.colors.success, background: theme.colors.successSoft },
-  } as const;
-  const selected = toneMap[tone];
-
+  const statusColor = tone === "primary" ? theme.colors.text : theme.colors[tone];
   return (
-    <AppCard
-      testID={testID}
-      elevated={false}
-      padding="sm"
-      style={{ flex: 1, minHeight: 58, backgroundColor: selected.background, borderColor: "transparent" }}
-    >
+    <View testID={testID} style={{ flex: 1, minWidth: 0, minHeight: 54, paddingHorizontal: 3 }}>
       <View style={{ alignItems: "center", justifyContent: "center", flex: 1, gap: 2 }}>
-        <AppText variant="h3" style={{ color: selected.foreground }}>{value}</AppText>
+        <AppText variant="h3" style={{ color: statusColor }}>{value}</AppText>
         <AppText variant="caption" tone="secondary" align="center">{label}</AppText>
       </View>
-    </AppCard>
+    </View>
   );
 }

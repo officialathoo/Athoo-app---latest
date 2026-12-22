@@ -442,7 +442,6 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     flexGrow: 0,
     flexShrink: 0,
     minHeight: 44,
-    maxHeight: 52,
   },
 
   filterContent: {
@@ -455,7 +454,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   filterChip: {
-    minHeight: redesign.control.compactHeight,
+    minHeight: 48,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
@@ -469,8 +468,8 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   filterChipActive: {
-    backgroundColor: theme.colors.secondary,
-    borderColor: theme.colors.secondary,
+    backgroundColor: theme.colors.infoSoft,
+    borderColor: theme.colors.primary,
   },
 
   filterText: {
@@ -480,7 +479,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   filterTextActive: {
-    color: theme.colors.onBrand,
+    color: theme.colors.primary,
   },
 
   filterBadge: {

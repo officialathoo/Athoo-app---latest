@@ -24,9 +24,14 @@ export function matchingCategories(query: string, categories: AppCategory[]): Ap
     .map((item) => item.category);
 }
 
+export function normalizeProviderRating(value: number | null | undefined): number {
+  const rating = Number(value);
+  if (!Number.isFinite(rating) || rating <= 0 || rating > 50) return 0;
+  return rating > 5 ? rating / 10 : rating;
+}
+
 export function providerRecommendationScore(provider: any): number {
-  const rating = Number(provider.rating || 0);
-  const normalizedRating = rating > 5 ? rating / 10 : rating;
+  const normalizedRating = normalizeProviderRating(provider.rating);
   const jobs = Math.min(Number(provider.totalJobs || 0), 200);
   const distance = typeof provider.distanceKm === "number" ? Math.max(0, 20 - provider.distanceKm) : 0;
   return (provider.isAvailable ? 35 : 0) + (provider.verificationStatus === "approved" ? 25 : 0) + normalizedRating * 6 + jobs * 0.08 + distance + (provider.isPremium ? 4 : 0);

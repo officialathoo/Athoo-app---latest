@@ -76,9 +76,9 @@ export function NotificationsScreen({ role }: { role: Role }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [expandedMessageId, setExpandedMessageId] = useState<string | null>(null);
 
-  const accent = role === "provider" ? theme.colors.secondary : theme.colors.primary;
-  const accentPressed = role === "provider" ? theme.colors.secondaryPressed : theme.colors.primaryPressed;
-  const accentText = role === "provider" ? theme.colors.onLight : theme.colors.onBrand;
+  const accent = theme.colors.primary;
+  const accentPressed = theme.colors.primaryPressed;
+  const accentText = theme.dark ? theme.colors.onLight : theme.colors.onBrand;
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   const localizedText = { textAlign, writingDirection } as const;
 
@@ -436,7 +436,6 @@ function createStyles(theme: AthooTheme) {
       backgroundColor: theme.colors.surface,
       borderBottomWidth: redesign.visual.cardBorderWidth,
       borderBottomColor: theme.colors.border,
-      ...theme.shadows.sm,
     },
     headerButton: {
       width: 40,
@@ -462,7 +461,6 @@ function createStyles(theme: AthooTheme) {
       paddingVertical: 9,
       paddingHorizontal: 14,
       gap: 8,
-      ...theme.shadows.md,
     },
     summaryTop: { flexDirection: "row", alignItems: "center", gap: 10 },
     summaryIcon: {
@@ -665,7 +663,6 @@ function createStyles(theme: AthooTheme) {
       borderRadius: theme.radius.md,
       alignItems: "center",
       justifyContent: "center",
-      ...theme.shadows.sm,
     },
     emptyActionText: { ...theme.typography.label, fontSize: 13 },
   });

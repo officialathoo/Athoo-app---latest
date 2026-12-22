@@ -27,8 +27,8 @@ export function ServiceCard({
   const { isUrdu } = useLang();
   const { theme } = useTheme();
   const isSmall = size === "sm";
-  const displayName = isUrdu ? service.nameUrdu : service.name;
   const appearance = getCategoryAppearance(service, theme);
+  const displayName = isUrdu ? service.nameUrdu || service.name : service.name;
 
   return (
     <Pressable
@@ -59,7 +59,7 @@ export function ServiceCard({
             width: isSmall ? 38 : 44,
             height: isSmall ? 38 : 44,
             borderRadius: theme.radius.sm,
-            backgroundColor: appearance.background,
+            backgroundColor: theme.colors.surface,
           },
         ]}
       >
@@ -91,7 +91,7 @@ export function ServiceCard({
 const styles = StyleSheet.create({
   card: {
     alignItems: "center",
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     justifyContent: "center",
   },
   pressed: {

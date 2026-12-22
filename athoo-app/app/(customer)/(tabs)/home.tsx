@@ -224,7 +224,10 @@ export default function HomeScreen() {
         const next = res.providers as Provider[];
         setTopProviders(next);
         void cacheHomePart({ providers: next });
-      }),
+      }).catch((error: unknown) => {
+        if (mode !== "background") setHomeError("Could not load providers. Tap Retry to try again.");
+        throw error;
+      }).finally(() => setHomeLoading(false)),
       api.getPlatformStats().then((data) => {
         const next = { providerCount: data.providerCount || 0, categoryCount: data.categoryCount || 0, avgRating: data.avgRating || 0 };
         setPlatformStats(next);
@@ -242,7 +245,7 @@ export default function HomeScreen() {
 
       const failures = results.filter((result) => result.status === "rejected").length;
       if (failures >= 3 && mode !== "background") {
-        setHomeError("Some home content could not be refreshed. Pull down or tap retry.");
+        setHomeError((current) => current ?? "Some home content could not be refreshed. Pull down or tap retry.");
       }
       hasLoadedHomeRef.current = true;
       customerHomeLoadedThisSession = true;
@@ -300,6 +303,8 @@ export default function HomeScreen() {
           </View>
 
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t.notifications}
             style={[styles.notifBtn, { backgroundColor: theme.colors.surfaceAlt }]}
             onPress={() => router.push("/(customer)/notifications")}
           >
@@ -315,6 +320,8 @@ export default function HomeScreen() {
         </View>
 
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t.searchPlaceholder}
           style={[styles.searchBar, { backgroundColor: theme.colors.background, borderColor: theme.colors.border }]}
           onPress={() => router.push("/(customer)/(tabs)/search")}
         >
@@ -322,9 +329,7 @@ export default function HomeScreen() {
             <Icon name="search" size={16} color={theme.colors.primary} />
           </View>
           <Text style={[styles.searchPlaceholder, localizedText, { color: theme.colors.textMuted }]}>{t.searchPlaceholder}</Text>
-          <View style={[styles.filterBtn, { backgroundColor: theme.colors.surfaceAlt }]}>
-            <Icon name="sliders" size={15} color={theme.colors.primary} />
-          </View>
+          <Icon name="chevron-right" size={17} color={theme.colors.textSecondary} />
         </Pressable>
       </Animated.View>
 
@@ -355,7 +360,7 @@ export default function HomeScreen() {
           <View style={styles.homeErrorCard} accessibilityRole="alert">
             <Icon name="wifi-off" size={18} color={theme.colors.danger} />
             <Text style={[styles.homeErrorText, { color: theme.colors.text }]}>{tr(homeError)}</Text>
-            <Pressable onPress={() => void loadFocusData("refresh")} accessibilityRole="button">
+            <Pressable onPress={() => void loadFocusData("refresh")} accessibilityRole="button" disabled={refreshing} style={styles.retryButton}>
               <Text style={[styles.homeRetryText, { color: theme.colors.primary }]}>{tr("Retry")}</Text>
             </Pressable>
           </View>
@@ -457,31 +462,25 @@ export default function HomeScreen() {
           </AnimatedCard>
         )}
 
-        {/* InDrive-style Broadcast Banner */}
         {homeConfig.showBroadcastCta ? (
-        <AnimatedCard delay={120}>
-          <Pressable
-            style={styles.broadcastCTA}
-            onPress={() => router.push("/(customer)/book-service" as any)}
-          >
-            <LinearGradient
-              colors={[theme.colors.secondary, theme.colors.secondaryPressed]}
-              style={styles.broadcastGrad}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
+          <AnimatedCard delay={120}>
+            <Pressable
+              accessibilityRole="button"
+              style={styles.broadcastCTA}
+              onPress={() => router.push("/(customer)/book-service")}
             >
-              <View style={{ flex: 1 }}>
-                <Text style={styles.broadcastCTATitle}>Broadcast a Job</Text>
-                <Text style={styles.broadcastCTASub}>
-                  Describe your problem → set your price → providers respond
-                </Text>
+              <View style={styles.broadcastContent}>
+                <Icon name="send" size={20} color={theme.colors.primary} />
+                <View style={styles.shortcutCopy}>
+                  <Text style={[styles.broadcastCTATitle, localizedText]}>{tr("Broadcast a Job")}</Text>
+                  <Text style={[styles.broadcastCTASub, localizedText]}>
+                    {tr("Describe your problem, set your price, and get offers.")}
+                  </Text>
+                </View>
+                <Icon name="chevron-right" size={18} color={theme.colors.textSecondary} />
               </View>
-              <View style={styles.broadcastCTAArrow}>
-                <Icon name="send" size={24} color="rgba(255,255,255,0.8)" />
-              </View>
-            </LinearGradient>
-          </Pressable>
-        </AnimatedCard>
+            </Pressable>
+          </AnimatedCard>
         ) : null}
 
         <AnimatedCard delay={150}>
@@ -519,24 +518,24 @@ export default function HomeScreen() {
         <AnimatedCard delay={220}>
           <View style={styles.section}>
             <View style={styles.statsRow}>
-              <View style={[styles.statCard, { backgroundColor: theme.colors.surfaceAlt }]}>
-                <Text style={[styles.statValue, { color: theme.colors.primary }]}>
-                  {platformStats.providerCount}+
+              <View style={styles.statCard}>
+                <Text style={styles.statValue}>
+                  {platformStats.providerCount.toLocaleString()}
                 </Text>
                 <Text style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
                   {t.workers}
                 </Text>
               </View>
-              <View style={[styles.statCard, { backgroundColor: theme.colors.premiumSoft }]}>
-                <Text style={[styles.statValue, { color: theme.colors.secondary }]}>
+              <View style={styles.statCard}>
+                <Text style={styles.statValue}>
                   {platformStats.categoryCount}
                 </Text>
                 <Text style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
                   {t.services}
                 </Text>
               </View>
-              <View style={[styles.statCard, { backgroundColor: theme.colors.successSoft }]}>
-                <Text style={[styles.statValue, { color: theme.colors.success }]}>
+              <View style={styles.statCard}>
+                <Text style={styles.statValue}>
                   {platformStats.avgRating}★
                 </Text>
                 <Text style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
@@ -553,7 +552,7 @@ export default function HomeScreen() {
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
               <Text style={[styles.sectionTitle, { color: theme.colors.text }, isUrdu && styles.urduText]}>
-                {t.topRatedNearby}
+                {t.topRatedProviders}
               </Text>
               <Pressable
                 onPress={() =>
@@ -588,7 +587,8 @@ export default function HomeScreen() {
 
         <AnimatedCard delay={500}>
           <Pressable
-            style={styles.negotiateCard}
+            accessibilityRole="button"
+            style={styles.broadcastCTA}
             onPress={() =>
               router.push({
                 pathname: "/(customer)/service-providers",
@@ -596,36 +596,14 @@ export default function HomeScreen() {
               })
             }
           >
-            <LinearGradient
-              colors={[theme.colors.secondary, theme.colors.secondaryPressed]}
-              style={styles.negotiateGrad}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-            >
-              <View style={styles.negotiateLeft}>
-                <Text style={[styles.negotiateTitle, isUrdu && styles.urduText]}>
-                  {t.negotiatePrice}
-                </Text>
-                <Text
-                  style={[styles.negotiateSubtitle, isUrdu && styles.urduText]}
-                >
-                  {t.indriveStyle}
-                </Text>
-                <View style={styles.negotiateBtn}>
-                  <Text
-                    style={[styles.negotiateBtnText, isUrdu && styles.urduText]}
-                  >
-                    {t.makeAnOffer}
-                  </Text>
-                  <Icon name="arrow-right" size={13} color={theme.colors.onBrand} />
-                </View>
+            <View style={styles.broadcastContent}>
+              <Icon name="trending-down" size={20} color={theme.colors.primary} />
+              <View style={styles.shortcutCopy}>
+                <Text style={[styles.broadcastCTATitle, localizedText]}>{t.negotiatePrice}</Text>
+                <Text style={[styles.broadcastCTASub, localizedText]}>{t.indriveStyle}</Text>
               </View>
-              <Icon
-                name="trending-down"
-                size={52}
-                color="rgba(255,255,255,0.25)"
-              />
-            </LinearGradient>
+              <Icon name="chevron-right" size={18} color={theme.colors.textSecondary} />
+            </View>
           </Pressable>
         </AnimatedCard>
 
@@ -726,8 +704,8 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
   location: { ...theme.typography.caption, color: theme.colors.textSecondary, fontFamily: theme.typography.label.fontFamily },
   notifBtn: {
-    width: redesign.control.iconButtonSize,
-    height: redesign.control.iconButtonSize,
+    width: Math.max(redesign.control.iconButtonSize, 48),
+    height: Math.max(redesign.control.iconButtonSize, 48),
     borderRadius: theme.radius.md,
     backgroundColor: theme.colors.surfaceAlt,
     alignItems: "center",
@@ -770,14 +748,6 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     justifyContent: "center",
   },
   searchPlaceholder: { flex: 1, ...theme.typography.body, color: theme.colors.textMuted },
-  filterBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    backgroundColor: theme.colors.surfaceAlt,
-    alignItems: "center",
-    justifyContent: "center",
-  },
   scroll: { flex: 1 },
   scrollContent: { paddingBottom: 100 },
   bannerScroll: { paddingHorizontal: redesign.layout.horizontalPadding, paddingTop: 16 },
@@ -819,51 +789,18 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   sectionTitle: { ...theme.typography.h3, color: theme.colors.text },
   seeAll: { ...theme.typography.label, color: theme.colors.primary },
   servicesRow: { flexDirection: "row", gap: 8, paddingRight: 16, paddingTop: 2 },
-  statsRow: { flexDirection: "row", gap: 8 },
-  statCard: {
-    flex: 1,
-    borderRadius: theme.radius.md,
-    padding: 14,
+  statsRow: {
+    flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    borderWidth: redesign.visual.cardBorderWidth,
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     borderColor: theme.colors.border,
   },
-  statValue: { ...theme.typography.h3 },
-  statLabel: { ...theme.typography.caption, fontFamily: theme.typography.label.fontFamily, color: theme.colors.textSecondary },
+  statCard: { flex: 1, minWidth: 0, paddingHorizontal: 6, alignItems: "center", gap: 4 },
+  statValue: { ...theme.typography.h3, color: theme.colors.text },
+  statLabel: { ...theme.typography.caption, fontFamily: theme.typography.label.fontFamily, textAlign: "center" },
   providerList: { gap: 8 },
-  negotiateCard: {
-    marginHorizontal: redesign.layout.horizontalPadding,
-    marginTop: redesign.layout.sectionGap,
-    borderRadius: theme.radius.xl,
-    overflow: "hidden",
-    ...theme.shadows.sm,
-  },
-  negotiateGrad: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    padding: 16,
-  },
-  negotiateLeft: { flex: 1, gap: 6 },
-  negotiateTitle: { fontSize: 17, fontWeight: "800", color: theme.colors.onBrand },
-  negotiateSubtitle: {
-    fontSize: 12,
-    color: "rgba(255,255,255,0.8)",
-    lineHeight: 17,
-  },
-  negotiateBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    alignSelf: "flex-start",
-    backgroundColor: "rgba(255,255,255,0.25)",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-    marginTop: 4,
-  },
-  negotiateBtnText: { color: theme.colors.onBrand, fontSize: 12, fontWeight: "700" },
   emergencyCard: {
     marginHorizontal: redesign.layout.horizontalPadding,
     marginTop: 14,
@@ -916,6 +853,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     fontSize: 12,
     lineHeight: 17,
   },
+  retryButton: { minHeight: 48, minWidth: 48, justifyContent: "center", alignItems: "center" },
   homeRetryText: { color: theme.colors.primary, fontSize: 12, fontWeight: "800" },
   urduText: {
     fontFamily: "System",
@@ -990,32 +928,16 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
 
   broadcastCTA: {
     marginHorizontal: redesign.layout.horizontalPadding,
-    marginTop: 10,
-    borderRadius: theme.radius.xl,
-    overflow: "hidden",
-    ...theme.shadows.sm,
+    marginTop: redesign.layout.sectionGap,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.border,
   },
-  broadcastGrad: {
-    flexDirection: "row",
-    alignItems: "center",
-    padding: 18,
-    gap: 12,
-  },
-  broadcastCTATitle: { fontSize: 16, fontWeight: "700", color: theme.colors.onBrand },
-  broadcastCTASub: {
-    fontSize: 12,
-    color: "rgba(255,255,255,0.85)",
-    lineHeight: 17,
-    marginTop: 4,
-  },
-  broadcastCTAArrow: {
-    width: 42,
-    height: 42,
-    borderRadius: 14,
-    backgroundColor: "rgba(255,255,255,0.2)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  shortcutCopy: { flex: 1, minWidth: 0, gap: 4 },
+  broadcastContent: { flexDirection: "row", alignItems: "center", minHeight: 64, gap: 12, padding: 14 },
+  broadcastCTATitle: { ...theme.typography.bodyStrong, color: theme.colors.primary },
+  broadcastCTASub: { ...theme.typography.caption, color: theme.colors.textSecondary },
 
   announcementOverlay: {
     flex: 1,

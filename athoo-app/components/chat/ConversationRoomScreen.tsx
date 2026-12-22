@@ -136,18 +136,10 @@ export function ConversationRoomScreen({
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   const botPad = Platform.OS === "web" ? 34 : insets.bottom;
   const isCustomer = role === "customer";
-  const accent = isCustomer
-    ? theme.colors.primary
-    : theme.colors.secondary;
-  const accentSoft = isCustomer
-    ? theme.colors.infoSoft
-    : theme.colors.premiumSoft;
-  const ownTextColor = isCustomer
-    ? theme.colors.onBrand
-    : theme.colors.onLight;
-  const ownMetaColor = isCustomer
-    ? "rgba(255,255,255,0.76)"
-    : theme.colors.onLight;
+  const accent = theme.colors.primary;
+  const accentSoft = theme.colors.infoSoft;
+  const ownTextColor = theme.dark ? theme.colors.onLight : theme.colors.onBrand;
+  const ownMetaColor = ownTextColor;
   const locale = isUrdu ? "ur-PK" : "en-PK";
   const localizedText = {
     textAlign,
@@ -810,7 +802,6 @@ function createStyles(theme: AthooTheme) {
       backgroundColor: theme.colors.surface,
       borderBottomWidth: redesign.visual.cardBorderWidth,
       borderBottomColor: theme.colors.border,
-      ...theme.shadows.sm,
       zIndex: 5,
     },
     headerButton: {
@@ -963,7 +954,6 @@ function createStyles(theme: AthooTheme) {
       borderWidth: redesign.visual.cardBorderWidth,
       borderColor: theme.colors.border,
       borderBottomLeftRadius: 6,
-      ...theme.shadows.sm,
     },
     messageText: {
       ...theme.typography.body,
@@ -1005,7 +995,6 @@ function createStyles(theme: AthooTheme) {
       backgroundColor: theme.colors.surface,
       borderWidth: redesign.visual.cardBorderWidth,
       borderColor: theme.colors.border,
-      ...theme.shadows.sm,
     },
     syncIcon: {
       width: 42,
@@ -1042,7 +1031,6 @@ function createStyles(theme: AthooTheme) {
       backgroundColor: theme.colors.surface,
       borderWidth: redesign.visual.cardBorderWidth,
       borderColor: theme.colors.border,
-      ...theme.shadows.sm,
     },
     emptyIcon: {
       width: 66,
@@ -1080,7 +1068,6 @@ function createStyles(theme: AthooTheme) {
       backgroundColor: theme.colors.surface,
       borderTopWidth: redesign.visual.cardBorderWidth,
       borderTopColor: theme.colors.border,
-      ...theme.shadows.sm,
     },
     composer: {
       minHeight: redesign.control.largeHeight,
@@ -1119,7 +1106,6 @@ function createStyles(theme: AthooTheme) {
       alignItems: "center",
       justifyContent: "center",
       marginBottom: 0,
-      ...theme.shadows.sm,
     },
     sendButtonDisabled: {
       opacity: redesign.visual.disabledOpacity,

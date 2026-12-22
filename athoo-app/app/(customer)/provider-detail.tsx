@@ -1,3 +1,4 @@
+import { normalizeProviderRating } from "@/utils/discovery";
 import { Icon } from "@/components/ui/Icon";
 import { LinearGradient } from "expo-linear-gradient";
 import { router, useLocalSearchParams } from "expo-router";
@@ -184,8 +185,8 @@ export default function ProviderDetailScreen() {
 
   const initials = getInitials(provider.name);
   const color = provider.profileColor || theme.colors.primary;
-  const ratingDisplay = provider.rating ? (provider.rating / 10).toFixed(1) : "New";
-  const ratingNum = provider.rating ? parseFloat((provider.rating / 10).toFixed(1)) : 0;
+  const ratingNum = normalizeProviderRating(provider.rating);
+  const ratingDisplay = ratingNum > 0 ? ratingNum.toFixed(1) : "New";
   const rateLabel = provider.ratePerHour ? `Rs. ${provider.ratePerHour.toLocaleString()}/hr` : "Negotiable";
 
   return (

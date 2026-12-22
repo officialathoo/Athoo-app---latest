@@ -42,7 +42,6 @@ export function BookingCard({ booking, role, onPress, onContact, compact = false
   const status = getStatusConfig(theme, tr)[booking.status];
   const person = role === "customer" ? booking.providerName : booking.customerName;
   const personImage = role === "customer" ? booking.providerProfileImage : booking.customerProfileImage;
-  const personColor = role === "customer" ? (booking.providerProfileColor || theme.colors.primary) : (booking.customerProfileColor || theme.colors.primary);
   const initial = person?.charAt(0)?.toUpperCase() || "?";
   const isActive = ACTIVE_STATUSES.includes(booking.status);
   const contactRole = role === "customer" ? tr("Provider") : tr("Customer");
@@ -60,19 +59,18 @@ export function BookingCard({ booking, role, onPress, onContact, compact = false
       style={({ pressed }) => [styles.card, compact && styles.cardCompact, pressed && styles.pressed]}
     >
       <View style={styles.row}>
-        {personImage ? (
-          <PrivateImage
-            objectPath={personImage}
-            accessibilityLabel={`${person} ${tr("profile photo")}`}
-            style={[styles.avatar, { width: avatarSize, height: avatarSize, borderRadius: avatarRadius }]}
-          />
-        ) : (
-          <View style={[styles.avatarFallback, { width: avatarSize, height: avatarSize, borderRadius: avatarRadius, backgroundColor: `${personColor}22` }]}>
-            <Text style={[styles.avatarInitial, { color: personColor, fontSize: compact ? 13 : 15 }]}>{initial}</Text>
-          </View>
-        )}
+        <PrivateImage
+          objectPath={personImage}
+          accessibilityLabel={`${person} ${tr("profile photo")}`}
+          style={[styles.avatar, { width: avatarSize, height: avatarSize, borderRadius: avatarRadius }]}
+          fallback={(
+            <View style={[styles.avatarFallback, { width: avatarSize, height: avatarSize, borderRadius: avatarRadius, backgroundColor: theme.colors.surfaceAlt }]}>
+              <Text style={[styles.avatarInitial, { color: theme.colors.text, fontSize: compact ? 13 : 15 }]}>{initial}</Text>
+            </View>
+          )}
+        />
         <View style={styles.info}>
-          <Text style={[styles.service, compact && styles.serviceCompact]} numberOfLines={1}>{booking.service}</Text>
+          <Text style={[styles.service, compact && styles.serviceCompact]} numberOfLines={compact ? 1 : 2}>{booking.service}</Text>
           <Text style={styles.person} numberOfLines={1}>{person}</Text>
         </View>
         <View style={styles.rightColumn}>
@@ -132,12 +130,11 @@ function createStyles(theme: AthooTheme, isUrdu: boolean) {
     card: {
       backgroundColor: theme.colors.surface,
       borderColor: theme.colors.border,
-      borderWidth: 1,
+      borderWidth: StyleSheet.hairlineWidth,
       borderRadius: theme.radius.lg,
       padding: theme.spacing.md,
       marginBottom: theme.spacing.sm,
       gap: theme.spacing.sm,
-      ...theme.shadows.sm,
     },
     cardCompact: { padding: 11, borderRadius: theme.radius.md, marginBottom: 6 },
     pressed: { opacity: 0.84 },
@@ -158,7 +155,7 @@ function createStyles(theme: AthooTheme, isUrdu: boolean) {
       overflow: "hidden",
     },
     avatarInitial: { fontWeight: "700" },
-    info: { flex: 1, gap: 2 },
+    info: { flex: 1, minWidth: 0, gap: 2 },
     service: { fontSize: 14, fontWeight: "700", color: theme.colors.text, textAlign: isUrdu ? "right" : "left", writingDirection: isUrdu ? "rtl" : "ltr" },
     serviceCompact: { fontSize: 13 },
     person: { fontSize: 11, color: theme.colors.textSecondary, textAlign: isUrdu ? "right" : "left", writingDirection: isUrdu ? "rtl" : "ltr" },

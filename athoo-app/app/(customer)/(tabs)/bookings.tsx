@@ -1,7 +1,7 @@
 import { Icon } from "@/components/ui/Icon";
 import { LinearGradient } from "expo-linear-gradient";
-import { router } from "expo-router";
-import React, { useEffect, useState , useMemo} from "react";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import React, { useCallback, useEffect, useState, useMemo} from "react";
 import {
   Alert,
   Modal,
@@ -107,11 +107,19 @@ export default function BookingsScreen() {
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   type BookingFilter = BookingStatus | "all" | "scheduled";
-  const [activeFilter, setActiveFilter] = useState<BookingFilter>("all");
+  const { filter } = useLocalSearchParams<{ filter?: string }>();
+  const requestedFilter = filter === "completed" || filter === "all" ? filter : null;
+  const [activeFilter, setActiveFilter] = useState<BookingFilter>(requestedFilter ?? "all");
   const [mainTab, setMainTab] = useState<"bookings" | "offers">("bookings");
+  useFocusEffect(useCallback(() => {
+    if (requestedFilter) {
+      setActiveFilter(requestedFilter);
+      setMainTab("bookings");
+    }
+  }, [requestedFilter]));
 
   const FILTERS: { label: string; value: BookingFilter; icon: string; color: string }[] = [
-    { label: isUrdu ? "Ø³Ø¨" : "All", value: "all", icon: "list", color: theme.colors.primary },
+    { label: t.allBookingsFilter, value: "all", icon: "list", color: theme.colors.primary },
     { label: tr("Scheduled"), value: "scheduled", icon: "calendar", color: theme.colors.secondary },
     { label: t.pending, value: "pending", icon: "clock", color: theme.colors.warning },
     { label: t.active, value: "accepted", icon: "check-circle", color: theme.colors.info },
@@ -355,7 +363,9 @@ export default function BookingsScreen() {
             <Pressable
               key={f.value}
               onPress={() => setActiveFilter(f.value)}
-              style={[styles.filterChip, isActive && { backgroundColor: f.color, borderColor: f.color }]}
+              style={[styles.filterChip, isActive && { backgroundColor: theme.colors.infoSoft, borderColor: theme.colors.primary }]}
+              accessibilityRole="button"
+              accessibilityState={{ selected: isActive }}
             >
               <Text style={[styles.filterText, isActive && styles.filterTextActive]}>{f.label}</Text>
               {cnt > 0 && (
@@ -539,6 +549,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
   filterContent: { paddingHorizontal: redesign.layout.horizontalPadding, paddingVertical: 9, gap: 8 },
   filterChip: {
+    minHeight: 48,
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
@@ -550,7 +561,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderColor: theme.colors.border,
   },
   filterText: { ...theme.typography.caption, fontFamily: theme.typography.label.fontFamily, color: theme.colors.textSecondary },
-  filterTextActive: { color: theme.colors.onBrand },
+  filterTextActive: { color: theme.colors.primary },
   badge: {
     width: 16,
     height: 16,

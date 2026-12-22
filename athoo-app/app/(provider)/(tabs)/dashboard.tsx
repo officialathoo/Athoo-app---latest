@@ -319,6 +319,7 @@ export default function ProviderDashboard() {
           </View>
           <Switch
             value={isAvailable}
+            accessibilityLabel={t.availableForJobs}
             disabled={active.length > 0 && isAvailable === false}
             onValueChange={async (val) => {
               try {
@@ -355,7 +356,7 @@ export default function ProviderDashboard() {
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.broadcastBannerTitle}>
-                Broadcast Jobs{openBroadcastCount > 0 ? ` (${openBroadcastCount})` : ""}
+                {t.nearbyJobRequests}{openBroadcastCount > 0 ? ` (${openBroadcastCount})` : ""}
               </Text>
               <Text style={styles.broadcastBannerSub}>
                 {openBroadcastCount > 0
@@ -368,27 +369,27 @@ export default function ProviderDashboard() {
         </Pressable>
 
         <View style={styles.statsGrid}>
-          <View style={[styles.statCard, { backgroundColor: theme.colors.primary + "15" }]}>
-            <Text style={[styles.statVal, { color: theme.colors.primary }]}>
+          <View style={styles.statCard}>
+            <Text style={styles.statVal}>
               {dashboardLoading ? "—" : totalJobs}
             </Text>
             <Text style={styles.statLabel}>{t.totalJobs}</Text>
           </View>
-          <View style={[styles.statCard, { backgroundColor: theme.colors.warning + "15" }]}>
-            <Text style={[styles.statVal, { color: theme.colors.warning }]}>
+          <View style={styles.statCard}>
+            <Text style={styles.statVal}>
               {dashboardLoading ? "—" : pendingJobs}
             </Text>
             <Text style={styles.statLabel}>{t.pendingJobs}</Text>
           </View>
-          <View style={[styles.statCard, { backgroundColor: theme.colors.success + "15" }]}>
-            <Text style={[styles.statVal, { color: theme.colors.success }]}>
+          <View style={styles.statCard}>
+            <Text style={styles.statVal}>
               {dashboardLoading ? "—" : completedJobs}
             </Text>
             <Text style={styles.statLabel}>{t.done}</Text>
           </View>
-          <View style={[styles.statCard, { backgroundColor: theme.colors.secondary + "15" }]}>
-            <Text style={[styles.statVal, { color: theme.colors.secondary }]}>
-              {totalEarnings > 0 ? `${Math.round(totalEarnings / 1000)}k` : "0"}
+          <View style={styles.statCard}>
+            <Text style={styles.statVal}>
+              {dashboardLoading ? "—" : formatCurrency(totalEarnings)}
             </Text>
             <Text style={styles.statLabel}>{t.earned}</Text>
           </View>
@@ -589,18 +590,9 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     color: theme.colors.textSecondary,
     marginTop: 1,
   },
-  statsGrid: { flexDirection: "row", flexWrap: "wrap", gap: redesign.layout.cardGap },
-  statCard: {
-    flex: 1,
-    minWidth: "45%",
-    borderRadius: radius.md,
-    padding: redesign.layout.cardGap,
-    alignItems: "center",
-    gap: 4,
-    borderWidth: redesign.visual.cardBorderWidth,
-    borderColor: theme.colors.border,
-  },
-  statVal: { fontSize: 22, fontWeight: "800" },
+  statsGrid: { flexDirection: "row", flexWrap: "wrap", rowGap: 4, backgroundColor: theme.colors.surface, borderRadius: radius.md, paddingVertical: 6, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border },
+  statCard: { flex: 1, minWidth: "45%", padding: 10, alignItems: "center", gap: 4 },
+  statVal: { ...theme.typography.h3, color: theme.colors.text, textAlign: "center" },
   statLabel: {
     fontSize: 11,
     fontWeight: "600",

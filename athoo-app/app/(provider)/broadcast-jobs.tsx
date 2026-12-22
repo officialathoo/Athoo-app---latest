@@ -258,7 +258,7 @@ export default function BroadcastJobsScreen() {
   if (loading) {
     return (
       <View style={[styles.container, { paddingTop: topPad, alignItems: "center", justifyContent: "center" }]}>
-        <ActivityIndicator size="large" color={theme.colors.secondary} />
+        <ActivityIndicator size="large" color={theme.colors.primary} />
         <Text style={{ color: theme.colors.textSecondary, marginTop: 12 }}>Loading broadcast requests...</Text>
       </View>
     );
@@ -280,7 +280,7 @@ export default function BroadcastJobsScreen() {
           accessibilityRole="button"
           testID="provider-broadcast-jobs-load-retry"
         >
-          <Text style={{ color: theme.colors.secondary, fontWeight: "700" }}>Retry</Text>
+          <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>Retry</Text>
         </Pressable>
       </View>
     );
@@ -333,7 +333,7 @@ export default function BroadcastJobsScreen() {
           <RefreshControl
             refreshing={refreshing}
             onRefresh={() => void load("refresh")}
-            tintColor={theme.colors.secondary}
+            tintColor={theme.colors.primary}
           />
         }
         removeClippedSubviews
@@ -347,7 +347,7 @@ export default function BroadcastJobsScreen() {
               <Text style={[styles.emptyTitle, { color: theme.colors.danger }]}>Refresh Failed</Text>
               <Text style={styles.emptyText}>{loadError}</Text>
               <Pressable onPress={() => void load("refresh")} accessibilityRole="button">
-                <Text style={{ color: theme.colors.secondary, fontWeight: "700" }}>Retry</Text>
+                <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>Retry</Text>
               </Pressable>
             </View>
           ) : null
@@ -385,8 +385,8 @@ export default function BroadcastJobsScreen() {
                     })();
                 return (
                   <View style={styles.reqHeader}>
-                    <View style={[styles.reqCatIcon, { backgroundColor: theme.colors.secondary + "20" }]}>
-                      <Icon name="tool" size={18} color={theme.colors.secondary} />
+                    <View style={[styles.reqCatIcon, { backgroundColor: theme.colors.primary + "20" }]}>
+                      <Icon name="tool" size={18} color={theme.colors.primary} />
                     </View>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.reqService}>{req.serviceLabel}</Text>
@@ -550,7 +550,7 @@ export default function BroadcastJobsScreen() {
                     >
                       {isSubmitting
                         ? <ActivityIndicator size="small" color={theme.colors.onBrand} />
-                        : <><Icon name="send" size={14} color={theme.colors.onBrand} /><Text style={styles.submitText}>{myResp ? "Send Revision" : "Send Counter"}</Text></>}
+                        : <><Icon name="send" size={14} color={theme.dark ? theme.colors.onLight : theme.colors.onBrand} /><Text style={styles.submitText}>{myResp ? "Send Revision" : "Send Counter"}</Text></>}
                     </Pressable>
                   </View>
                 </View>
@@ -583,7 +583,7 @@ export default function BroadcastJobsScreen() {
                     </>
                   ) : (
                     <Pressable style={styles.respondBtn} onPress={() => openCounter(req)}>
-                      <Icon name="send" size={15} color={theme.colors.onBrand} />
+                      <Icon name="send" size={15} color={theme.dark ? theme.colors.onLight : theme.colors.onBrand} />
                       <Text style={styles.respondBtnText}>Send Hourly Quote</Text>
                     </Pressable>
                   )}
@@ -610,7 +610,6 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     gap: redesign.layout.cardGap,
     borderBottomWidth: redesign.visual.cardBorderWidth,
     borderBottomColor: theme.colors.border,
-    ...theme.shadows.sm,
   },
   backBtn: {
     width: redesign.control.iconButtonSize,
@@ -626,7 +625,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   headerSub: { ...theme.typography.caption, color: theme.colors.textMuted, marginTop: 1 },
 
   countBadge: {
-    backgroundColor: theme.colors.secondary,
+    backgroundColor: theme.colors.primary,
     minWidth: 28,
     height: 28,
     paddingHorizontal: 7,
@@ -634,7 +633,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  countBadgeText: { fontSize: 13, fontWeight: "800", color: theme.colors.onBrand },
+  countBadgeText: { fontSize: 13, fontWeight: "800", color: theme.dark ? theme.colors.onLight : theme.colors.onBrand },
 
   emptyCard: {
     alignItems: "center",
@@ -644,7 +643,6 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderRadius: radius.lg,
     borderWidth: redesign.visual.cardBorderWidth,
     borderColor: theme.colors.border,
-    ...theme.shadows.sm,
   },
   emptyTitle: { fontSize: 18, fontWeight: "800", color: theme.colors.text },
   emptyText: { fontSize: 13, color: theme.colors.textSecondary, textAlign: "center", lineHeight: 20 },
@@ -656,7 +654,6 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     gap: 10,
     borderWidth: redesign.visual.cardBorderWidth,
     borderColor: theme.colors.border,
-    ...theme.shadows.sm,
   },
 
   reqHeader: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
@@ -685,10 +682,10 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderRadius: radius.md,
     padding: 10,
     borderWidth: redesign.visual.cardBorderWidth,
-    borderColor: theme.colors.secondary + "30",
+    borderColor: theme.colors.primary + "30",
   },
   offerLabel: { fontSize: 12, fontWeight: "600", color: theme.colors.textSecondary },
-  offerAmt: { fontSize: 20, fontWeight: "800", color: theme.colors.secondary, flexShrink: 1, flexWrap: "wrap" },
+  offerAmt: { fontSize: 20, fontWeight: "800", color: theme.colors.primary, flexShrink: 1, flexWrap: "wrap" },
 
   openPriceBox: {
     flexDirection: "row",
@@ -743,7 +740,6 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     backgroundColor: theme.colors.success,
     borderRadius: radius.md,
     paddingHorizontal: 10,
-    ...theme.shadows.sm,
   },
   acceptOfferText: { fontSize: 13, fontWeight: "800", color: theme.colors.onBrand, textAlign: "center" },
   counterOfferBtn: {
@@ -754,10 +750,10 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     backgroundColor: theme.colors.surface,
     borderRadius: radius.md,
     borderWidth: redesign.visual.inputBorderWidth,
-    borderColor: theme.colors.secondary,
+    borderColor: theme.colors.primary,
     paddingHorizontal: 10,
   },
-  counterOfferText: { fontSize: 13, fontWeight: "800", color: theme.colors.secondary, textAlign: "center" },
+  counterOfferText: { fontSize: 13, fontWeight: "800", color: theme.colors.primary, textAlign: "center" },
   initialActions: { gap: 9 },
   acceptanceHint: { fontSize: 11, color: theme.colors.textMuted, lineHeight: 16, textAlign: "center" },
   closedResponseBox: {
@@ -784,11 +780,11 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     backgroundColor: theme.colors.input,
     borderRadius: radius.md,
     borderWidth: redesign.visual.inputBorderWidth,
-    borderColor: theme.colors.secondary,
+    borderColor: theme.colors.primary,
     paddingHorizontal: 12,
     paddingVertical: 4,
   },
-  formRs: { fontSize: 18, fontWeight: "800", color: theme.colors.secondary },
+  formRs: { fontSize: 18, fontWeight: "800", color: theme.colors.primary },
   formPriceInput: { flex: 1, fontSize: 20, fontWeight: "800", color: theme.colors.text, paddingVertical: 8 },
   formMsgInput: {
     backgroundColor: theme.colors.input,
@@ -818,12 +814,11 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    backgroundColor: theme.colors.secondary,
+    backgroundColor: theme.colors.primary,
     borderRadius: radius.md,
-    ...theme.shadows.sm,
   },
   submitBtnDisabled: { opacity: redesign.visual.disabledOpacity },
-  submitText: { fontSize: 14, fontWeight: "800", color: theme.colors.onBrand },
+  submitText: { fontSize: 14, fontWeight: "800", color: theme.dark ? theme.colors.onLight : theme.colors.onBrand },
 
   respondBtn: {
     minHeight: redesign.control.standardHeight,
@@ -831,11 +826,10 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    backgroundColor: theme.colors.secondary,
+    backgroundColor: theme.colors.primary,
     borderRadius: radius.md,
-    ...theme.shadows.sm,
   },
-  respondBtnText: { fontSize: 14, fontWeight: "800", color: theme.colors.onBrand },
+  respondBtnText: { fontSize: 14, fontWeight: "800", color: theme.dark ? theme.colors.onLight : theme.colors.onBrand },
   videoModalOverlay: {
     flex: 1,
     backgroundColor: theme.colors.text,

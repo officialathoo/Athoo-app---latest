@@ -9,7 +9,6 @@ import type { AthooTheme } from "@/design/theme";
 import { redesign } from "@/design/redesign";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { PrivateImage } from "@/services/storage";
-import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
 import React, { useMemo, useState } from "react";
 import {
@@ -80,12 +79,9 @@ export function ConversationListScreen({
 
   const locale = isUrdu ? "ur-PK" : "en-PK";
   const isCustomer = role === "customer";
-  const accent = isCustomer
-    ? theme.colors.primary
-    : theme.colors.secondary;
-  const accentSoft = isCustomer
-    ? theme.colors.infoSoft
-    : theme.colors.premiumSoft;
+  const accent = theme.colors.primary;
+  const accentSoft = theme.colors.infoSoft;
+  const accentText = theme.dark ? theme.colors.onLight : theme.colors.onBrand;
   const otherRoleFallback = isCustomer ? t.provider : t.customer;
 
   const [query, setQuery] = useState("");
@@ -291,30 +287,9 @@ export function ConversationListScreen({
             style={styles.emptyMotion}
           >
             <View style={styles.emptyCard}>
-              <LinearGradient
-                colors={
-                  isCustomer
-                    ? [
-                        theme.colors.primary,
-                        theme.colors.primaryPressed,
-                      ]
-                    : [
-                        theme.colors.secondary,
-                        theme.colors.secondaryPressed,
-                      ]
-                }
-                style={styles.emptyIcon}
-              >
-                <Icon
-                  name="message-circle"
-                  size={31}
-                  color={
-                    isCustomer
-                      ? theme.colors.onBrand
-                      : theme.colors.onLight
-                  }
-                />
-              </LinearGradient>
+              <View style={[styles.emptyIcon, { backgroundColor: accentSoft }]}>
+                <Icon name="message-circle" size={28} color={accent} />
+              </View>
 
               <Text
                 style={[
@@ -354,19 +329,13 @@ export function ConversationListScreen({
                 <Icon
                   name={isCustomer ? "search" : "briefcase"}
                   size={16}
-                  color={
-                    isCustomer
-                      ? theme.colors.onBrand
-                      : theme.colors.onLight
-                  }
+                  color={accentText}
                 />
                 <Text
                   style={[
                     styles.emptyActionText,
                     {
-                      color: isCustomer
-                        ? theme.colors.onBrand
-                        : theme.colors.onLight,
+                      color: accentText,
                     },
                   ]}
                 >
@@ -436,7 +405,7 @@ export function ConversationListScreen({
                       style={[
                         styles.noMatchesActionText,
                         {
-                          color: isCustomer ? theme.colors.onBrand : theme.colors.onLight,
+                          color: accentText,
                         },
                       ]}
                     >
@@ -524,7 +493,6 @@ export function ConversationListScreen({
                     styles.conversationCard,
                     hasUnread &&
                       {
-                        borderColor: accent,
                         backgroundColor: accentSoft,
                       },
                     pressed && styles.cardPressed,
@@ -647,9 +615,7 @@ export function ConversationListScreen({
                             style={[
                               styles.unreadBadgeText,
                               {
-                                color: isCustomer
-                                  ? theme.colors.onBrand
-                                  : theme.colors.onLight,
+                                color: accentText,
                               },
                             ]}
                           >
@@ -728,7 +694,6 @@ function createStyles(theme: AthooTheme) {
       backgroundColor: theme.colors.surface,
       borderBottomWidth: redesign.visual.cardBorderWidth,
       borderBottomColor: theme.colors.border,
-      ...theme.shadows.sm,
     },
     headerCopy: {
       flex: 1,
@@ -765,7 +730,6 @@ function createStyles(theme: AthooTheme) {
       alignItems: "center",
       justifyContent: "center",
       borderWidth: redesign.visual.cardBorderWidth,
-      ...theme.shadows.sm,
     },
     secureBadge: {
       minHeight: 32,
@@ -836,12 +800,12 @@ function createStyles(theme: AthooTheme) {
     conversationCard: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 10,
-      padding: 10,
-      borderRadius: theme.radius.lg,
+      gap: 12,
+      paddingVertical: 11,
+      paddingHorizontal: 10,
       backgroundColor: theme.colors.surface,
-      borderWidth: redesign.visual.cardBorderWidth,
-      borderColor: theme.colors.border,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: theme.colors.border,
     },
     cardPressed: {
       opacity: 0.86,
@@ -1059,7 +1023,6 @@ function createStyles(theme: AthooTheme) {
       alignItems: "center",
       justifyContent: "center",
       gap: 7,
-      ...theme.shadows.sm,
     },
     emptyActionText: {
       fontSize: 13,

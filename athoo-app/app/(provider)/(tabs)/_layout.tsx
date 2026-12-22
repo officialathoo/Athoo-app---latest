@@ -101,7 +101,7 @@ export default function ProviderTabLayout() {
       <BroadcastAlertHandler />
       <Tabs
         screenOptions={{
-          tabBarActiveTintColor: theme.colors.secondary,
+          tabBarActiveTintColor: theme.colors.primary,
           tabBarInactiveTintColor: theme.colors.textMuted,
           headerShown: false,
           tabBarHideOnKeyboard: true,
@@ -130,7 +130,7 @@ export default function ProviderTabLayout() {
           options={{
             title: t.dashboard,
             tabBarIcon: ({ color, focused }) => (
-              <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.warningSoft, borderRadius: theme.radius.sm }]}>
+              <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.infoSoft, borderRadius: theme.radius.sm }]}>
                 <Icon name="grid" size={theme.iconSize.md} color={color} />
                 {openBroadcastCount > 0 && (
                   <BroadcastBadge count={openBroadcastCount} backgroundColor={theme.colors.danger} />
@@ -148,7 +148,7 @@ export default function ProviderTabLayout() {
                 (b) => b.status === "pending"
               ).length;
               return (
-                <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.warningSoft, borderRadius: theme.radius.sm }]}>
+                <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.infoSoft, borderRadius: theme.radius.sm }]}>
                   <Icon name="briefcase" size={theme.iconSize.md} color={color} />
                   {pendingCount > 0 && <UnreadBadge count={pendingCount} backgroundColor={theme.colors.danger} />}
                 </View>
@@ -161,7 +161,7 @@ export default function ProviderTabLayout() {
           options={{
             title: t.earnings,
             tabBarIcon: ({ color, focused }) => (
-              <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.warningSoft, borderRadius: theme.radius.sm }]}>
+              <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.infoSoft, borderRadius: theme.radius.sm }]}>
                 <Icon name="dollar-sign" size={theme.iconSize.md} color={color} />
               </View>
             ),
@@ -172,7 +172,7 @@ export default function ProviderTabLayout() {
           options={{
             title: t.chat,
             tabBarIcon: ({ color, focused }) => (
-              <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.warningSoft, borderRadius: theme.radius.sm }]}>
+              <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.infoSoft, borderRadius: theme.radius.sm }]}>
                 <Icon name="message-circle" size={theme.iconSize.md} color={color} />
                 {unreadMessageCount > 0 && <UnreadBadge count={unreadMessageCount} backgroundColor={theme.colors.danger} />}
               </View>
@@ -184,7 +184,7 @@ export default function ProviderTabLayout() {
           options={{
             title: t.profile,
             tabBarIcon: ({ color, focused }) => (
-              <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.warningSoft, borderRadius: theme.radius.sm }]}>
+              <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.infoSoft, borderRadius: theme.radius.sm }]}>
                 <Icon name="user" size={theme.iconSize.md} color={color} />
               </View>
             ),

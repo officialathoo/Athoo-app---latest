@@ -32,7 +32,7 @@ import { realtime } from "@/services/api";
 import { useLang } from "@/context/LanguageContext";
 import { api } from "@/services/api";
 import { getDistanceKm } from "@/utils/distance";
-import { matchingCategories, normalizeDiscoveryText, providerRecommendationScore } from "@/utils/discovery";
+import { matchingCategories, normalizeDiscoveryText, normalizeProviderRating, providerRecommendationScore } from "@/utils/discovery";
 import { useTheme } from "@/context/ThemeContext";
 import { useToast } from "@/context/ToastContext";
 import type { AthooTheme } from "@/design/theme";
@@ -936,7 +936,8 @@ export default function SearchScreen() {
                       ? `${serviceLabels.slice(0, 2).join(" • ")} • +${serviceLabels.length - 2}`
                       : serviceLabels.join(" • ") || "Service";
                     const color = p.profileColor || theme.colors.primary;
-                    const rating = p.rating ? (p.rating / 10).toFixed(1) : "New";
+                    const score = normalizeProviderRating(p.rating);
+                    const rating = score > 0 ? score.toFixed(1) : t.newProvider;
                     const rateLabel = p.ratePerHour
                       ? `Rs. ${p.ratePerHour.toLocaleString()}/hr`
                       : "Negotiable";
@@ -1211,7 +1212,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   cityRow: { flexDirection: "row", gap: 6, alignItems: "center" },
 
   cityChip: {
-    minHeight: 32,
+    minHeight: 48,
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: theme.radius.pill,
@@ -1223,17 +1224,17 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   cityChipActive: {
-    backgroundColor: theme.colors.primary,
+    backgroundColor: theme.colors.infoSoft,
     borderColor: theme.colors.primary,
   },
 
   cityText: { fontSize: 12, fontWeight: "600", color: theme.colors.textSecondary },
-  cityTextActive: { color: theme.colors.onBrand },
+  cityTextActive: { color: theme.colors.primary },
 
   sortRow: { flexDirection: "row", gap: 6, paddingTop: 1, alignItems: "center" },
 
   sortChip: {
-    minHeight: 32,
+    minHeight: 48,
     paddingHorizontal: 11,
     paddingVertical: 6,
     borderRadius: theme.radius.pill,
@@ -1245,8 +1246,8 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   sortChipActive: {
-    backgroundColor: theme.colors.secondary,
-    borderColor: theme.colors.secondary,
+    backgroundColor: theme.colors.infoSoft,
+    borderColor: theme.colors.primary,
   },
 
   sortText: {
@@ -1256,7 +1257,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   sortTextActive: {
-    color: theme.colors.onBrand,
+    color: theme.colors.primary,
   },
 
   filterSummaryRow: {
@@ -1279,7 +1280,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     color: theme.colors.textSecondary,
   },
   resetFiltersButton: {
-    minHeight: 30,
+    minHeight: 48,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
