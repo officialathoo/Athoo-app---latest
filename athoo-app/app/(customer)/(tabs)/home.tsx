@@ -209,43 +209,51 @@ export default function HomeScreen() {
     if (mode !== "background") setHomeError(null);
 
     try {
-      const results = await Promise.allSettled([
-      api.getCustomerHomeConfig().then((res) => { const next = { ...DEFAULT_HOME_CONFIG, ...res.config }; setHomeConfig(next); void cacheHomePart({ homeConfig: next }); }),
-      api.getMarketingBanners("customer").then((res) => {
-        const next = Array.isArray(res.banners) ? res.banners : [];
-        setApiBanners(next);
-        setBannersStatus("success");
-        void cacheHomePart({ banners: next });
-      }).catch((error) => {
-        setBannersStatus("error");
-        throw error;
-      }),
-      api.getProviders(undefined, { limit: HOME_PROVIDER_FETCH_LIMIT, sort: "top" }).then((res) => {
-        const next = res.providers as Provider[];
-        setTopProviders(next);
-        void cacheHomePart({ providers: next });
-      }).catch((error: unknown) => {
-        if (mode !== "background") setHomeError("Could not load providers. Tap Retry to try again.");
-        throw error;
-      }).finally(() => setHomeLoading(false)),
-      api.getPlatformStats().then((data) => {
-        const next = { providerCount: data.providerCount || 0, categoryCount: data.categoryCount || 0, avgRating: data.avgRating || 0 };
-        setPlatformStats(next);
-        void cacheHomePart({ platformStats: next });
-      }),
-      api.getEmergencyContacts().then((res) => {
-        const next = Array.isArray(res.contacts) ? res.contacts : [];
-        setEmergencyContacts(next);
-        void cacheHomePart({ emergencyContacts: next });
-      }),
-      api.getBroadcastRequests({ status: "open" }).then((res) =>
-        setActiveBroadcasts((res.requests || []).filter((request: any) => request.status === "open"))
-      ),
-    ]);
+      const providersRequest = api.getProviders(undefined, { limit: HOME_PROVIDER_FETCH_LIMIT, sort: "top" })
+        .then((res) => {
+          const next = res.providers as Provider[];
+          setTopProviders(next);
+          void cacheHomePart({ providers: next });
+        })
+        .finally(() => setHomeLoading(false));
 
-      const failures = results.filter((result) => result.status === "rejected").length;
-      if (failures >= 3 && mode !== "background") {
-        setHomeError((current) => current ?? "Some home content could not be refreshed. Pull down or tap retry.");
+      const [providerResult, ...otherResults] = await Promise.allSettled([
+        providersRequest,
+        api.getCustomerHomeConfig().then((res) => {
+          const next = { ...DEFAULT_HOME_CONFIG, ...res.config };
+          setHomeConfig(next);
+          void cacheHomePart({ homeConfig: next });
+        }),
+        api.getMarketingBanners("customer").then((res) => {
+          const next = Array.isArray(res.banners) ? res.banners : [];
+          setApiBanners(next);
+          setBannersStatus("success");
+          void cacheHomePart({ banners: next });
+        }).catch((error) => {
+          setBannersStatus("error");
+          throw error;
+        }),
+        api.getPlatformStats().then((data) => {
+          const next = { providerCount: data.providerCount || 0, categoryCount: data.categoryCount || 0, avgRating: data.avgRating || 0 };
+          setPlatformStats(next);
+          void cacheHomePart({ platformStats: next });
+        }),
+        api.getEmergencyContacts().then((res) => {
+          const next = Array.isArray(res.contacts) ? res.contacts : [];
+          setEmergencyContacts(next);
+          void cacheHomePart({ emergencyContacts: next });
+        }),
+        api.getBroadcastRequests({ status: "open" }).then((res) =>
+          setActiveBroadcasts((res.requests || []).filter((request: any) => request.status === "open"))
+        ),
+      ]);
+
+      if (mode !== "background") {
+        if (providerResult.status === "rejected") {
+          setHomeError("Could not load providers. Tap Retry to try again.");
+        } else if (otherResults.filter((result) => result.status === "rejected").length >= 3) {
+          setHomeError("Some home content could not be refreshed. Pull down or tap retry.");
+        }
       }
       hasLoadedHomeRef.current = true;
       customerHomeLoadedThisSession = true;
