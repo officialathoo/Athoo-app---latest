@@ -34,6 +34,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 4
       - uses: pnpm/action-setup@v6
         with:
           version: 10.33.2
@@ -94,34 +95,49 @@ jobs:
           node -e 'const updates = require(process.argv[1]); if (!Array.isArray(updates) || updates.length!==1 || updates[0].platform!=="android" || updates[0].runtimeVersion!=="2.2.0" || !updates[0].id) throw new Error("Unexpected EAS publish result."); console.log("Published Android production update:", JSON.stringify({id:updates[0].id,group:updates[0].group,runtimeVersion:updates[0].runtimeVersion}));' "$id_file"
       - name: Verify Expo serves the published Android update
         run: |
-          node <<'NODE'
-          const [update] = require(process.env.RUNNER_TEMP + "/athoo-published-update.json");
-          const expected = update.id.replace(/-/g, "");
-          const url = "https://u.expo.dev/" + process.env.EAS_PROJECT_ID;
-          (async () => {
-            for (let attempt = 0; attempt < 5; attempt++) {
-              const response = await fetch(url, {
-                headers: {
-                  Accept: "application/expo+json",
-                  "expo-protocol-version": "0",
-                  "expo-platform": "android",
-                  "expo-runtime-version": "2.2.0",
-                  "expo-channel-name": "production",
-                },
-                signal: AbortSignal.timeout(15000),
-              });
-              if (response.ok && response.status === 200) {
-                const manifest = await response.json();
-                if (manifest.id?.replace(/-/g, "") === expected && manifest.runtimeVersion === "2.2.0") {
-                  const bundle = await fetch(manifest.launchAsset.url, {headers: {Range:"bytes=0-63"}, signal: AbortSignal.timeout(15000)});
-                  if (bundle.ok && (await bundle.arrayBuffer()).byteLength > 0) {
-                    console.log("Verified the production Android manifest and launch bundle for update " + update.id);
-                    return;
-                  }
-                }
-              }
-              await new Promise(resolve => setTimeout(resolve, 4000));
-            }
-            throw new Error("Expo did not yet return the published Android update manifest and launch bundle.");
-          })().catch(error => { console.error(error.message); process.exitCode = 1; });
-          NODE
+          python3 <<'PY'
+          import json
+          import os
+          import time
+          from email import policy
+          from email.parser import BytesParser
+          from pathlib import Path
+          from urllib.error import HTTPError, URLError
+          from urllib.request import Request, urlopen
+
+          updates = Path(os.environ["RUNNER_TEMP"]) / "athoo-published-update.json"
+          update = json.loads(updates.read_text())[0]
+          expected = update["id"].replace("-", "")
+          url = "https://u.expo.dev/" + os.environ["EAS_PROJECT_ID"]
+          request = Request(url, headers={
+              "Accept": "multipart/mixed, application/expo+json, application/json",
+              "expo-protocol-version": "1",
+              "expo-platform": "android",
+              "expo-runtime-version": "2.2.0",
+              "expo-channel-name": "production",
+          })
+          for attempt in range(5):
+              try:
+                  with urlopen(request, timeout=15) as response:
+                      content_type = response.headers["content-type"]
+                      payload = response.read()
+                  if content_type.startswith("multipart/mixed"):
+                      mime_header = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n"
+                      parts = BytesParser(policy=policy.default).parsebytes(mime_header.encode() + payload)
+                      manifests = [json.loads(part.get_payload(decode=True)) for part in parts.iter_parts()
+                                   if part.get_param("name", header="content-disposition") == "manifest"]
+                      manifest = manifests[0] if manifests else {}
+                  else:
+                      manifest = json.loads(payload)
+                  if manifest.get("id", "").replace("-", "") == expected and manifest.get("runtimeVersion") == "2.2.0":
+                      bundle_request = Request(manifest["launchAsset"]["url"], headers={"Range": "bytes=0-63"})
+                      with urlopen(bundle_request, timeout=15) as bundle:
+                          if bundle.read(64):
+                              print("Verified the production Android manifest and launch bundle for update", update["id"])
+                              break
+              except (HTTPError, URLError, TimeoutError, ValueError) as error:
+                  print("Manifest check attempt", attempt + 1, "returned", type(error).__name__, getattr(error, "code", ""))
+              time.sleep(4)
+          else:
+              raise SystemExit("Expo did not return the published Android update manifest and launch bundle.")
+          PY
