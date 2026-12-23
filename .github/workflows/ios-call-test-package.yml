@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: pnpm/action-setup@v6
         with:
           version: 10.33.2
@@ -106,7 +106,7 @@ jobs:
           assert info["NSMicrophoneUsageDescription"]
           assert "iPhoneOS" in info["CFBundleSupportedPlatforms"]
           executable = app / info["CFBundleExecutable"]
-          subprocess.run(["lipo", "-verify_arch", "arm64", str(executable)], check=True)
+          subprocess.run(["lipo", str(executable), "-verify_arch", "arm64"], check=True)
           bundle = (app / "main.jsbundle").read_bytes()
           assert b"https://athoo-api.onrender.com" in bundle
           assert b"ringingExpiresAt" in bundle and b"Call declined" in bundle
