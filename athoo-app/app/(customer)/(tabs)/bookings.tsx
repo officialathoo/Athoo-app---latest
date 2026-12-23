@@ -1,7 +1,7 @@
 import { Icon } from "@/components/ui/Icon";
 import { LinearGradient } from "expo-linear-gradient";
-import { router } from "expo-router";
-import React, { useEffect, useState , useMemo} from "react";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import React, { useCallback, useEffect, useState, useMemo} from "react";
 import {
   Alert,
   Modal,
@@ -107,11 +107,19 @@ export default function BookingsScreen() {
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   type BookingFilter = BookingStatus | "all" | "scheduled";
-  const [activeFilter, setActiveFilter] = useState<BookingFilter>("all");
+  const { filter } = useLocalSearchParams<{ filter?: string }>();
+  const requestedFilter = filter === "completed" || filter === "all" ? filter : null;
+  const [activeFilter, setActiveFilter] = useState<BookingFilter>(requestedFilter ?? "all");
   const [mainTab, setMainTab] = useState<"bookings" | "offers">("bookings");
+  useFocusEffect(useCallback(() => {
+    if (requestedFilter) {
+      setActiveFilter(requestedFilter);
+      setMainTab("bookings");
+    }
+  }, [requestedFilter]));
 
   const FILTERS: { label: string; value: BookingFilter; icon: string; color: string }[] = [
-    { label: isUrdu ? "Ø³Ø¨" : "All", value: "all", icon: "list", color: theme.colors.primary },
+    { label: t.allBookingsFilter, value: "all", icon: "list", color: theme.colors.primary },
     { label: tr("Scheduled"), value: "scheduled", icon: "calendar", color: theme.colors.secondary },
     { label: t.pending, value: "pending", icon: "clock", color: theme.colors.warning },
     { label: t.active, value: "accepted", icon: "check-circle", color: theme.colors.info },
@@ -184,6 +192,8 @@ export default function BookingsScreen() {
       <View style={[styles.mainTabRow, { backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
         <Pressable
           style={[styles.mainTab, mainTab === "bookings" && styles.mainTabActive]}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: mainTab === "bookings" }}
           onPress={() => setMainTab("bookings")}
         >
           <Icon name="calendar" size={14} color={mainTab === "bookings" ? theme.colors.primary : theme.colors.textMuted} />
@@ -193,12 +203,14 @@ export default function BookingsScreen() {
           </View>}
         </Pressable>
         <Pressable
-          style={[styles.mainTab, mainTab === "offers" && styles.mainTabActiveOrange]}
+          style={[styles.mainTab, mainTab === "offers" && styles.mainTabActive]}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: mainTab === "offers" }}
           onPress={() => setMainTab("offers")}
         >
-          <Icon name="dollar-sign" size={14} color={mainTab === "offers" ? theme.colors.secondary : theme.colors.textMuted} />
-          <Text style={[styles.mainTabText, mainTab === "offers" && { color: theme.colors.secondary }, isUrdu && styles.urduText]}>{t.myOffers}</Text>
-          {activeNegotiations.length > 0 && <View style={[styles.tabBadge, mainTab === "offers" && { backgroundColor: theme.colors.secondary }]}>
+          <Icon name="dollar-sign" size={14} color={mainTab === "offers" ? theme.colors.primary : theme.colors.textMuted} />
+          <Text style={[styles.mainTabText, mainTab === "offers" && styles.mainTabTextActive, isUrdu && styles.urduText]}>{t.myOffers}</Text>
+          {activeNegotiations.length > 0 && <View style={[styles.tabBadge, mainTab === "offers" && { backgroundColor: theme.colors.primary }]}>
             <Text style={[styles.tabBadgeText, mainTab === "offers" && { color: theme.colors.onBrand }]}>{activeNegotiations.length}</Text>
           </View>}
         </Pressable>
@@ -321,26 +333,7 @@ export default function BookingsScreen() {
         </ScrollView>
       ) : (
         <>
-      <AnimatedCard delay={60}>
-        <View style={styles.summaryStrip}>
-          <View style={styles.stripItem}>
-            <Text style={[styles.stripVal, { color: theme.colors.primary }]}>{allBookings.length}</Text>
-            <Text style={styles.stripLabel}>Total</Text>
-          </View>
-          <View style={styles.stripDiv} />
-          <View style={styles.stripItem}>
-            <Text style={[styles.stripVal, { color: theme.colors.info }]}>{activeCount}</Text>
-            <Text style={styles.stripLabel}>Active</Text>
-          </View>
-          <View style={styles.stripDiv} />
-          <View style={styles.stripItem}>
-            <Text style={[styles.stripVal, { color: theme.colors.success }]}>
-              Rs.{totalSpent.toLocaleString()}
-            </Text>
-            <Text style={styles.stripLabel}>Spent</Text>
-          </View>
-        </View>
-      </AnimatedCard>
+
 
       <ScrollView
         horizontal
@@ -355,7 +348,9 @@ export default function BookingsScreen() {
             <Pressable
               key={f.value}
               onPress={() => setActiveFilter(f.value)}
-              style={[styles.filterChip, isActive && { backgroundColor: f.color, borderColor: f.color }]}
+              style={[styles.filterChip, isActive && { backgroundColor: theme.colors.infoSoft, borderColor: theme.colors.primary }]}
+              accessibilityRole="button"
+              accessibilityState={{ selected: isActive }}
             >
               <Text style={[styles.filterText, isActive && styles.filterTextActive]}>{f.label}</Text>
               {cnt > 0 && (
@@ -373,6 +368,26 @@ export default function BookingsScreen() {
         contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 80 }]}
         showsVerticalScrollIndicator={false}
       >
+      <View>
+        <View style={styles.summaryStrip}>
+          <View style={styles.stripItem}>
+            <Text style={styles.stripVal}>{allBookings.length}</Text>
+            <Text style={styles.stripLabel}>{tr("Total")}</Text>
+          </View>
+          <View style={styles.stripDiv} />
+          <View style={styles.stripItem}>
+            <Text style={styles.stripVal}>{activeCount}</Text>
+            <Text style={styles.stripLabel}>{t.active}</Text>
+          </View>
+          <View style={styles.stripDiv} />
+          <View style={styles.stripItem}>
+            <Text style={styles.stripVal}>
+              Rs.{totalSpent.toLocaleString()}
+            </Text>
+            <Text style={styles.stripLabel}>{t.spent}</Text>
+          </View>
+        </View>
+      </View>
         {filtered.length === 0 ? (
           <AnimatedCard>
             <View style={styles.empty}>
@@ -526,8 +541,8 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderBottomWidth: redesign.visual.cardBorderWidth,
     borderBottomColor: theme.colors.border,
   },
-  stripItem: { flex: 1, alignItems: "center", gap: 2 },
-  stripVal: { ...theme.typography.h3 },
+  stripItem: { flex: 1, minWidth: 0, alignItems: "center", gap: 2, paddingHorizontal: 4 },
+  stripVal: { ...theme.typography.bodyStrong, textAlign: "center", color: theme.colors.text },
   stripLabel: { ...theme.typography.caption, color: theme.colors.textSecondary, fontFamily: theme.typography.label.fontFamily },
   stripDiv: { width: 1, height: 30, backgroundColor: theme.colors.border },
   filterScroll: {
@@ -539,6 +554,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
   filterContent: { paddingHorizontal: redesign.layout.horizontalPadding, paddingVertical: 9, gap: 8 },
   filterChip: {
+    minHeight: 48,
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
@@ -550,7 +566,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderColor: theme.colors.border,
   },
   filterText: { ...theme.typography.caption, fontFamily: theme.typography.label.fontFamily, color: theme.colors.textSecondary },
-  filterTextActive: { color: theme.colors.onBrand },
+  filterTextActive: { color: theme.colors.primary },
   badge: {
     width: 16,
     height: 16,
@@ -632,7 +648,6 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderBottomColor: "transparent",
   },
   mainTabActive: { borderBottomColor: theme.colors.primary },
-  mainTabActiveOrange: { borderBottomColor: theme.colors.secondary },
   mainTabText: { ...theme.typography.label, color: theme.colors.textMuted },
   mainTabTextActive: { color: theme.colors.primary },
   tabBadge: {

@@ -46,7 +46,7 @@ test("customer discovery and booking tabs localize primary actions without chang
   const search = read(mainTabs[1]);
   const bookings = read(mainTabs[2]);
   assert.match(search, /const DEFAULT_CITIES = \["All Areas"\]/);
-  assert.match(search, /c === "All Areas" \? t\.allAreas : c/);
+  assert.match(search, /const label = city === "All Areas" \? t\.allAreas : city/);
   assert.match(search, /placeholder=\{t\.searchPlaceholder\}/);
   assert.match(search, /theme\.colors\.input/);
   assert.match(bookings, /formatCurrency/);

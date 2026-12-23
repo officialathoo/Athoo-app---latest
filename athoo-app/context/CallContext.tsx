@@ -1,13 +1,15 @@
 import { appLogger } from "@/lib/logger";
 import { apiErrorToMessage } from "@/lib/apiError";
-import { LinearGradient } from "expo-linear-gradient";
 import { router, usePathname } from "expo-router";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, AppState, AppStateStatus, Animated, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, AppState, AppStateStatus, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Audio } from "expo-av";
 import * as FileSystem from "expo-file-system/legacy";
 import { Icon } from "@/components/ui/Icon";
+import { Button } from "@/components/ui/Button";
+import { redesign } from "@/design/redesign";
+import { useLang } from "./LanguageContext";
 import { PrivateImage } from "@/services/storage";
 import { brandConfig } from "@/config/brand";
 import { soundService } from "@/services/SoundService";
@@ -194,63 +196,40 @@ function IncomingCallOverlay({ call, action, onAccept, onReject }: {
   onReject: () => void;
 }) {
   const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
   const { theme } = useTheme();
+  const { t, translate: tr, textAlign, writingDirection } = useLang();
   const styles = useMemo(() => createCallStyles(theme), [theme]);
-  const slideAnim = useRef(new Animated.Value(-220)).current;
   const actionBusy = action !== "idle";
-  const accepting = action === "accepting";
-  const rejecting = action === "rejecting";
-
-  useEffect(() => {
-    Animated.spring(slideAnim, { toValue: insets.top + 8, useNativeDriver: true }).start();
-  }, []);
 
   return (
-    <Animated.View style={[styles.incomingOverlay, { transform: [{ translateY: slideAnim }] }]}>
-      <LinearGradient colors={["#0D2B5E", "#1A3A6E", "#2D1B4E"]} style={styles.incomingGrad}>
-        <View style={styles.incomingTop}>
-          <Text style={styles.incomingLabel}>INCOMING CALL</Text>
-          <View style={styles.incomingRingRow}>
-            <View style={styles.incomingRingDot} />
-            <Text style={styles.incomingRingText}>RINGING</Text>
-          </View>
-        </View>
+    <View style={[styles.incomingOverlay, { top: insets.top + 8 }]}>
+      <ScrollView
+        style={{ maxHeight: Math.max(0, height - insets.top - insets.bottom - 16) }}
+        contentContainerStyle={styles.incomingContent}
+      >
+        <Text style={[styles.incomingLabel, { textAlign, writingDirection }]} accessibilityLiveRegion="polite">{tr("Incoming call")}</Text>
         <View style={styles.callerSection}>
           <PrivateImage
             objectPath={call.profileImage}
-            style={styles.callerAvatarImage}
-            resizeMode="cover"
+            style={styles.callerAvatar}
             fallback={
-              <View style={[styles.callerAvatar, { backgroundColor: call.callerColor || theme.colors.primary }]}>
+              <View style={[styles.callerAvatar, styles.avatarFallback]}>
                 <Text style={styles.callerAvatarText}>{call.callerInitials}</Text>
               </View>
             }
           />
-          <Text style={styles.callerName}>{call.callerName}</Text>
-          {call.service && <Text style={styles.callerService}>{call.service}</Text>}
-          <Text style={styles.callerSubtitle}>{`${brandConfig.displayName} ${brandConfig.descriptor}`}</Text>
+          <View style={styles.callerCopy}>
+            <Text style={[styles.callerName, { textAlign, writingDirection }]}>{call.callerName}</Text>
+            {call.service ? <Text style={[styles.callerService, { textAlign, writingDirection }]}>{tr(call.service)}</Text> : null}
+          </View>
         </View>
         <View style={styles.callActions}>
-          <View style={{ width: 80, alignItems: "center" }}>
-            <Pressable style={[styles.rejectCircle, actionBusy && styles.actionButtonDisabled]} onPress={onReject} disabled={actionBusy}>
-              <View style={styles.rejectCircleInner}>
-                {rejecting ? <ActivityIndicator size="small" color={theme.colors.white} /> : <Icon name="phone-off" size={26} color={theme.colors.white} />}
-              </View>
-            </Pressable>
-            <Text style={styles.callActionLabel}>Decline</Text>
-          </View>
-          <View style={styles.callRipple}>
-            <View style={styles.callRipple2} />
-            <Pressable style={[styles.acceptCircle, actionBusy && styles.actionButtonDisabled]} onPress={onAccept} disabled={actionBusy}>
-              {accepting ? <ActivityIndicator size="small" color={theme.colors.white} /> : <Icon name="phone" size={26} color={theme.colors.white} />}
-            </Pressable>
-          </View>
-          <View style={{ width: 80, alignItems: "center" }}>
-            <Text style={styles.callActionLabel}>Accept</Text>
-          </View>
+          <Button title={t.declineJob} variant="outline" style={styles.declineButton} onPress={onReject} disabled={actionBusy} loading={action === "rejecting"} />
+          <Button title={t.accept} style={styles.acceptButton} onPress={onAccept} disabled={actionBusy} loading={action === "accepting"} />
         </View>
-      </LinearGradient>
-    </Animated.View>
+      </ScrollView>
+    </View>
   );
 }
 
@@ -262,53 +241,47 @@ function ActiveCallBanner({ call, duration, action, onEnd }: {
   onEnd: () => void;
 }) {
   const { theme } = useTheme();
+  const { translate: tr, textAlign, writingDirection } = useLang();
   const styles = useMemo(() => createCallStyles(theme), [theme]);
-  const { push: guardedPush } = useNavigationGuard();
   const outgoing = call.state === "outgoing";
   const actionBusy = action !== "idle";
-
-  function fmt(s: number) {
-    return `${Math.floor(s / 60).toString().padStart(2, "0")}:${(s % 60).toString().padStart(2, "0")}`;
-  }
+  const elapsed = `${Math.floor(duration / 60).toString().padStart(2, "0")}:${(duration % 60).toString().padStart(2, "0")}`;
 
   return (
-    <Pressable style={styles.activeBanner} onPress={() => guardedPush("/call" as any)}>
-      <View style={styles.activeLiveDot} />
-      <View style={styles.activeCaller}>
+    <View style={styles.activeBanner}>
+      <Pressable
+        style={styles.activeCaller}
+        onPress={() => router.navigate("/call")}
+        accessibilityRole="button"
+        accessibilityLabel={tr("Return to call")}
+      >
         <PrivateImage
           objectPath={call.profileImage}
-          style={styles.activeAvatarImage}
-          resizeMode="cover"
+          style={styles.activeAvatar}
           fallback={
-            <View style={[styles.activeAvatar, { backgroundColor: call.callerColor || theme.colors.primary }]}>
+            <View style={[styles.activeAvatar, styles.avatarFallback]}>
               <Text style={styles.activeAvatarText}>{call.callerInitials}</Text>
             </View>
           }
         />
-        <View style={styles.activeIdentity}>
-          <Text style={styles.activeName}>{call.callerName}</Text>
-          <Text style={styles.activeTimer}>
-            {outgoing ? "Calling - tap to return" : `${fmt(duration)} - tap to return`}
+        <View style={styles.callerCopy}>
+          <Text style={[styles.activeName, { textAlign, writingDirection }]} numberOfLines={2}>{call.callerName}</Text>
+          <Text style={[styles.callerService, { textAlign, writingDirection }]}>
+            {outgoing ? tr("Calling") : elapsed}
           </Text>
         </View>
-      </View>
+      </Pressable>
       <Pressable
         style={[styles.endBannerBtn, actionBusy && styles.actionButtonDisabled]}
+        onPress={onEnd}
         disabled={actionBusy}
-        onPress={(event) => {
-          event.stopPropagation();
-          if (!actionBusy) onEnd();
-        }}
         accessibilityRole="button"
-        accessibilityLabel="End call"
+        accessibilityLabel={tr("End call")}
+        accessibilityState={{ disabled: actionBusy, busy: action === "ending" }}
       >
-        {actionBusy ? (
-          <ActivityIndicator size="small" color={theme.colors.white} />
-        ) : (
-          <Icon name="phone-off" size={16} color={theme.colors.white} />
-        )}
+        {actionBusy ? <ActivityIndicator size="small" color={theme.colors.danger} /> : <Icon name="phone-off" size={19} color={theme.colors.danger} />}
       </Pressable>
-    </Pressable>
+    </View>
   );
 }
 
@@ -1928,47 +1901,33 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
 
 const createCallStyles = (theme: AthooTheme) => StyleSheet.create({
   incomingOverlay: {
-    position: "absolute", top: 0, left: 0, right: 0, zIndex: 9999,
-    shadowColor: theme.colors.overlay, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.5, shadowRadius: 20, elevation: 30,
+    position: "absolute", width: "94%", zIndex: 9999, maxWidth: 480, alignSelf: "center",
+    borderRadius: theme.radius.lg, borderWidth: 1, borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface, ...theme.shadows.md,
   },
-  incomingGrad: {
-    marginHorizontal: 12, borderRadius: 24, overflow: "hidden",
-    paddingHorizontal: 20, paddingBottom: 28, paddingTop: 16,
-  },
-  incomingTop: { alignItems: "center", gap: 6, marginBottom: 20 },
-  incomingLabel: { fontSize: 13, color: theme.colors.white, fontWeight: "600", letterSpacing: 1 },
-  incomingRingRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  incomingRingDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: theme.colors.success },
-  incomingRingText: { fontSize: 12, color: theme.colors.success, fontWeight: "700" },
-  callerSection: { alignItems: "center", gap: 8, marginBottom: 24 },
-  callerAvatar: { width: 80, height: 80, borderRadius: 40, alignItems: "center", justifyContent: "center", borderWidth: 3, borderColor: theme.colors.white + "80", overflow: "hidden" },
-  callerAvatarImage: { width: 80, height: 80, borderRadius: 40, borderWidth: 3, borderColor: theme.colors.white + "99" },
-  callerAvatarText: { fontSize: 30, fontWeight: "800", color: theme.colors.white },
-  callerName: { fontSize: 24, fontWeight: "800", color: theme.colors.white },
-  callerService: { fontSize: 14, color: theme.colors.white + "E6", fontWeight: "500" },
-  callerSubtitle: { fontSize: 11, color: theme.colors.white + "CC", marginTop: 2 },
-  callActions: { flexDirection: "row", justifyContent: "space-around", alignItems: "flex-start" },
-  rejectCircle: { alignItems: "center", gap: 8 },
-  acceptCircle: { width: 72, height: 72, borderRadius: 36, backgroundColor: theme.colors.success, alignItems: "center", justifyContent: "center" },
-  callRipple: { width: 80, height: 80, borderRadius: 40, backgroundColor: theme.colors.success + "4D", alignItems: "center", justifyContent: "center" },
-  callRipple2: { ...StyleSheet.absoluteFillObject, borderRadius: 44, backgroundColor: theme.colors.success + "26", margin: -6 },
-  callActionLabel: { fontSize: 12, color: theme.colors.white + "E6", fontWeight: "600" },
-  actionButtonDisabled: { opacity: 0.55 },
-  rejectCircleInner: { width: 72, height: 72, borderRadius: 36, backgroundColor: theme.colors.danger, alignItems: "center", justifyContent: "center" },
+  incomingContent: { padding: 14, gap: 12 },
+  incomingLabel: { ...theme.typography.label, color: theme.colors.textSecondary },
+  callerSection: { flexDirection: "row", alignItems: "center", gap: 12 },
+  callerCopy: { flex: 1, minWidth: 0, gap: 3 },
+  callerAvatar: { width: 52, height: 52, borderRadius: 26, flexShrink: 0, backgroundColor: theme.colors.surfaceAlt },
+  avatarFallback: { alignItems: "center", justifyContent: "center" },
+  callerAvatarText: { ...theme.typography.h3, color: theme.colors.primary },
+  callerName: { ...theme.typography.h3, color: theme.colors.text },
+  callerService: { ...theme.typography.caption, color: theme.colors.textSecondary },
+  callActions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  declineButton: { flexGrow: 1, flexBasis: 112, minWidth: 0, paddingHorizontal: 10, borderColor: theme.colors.border },
+  acceptButton: { flexGrow: 1, flexBasis: 112, minWidth: 0, paddingHorizontal: 10, shadowOpacity: 0, elevation: 0 },
+  actionButtonDisabled: { opacity: redesign.visual.disabledOpacity },
   activeBanner: {
-    position: "absolute", top: Platform.OS === "web" ? 67 : 54, left: 12, right: 12, zIndex: 8888,
-    backgroundColor: theme.colors.success, borderRadius: 16, flexDirection: "row", alignItems: "center",
-    paddingHorizontal: 14, paddingVertical: 10, gap: 10,
-    shadowColor: theme.colors.success, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.4, shadowRadius: 12, elevation: 20,
+    position: "absolute", top: Platform.OS === "web" ? 67 : 54, width: "94%", zIndex: 8888,
+    maxWidth: 480, alignSelf: "center", flexDirection: "row", alignItems: "center",
+    paddingHorizontal: 8, paddingVertical: 4, gap: 8,
+    backgroundColor: theme.colors.surface, borderRadius: theme.radius.md, borderWidth: 1,
+    borderColor: theme.colors.border, ...theme.shadows.sm,
   },
-  activeLiveDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: theme.colors.white },
-  activeCaller: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10 },
-  activeIdentity: { flex: 1, minWidth: 0 },
-  activeAvatar: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", overflow: "hidden" },
-  activeAvatarImage: { width: 32, height: 32, borderRadius: 16 },
-  activeAvatarText: { fontSize: 12, fontWeight: "700", color: theme.colors.white },
-  activeName: { fontSize: 13, fontWeight: "700", color: theme.colors.white },
-  activeTimer: { fontSize: 12, color: theme.colors.white + "E6" },
-  endBannerBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: theme.colors.danger, alignItems: "center", justifyContent: "center" },
+  activeCaller: { flex: 1, minWidth: 0, minHeight: redesign.control.compactHeight, flexDirection: "row", alignItems: "center", gap: 8, padding: 4 },
+  activeAvatar: { width: 32, height: 32, borderRadius: 16, flexShrink: 0, backgroundColor: theme.colors.surfaceAlt },
+  activeAvatarText: { ...theme.typography.label, color: theme.colors.primary },
+  activeName: { ...theme.typography.label, color: theme.colors.text },
+  endBannerBtn: { width: redesign.control.iconButtonSize, height: redesign.control.iconButtonSize, flexShrink: 0, borderRadius: theme.radius.md, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.surfaceAlt },
 });
-

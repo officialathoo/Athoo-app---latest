@@ -9,7 +9,6 @@ import type { AthooTheme } from "@/design/theme";
 import { redesign } from "@/design/redesign";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { PrivateImage } from "@/services/storage";
-import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
 import React, { useMemo, useState } from "react";
 import {
@@ -80,12 +79,9 @@ export function ConversationListScreen({
 
   const locale = isUrdu ? "ur-PK" : "en-PK";
   const isCustomer = role === "customer";
-  const accent = isCustomer
-    ? theme.colors.primary
-    : theme.colors.secondary;
-  const accentSoft = isCustomer
-    ? theme.colors.infoSoft
-    : theme.colors.premiumSoft;
+  const accent = theme.colors.primary;
+  const accentSoft = theme.colors.infoSoft;
+  const accentText = theme.dark ? theme.colors.onLight : theme.colors.onBrand;
   const otherRoleFallback = isCustomer ? t.provider : t.customer;
 
   const [query, setQuery] = useState("");
@@ -176,25 +172,9 @@ export function ConversationListScreen({
           <Text style={[styles.title, localizedText]}>
             {tr("Messages")}
           </Text>
-          <View
-            style={[
-              styles.headerMeta,
-              isUrdu && styles.headerMetaRtl,
-            ]}
-          >
-            <Icon name="shield" size={13} color={accent} />
-            <Text
-              style={[
-                styles.headerMetaText,
-                localizedText,
-                { color: accent },
-              ]}
-            >
-              {unreadTotal > 0
-                ? `${unreadTotal} ${tr("unread")} - ${myChats.length} ${tr("conversations")}`
-                : `${myChats.length} ${tr("secure conversations")}`}
-            </Text>
-          </View>
+          {unreadTotal > 0 ? (
+            <Text style={[styles.headerMetaText, localizedText]}>{unreadTotal} {tr("unread")}</Text>
+          ) : null}
         </View>
 
         <View style={styles.headerActions}>
@@ -235,24 +215,7 @@ export function ConversationListScreen({
             >
               <Icon name="edit" size={18} color={accent} />
             </Pressable>
-          ) : (
-            <View
-              style={[
-                styles.secureBadge,
-                { backgroundColor: accentSoft },
-              ]}
-            >
-              <Icon name="lock" size={13} color={accent} />
-              <Text
-                style={[
-                  styles.secureBadgeText,
-                  { color: accent },
-                ]}
-              >
-                {tr("Secure")}
-              </Text>
-            </View>
-          )}
+          ) : null}
         </View>
       </View>
 
@@ -291,30 +254,9 @@ export function ConversationListScreen({
             style={styles.emptyMotion}
           >
             <View style={styles.emptyCard}>
-              <LinearGradient
-                colors={
-                  isCustomer
-                    ? [
-                        theme.colors.primary,
-                        theme.colors.primaryPressed,
-                      ]
-                    : [
-                        theme.colors.secondary,
-                        theme.colors.secondaryPressed,
-                      ]
-                }
-                style={styles.emptyIcon}
-              >
-                <Icon
-                  name="message-circle"
-                  size={31}
-                  color={
-                    isCustomer
-                      ? theme.colors.onBrand
-                      : theme.colors.onLight
-                  }
-                />
-              </LinearGradient>
+              <View style={[styles.emptyIcon, { backgroundColor: accentSoft }]}>
+                <Icon name="message-circle" size={28} color={accent} />
+              </View>
 
               <Text
                 style={[
@@ -354,19 +296,13 @@ export function ConversationListScreen({
                 <Icon
                   name={isCustomer ? "search" : "briefcase"}
                   size={16}
-                  color={
-                    isCustomer
-                      ? theme.colors.onBrand
-                      : theme.colors.onLight
-                  }
+                  color={accentText}
                 />
                 <Text
                   style={[
                     styles.emptyActionText,
                     {
-                      color: isCustomer
-                        ? theme.colors.onBrand
-                        : theme.colors.onLight,
+                      color: accentText,
                     },
                   ]}
                 >
@@ -402,7 +338,7 @@ export function ConversationListScreen({
               {query.length > 0 ? (
                 <Pressable
                   onPress={() => setQuery("")}
-                  hitSlop={8}
+                  style={styles.clearSearch}
                   accessibilityRole="button"
                   accessibilityLabel={tr("Clear search")}
                 >
@@ -424,24 +360,9 @@ export function ConversationListScreen({
                   <Pressable
                     accessibilityRole="button"
                     onPress={() => setQuery("")}
-                    style={({ pressed }) => [
-                      styles.noMatchesAction,
-                      {
-                        backgroundColor: accent,
-                        opacity: pressed ? 0.82 : 1,
-                      },
-                    ]}
+                    style={({ pressed }) => [styles.noMatchesAction, pressed && styles.cardPressed]}
                   >
-                    <Text
-                      style={[
-                        styles.noMatchesActionText,
-                        {
-                          color: isCustomer ? theme.colors.onBrand : theme.colors.onLight,
-                        },
-                      ]}
-                    >
-                      {tr("Clear search")}
-                    </Text>
+                    <Text style={styles.noMatchesActionText}>{tr("Clear search")}</Text>
                   </Pressable>
                 </View>
               </AnimatedCard>
@@ -524,7 +445,6 @@ export function ConversationListScreen({
                     styles.conversationCard,
                     hasUnread &&
                       {
-                        borderColor: accent,
                         backgroundColor: accentSoft,
                       },
                     pressed && styles.cardPressed,
@@ -647,9 +567,7 @@ export function ConversationListScreen({
                             style={[
                               styles.unreadBadgeText,
                               {
-                                color: isCustomer
-                                  ? theme.colors.onBrand
-                                  : theme.colors.onLight,
+                                color: accentText,
                               },
                             ]}
                           >
@@ -659,46 +577,9 @@ export function ConversationListScreen({
                       ) : null}
                     </View>
 
-                    <View
-                      style={[
-                        styles.contextRow,
-                        isUrdu && styles.rowReverse,
-                      ]}
-                    >
-                      <View
-                        style={[
-                          styles.servicePill,
-                          { backgroundColor: accentSoft },
-                        ]}
-                      >
-                        <Icon
-                          name="briefcase"
-                          size={11}
-                          color={accent}
-                        />
-                        <Text
-                          style={[
-                            styles.serviceText,
-                            { color: accent },
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {chat.service ||
-                            tr("Athoo conversation")}
-                        </Text>
-                      </View>
-
-                      <View style={styles.securityMini}>
-                        <Icon
-                          name="lock"
-                          size={10}
-                          color={theme.colors.textMuted}
-                        />
-                        <Text style={styles.securityMiniText}>
-                          {tr("Secure")}
-                        </Text>
-                      </View>
-                    </View>
+                    {chat.service ? (
+                      <Text style={[styles.serviceText, localizedText]} numberOfLines={1}>{chat.service}</Text>
+                    ) : null}
                   </View>
                 </Pressable>
               </AnimatedCard>
@@ -728,65 +609,41 @@ function createStyles(theme: AthooTheme) {
       backgroundColor: theme.colors.surface,
       borderBottomWidth: redesign.visual.cardBorderWidth,
       borderBottomColor: theme.colors.border,
-      ...theme.shadows.sm,
     },
     headerCopy: {
       flex: 1,
       minWidth: 0,
     },
     title: {
-      ...theme.typography.h2,
+      ...theme.typography.h1,
       color: theme.colors.text,
       letterSpacing: -0.4,
     },
-    headerMeta: {
-      marginTop: 3,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 5,
-    },
-    headerMetaRtl: {
-      flexDirection: "row-reverse",
-      alignSelf: "flex-end",
-    },
-    headerMetaText: {
-      ...theme.typography.caption,
-      fontFamily: theme.typography.label.fontFamily,
-    },
+    headerMetaText: { ...theme.typography.caption, color: theme.colors.textSecondary },
     headerActions: {
       flexDirection: "row",
       alignItems: "center",
       gap: 8,
     },
     composeButton: {
-      width: 40,
-      height: 40,
-      borderRadius: theme.radius.md,
+      width: redesign.control.iconButtonSize,
+      height: redesign.control.iconButtonSize,
+      borderRadius: theme.radius.sm,
       alignItems: "center",
       justifyContent: "center",
       borderWidth: redesign.visual.cardBorderWidth,
-      ...theme.shadows.sm,
-    },
-    secureBadge: {
-      minHeight: 32,
-      paddingHorizontal: 10,
-      borderRadius: 16,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 5,
-    },
-    secureBadgeText: {
-      fontSize: 10.5,
-      fontWeight: "800",
     },
     scroll: {
       flex: 1,
     },
     scrollContent: {
       flexGrow: 1,
+      width: "100%",
+      maxWidth: redesign.layout.maxContentWidth,
+      alignSelf: "center",
       paddingHorizontal: redesign.layout.compactHorizontalPadding,
-      paddingTop: 10,
-      gap: 10,
+      paddingTop: 8,
+      gap: 4,
     },
     searchBox: {
       minHeight: 40,
@@ -818,8 +675,9 @@ function createStyles(theme: AthooTheme) {
     noMatchesIcon: { width: 54, height: 54, borderRadius: theme.radius.lg, alignItems: "center", justifyContent: "center", marginBottom: 12 },
     noMatchesTitle: { ...theme.typography.h2, color: theme.colors.text, textAlign: "center" },
     noMatchesText: { marginTop: 6, ...theme.typography.body, color: theme.colors.textSecondary, textAlign: "center", maxWidth: 330 },
-    noMatchesAction: { minHeight: 42, marginTop: 14, paddingHorizontal: 16, borderRadius: theme.radius.md, alignItems: "center", justifyContent: "center" },
-    noMatchesActionText: { fontSize: 13, fontWeight: "900" },
+    clearSearch: { width: redesign.control.iconButtonSize, minHeight: redesign.control.compactHeight, alignItems: "center", justifyContent: "center", marginEnd: -6 },
+    noMatchesAction: { minHeight: redesign.control.compactHeight, marginTop: 14, paddingHorizontal: 16, borderRadius: theme.radius.md, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.surfaceAlt, borderWidth: 1, borderColor: theme.colors.border },
+    noMatchesActionText: { ...theme.typography.label, color: theme.colors.primary, textAlign: "center" },
     sectionHeader: {
       flexDirection: "row",
       alignItems: "center",
@@ -836,12 +694,13 @@ function createStyles(theme: AthooTheme) {
     conversationCard: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 10,
-      padding: 10,
-      borderRadius: theme.radius.lg,
-      backgroundColor: theme.colors.surface,
-      borderWidth: redesign.visual.cardBorderWidth,
-      borderColor: theme.colors.border,
+      gap: 12,
+      minHeight: 68,
+      paddingVertical: 10,
+      paddingHorizontal: 2,
+      backgroundColor: theme.colors.background,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: theme.colors.border,
     },
     cardPressed: {
       opacity: 0.86,
@@ -935,36 +794,7 @@ function createStyles(theme: AthooTheme) {
       fontSize: 9.5,
       fontWeight: "900",
     },
-    contextRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      marginTop: 2,
-    },
-    servicePill: {
-      maxWidth: "70%",
-      minHeight: 20,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 4,
-      paddingHorizontal: 8,
-      borderRadius: theme.radius.pill,
-    },
-    serviceText: {
-      flexShrink: 1,
-      fontSize: 10,
-      fontWeight: "800",
-    },
-    securityMini: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 3,
-    },
-    securityMiniText: {
-      fontSize: 9,
-      fontWeight: "700",
-      color: theme.colors.textMuted,
-    },
+    serviceText: { ...theme.typography.caption, color: theme.colors.textSecondary, marginTop: 2 },
     skeletonCard: {
       flexDirection: "row",
       alignItems: "center",
@@ -1059,7 +889,6 @@ function createStyles(theme: AthooTheme) {
       alignItems: "center",
       justifyContent: "center",
       gap: 7,
-      ...theme.shadows.sm,
     },
     emptyActionText: {
       fontSize: 13,

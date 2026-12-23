@@ -58,8 +58,13 @@ export function Button({
     danger: theme.colors.danger,
   }[variant];
 
-  const foregroundColor =
-    variant === "outline" || variant === "ghost" ? theme.colors.primary : theme.colors.white;
+  const foregroundColor = {
+    primary: theme.dark ? theme.colors.onLight : theme.colors.onBrand,
+    secondary: theme.colors.onLight,
+    outline: theme.colors.primary,
+    ghost: theme.colors.primary,
+    danger: theme.colors.onDanger,
+  }[variant];
 
   const padding = {
     sm: { paddingHorizontal: theme.spacing.lg, minHeight: 38 },

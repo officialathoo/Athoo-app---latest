@@ -1,7 +1,6 @@
 import { Icon } from "@/components/ui/Icon";
 import { AvatarPickerModals } from "@/components/ui/AvatarPickerModals";
 import { pickFromCamera, pickFromGallery } from "@/utils/mediaPicker";
-import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
 import React, { useEffect, useState , useMemo} from "react";
 import {
@@ -184,111 +183,115 @@ export default function ProfileScreen() {
       contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 80 }]}
       showsVerticalScrollIndicator={false}
     >
-      <LinearGradient colors={[theme.colors.primary, theme.colors.primaryPressed]}>
-        <SafeAreaView edges={["top"]} style={[styles.headerGrad, Platform.OS === "web" && { paddingTop: 67 }]}>
-          <View style={styles.headerTop}>
-            <Text style={styles.headerTitle}>{t.profile}</Text>
-            <Pressable onPress={handleLogout} style={styles.logoutTopBtn}>
-              <Icon name="log-out" size={16} color="rgba(255,255,255,0.8)" />
-            </Pressable>
-          </View>
+      <SafeAreaView edges={["top"]} style={[styles.profileHeader, styles.headerGrad, Platform.OS === "web" && { paddingTop: 67 }]}>
+        <View style={styles.headerTop}>
+          <Text style={styles.headerTitle}>{t.profile}</Text>
+          <Pressable onPress={handleLogout} style={styles.logoutTopBtn}>
+            <Icon name="log-out" size={16} color={theme.colors.primary} />
+          </Pressable>
+        </View>
 
-          <View style={styles.profileRow}>
-            <View style={styles.avatarContainer}>
-              <PrivateImage
-                objectPath={user?.profileImage}
-                style={styles.avatarLarge}
-                fallback={(
-                  <View style={[styles.avatarLarge, user?.profileColor ? { backgroundColor: user.profileColor } : null]}>
-                    <Text style={styles.avatarText}>{initials}</Text>
-                  </View>
-                )}
-              />
-
-              {uploadingPhoto && (
+        <View style={styles.profileRow}>
+          <View style={styles.avatarContainer}>
+            <PrivateImage
+              objectPath={user?.profileImage}
+              style={styles.avatarLarge}
+              fallback={
                 <View
-                  style={{
-                    position: "absolute",
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    borderRadius: 35,
-                    backgroundColor: "rgba(0,0,0,0.45)",
-                    justifyContent: "center",
-                    alignItems: "center",
-                  }}
+                  style={[
+                    styles.avatarLarge,
+                    user?.profileColor ? { backgroundColor: user.profileColor } : {},
+                  ]}
                 >
-                  <ActivityIndicator color={theme.colors.onBrand} size="small" />
+                  <Text style={styles.avatarText}>{initials}</Text>
                 </View>
-              )}
+              }
+            />
 
-              <Pressable
-                style={styles.avatarEdit}
-                onPress={() => !uploadingPhoto && setShowAvatarModal(true)}
+            {uploadingPhoto && (
+              <View
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  borderRadius: 40,
+                  backgroundColor: "rgba(0,0,0,0.45)",
+                  justifyContent: "center",
+                  alignItems: "center",
+                }}
               >
-                <Icon name="camera" size={12} color={theme.colors.onBrand} />
-              </Pressable>
-            </View>
-
-            <View style={styles.profileInfo}>
-              {editing ? (
-                <TextInput
-                  style={styles.nameEdit}
-                  value={name}
-                  onChangeText={setName}
-                  placeholder={tr("Your name")}
-                  placeholderTextColor="rgba(255,255,255,0.5)"
-                />
-              ) : (
-                <Text style={styles.profileName}>{user?.name}</Text>
-              )}
-
-              <Text style={styles.profilePhone}>{user?.phone}</Text>
-              {user?.publicId ? <Text style={styles.profilePublicId}>{tr("Athoo ID")}: {user.publicId}</Text> : null}
-
-              <View style={styles.verifiedBadge}>
-                <Icon name="shield" size={10} color={theme.colors.onBrand} />
-                <Text style={styles.verifiedText}>{tr("Verified Customer")}</Text>
+                <ActivityIndicator color={theme.colors.onBrand} size="small" />
               </View>
-            </View>
+            )}
 
             <Pressable
-              style={styles.editBtn}
-              onPress={() => {
-                if (editing) handleSave();
-                else setEditing(true);
-              }}
-              disabled={saving}
+              style={styles.avatarEdit}
+              accessibilityRole="button"
+              accessibilityLabel={t.changeProfilePhoto}
+              onPress={() => !uploadingPhoto && setShowAvatarModal(true)}
             >
-              {saving ? (
-                <ActivityIndicator size="small" color={theme.colors.onBrand} />
-              ) : (
-                <Icon name={editing ? "check" : "edit-2"} size={14} color={theme.colors.onBrand} />
-              )}
+              <Icon name="camera" size={12} color={theme.colors.onBrand} />
             </Pressable>
           </View>
-        </SafeAreaView>
-      </LinearGradient>
 
-      <AnimatedCard delay={60}>
+          <View style={styles.profileInfo}>
+            {editing ? (
+              <TextInput
+                style={styles.nameEdit}
+                value={name}
+                onChangeText={setName}
+                placeholder={tr("Your name")}
+                placeholderTextColor={theme.colors.textMuted}
+              />
+            ) : (
+              <Text numberOfLines={2} style={styles.profileName}>{user?.name}</Text>
+            )}
+
+            <Text style={styles.profilePhone}>{user?.phone}</Text>
+            {user?.publicId ? <Text style={styles.profilePublicId}>{tr("Athoo ID")}: {user.publicId}</Text> : null}
+
+            <View style={styles.verifiedBadge}>
+              <Icon name="shield" size={10} color={theme.colors.success} />
+              <Text style={styles.verifiedText}>{tr("Verified Customer")}</Text>
+            </View>
+          </View>
+
+          <Pressable
+            style={styles.editBtn}
+            accessibilityRole="button"
+            accessibilityLabel={editing ? t.saveProfileName : t.editProfileName}
+            onPress={() => {
+              if (editing) handleSave();
+              else setEditing(true);
+            }}
+            disabled={saving}
+          >
+            {saving ? (
+              <ActivityIndicator size="small" color={theme.colors.primary} />
+            ) : (
+              <Icon name={editing ? "check" : "edit-2"} size={14} color={theme.colors.primary} />
+            )}
+          </Pressable>
+        </View>
         <View style={styles.statsCard}>
           <Pressable
             style={styles.statItem}
-            onPress={() => router.push("/(customer)/(tabs)/bookings")}
+            onPress={() => router.push({ pathname: "/(customer)/(tabs)/bookings", params: { filter: "all" } })}
           >
-            <Text style={[styles.statVal, { color: theme.colors.primary }]}>{bookings.length}</Text>
-            <Text style={styles.statLbl}>Bookings</Text>
+            <Text style={styles.statVal}>{bookings.length}</Text>
+            <Text style={styles.statLbl}>{t.bookings}</Text>
           </Pressable>
 
           <View style={styles.statDivider} />
 
           <Pressable
             style={styles.statItem}
-            onPress={() => router.push({ pathname: "/(customer)/(tabs)/bookings" })}
+            onPress={() => router.push({ pathname: "/(customer)/(tabs)/bookings", params: { filter: "completed" } })}
           >
-            <Text style={[styles.statVal, { color: theme.colors.success }]}>{completed}</Text>
-            <Text style={styles.statLbl}>Completed</Text>
+            <Text style={styles.statVal}>{completed}</Text>
+            <Text style={styles.statLbl}>{t.completed}</Text>
           </Pressable>
 
           <View style={styles.statDivider} />
@@ -297,20 +300,13 @@ export default function ProfileScreen() {
             style={styles.statItem}
             onPress={() => router.push("/(customer)/billing")}
           >
-            <Text style={[styles.statVal, { color: theme.colors.secondary }]}>
+            <Text style={styles.statVal}>
               Rs.{spent > 0 ? (spent / 1000).toFixed(1) + "k" : "0"}
             </Text>
             <Text style={styles.statLbl}>{t.spent}</Text>
           </Pressable>
         </View>
-      </AnimatedCard>
-
-      <InviteFriendsCard
-        role="customer"
-        referralCode={user?.referralCode}
-        referralCount={user?.referralCount}
-        delay={80}
-      />
+      </SafeAreaView>
 
       {menuSections.map((section, si) => (
         <AnimatedCard key={si} delay={100 + si * 60}>
@@ -327,8 +323,8 @@ export default function ProfileScreen() {
                   ]}
                   onPress={() => handleMenuPress(item.route)}
                 >
-                  <View style={[styles.menuIconBox, { backgroundColor: item.color + "15" }]}>
-                    <Icon name={item.icon as any} size={17} color={item.color} />
+                  <View style={styles.menuIconBox}>
+                    <Icon name={item.icon as any} size={17} color={theme.colors.primary} />
                   </View>
                   <View style={styles.menuTextCol}>
                     <Text style={styles.menuLabel}>{item.label}</Text>
@@ -341,6 +337,13 @@ export default function ProfileScreen() {
           </View>
         </AnimatedCard>
       ))}
+
+      <InviteFriendsCard
+        role="customer"
+        referralCode={user?.referralCode}
+        referralCount={user?.referralCount}
+        delay={80}
+      />
 
       <AnimatedCard delay={300}>
         <View style={styles.menuSection}>
@@ -443,8 +446,9 @@ export default function ProfileScreen() {
 
 const createStyles = (theme: AthooTheme) => StyleSheet.create({
   container: { flex: 1, backgroundColor: theme.colors.background },
-  content: { paddingBottom: 120 },
+  content: { width: "100%", maxWidth: redesign.layout.maxContentWidth, alignSelf: "center", paddingBottom: 120 },
 
+  profileHeader: { backgroundColor: theme.colors.surface, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border, marginBottom: 20 },
   headerGrad: {
     paddingHorizontal: redesign.layout.horizontalPadding,
     paddingBottom: 26,
@@ -458,17 +462,17 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     marginBottom: 20,
   },
 
-  headerTitle: { ...theme.typography.h2, color: theme.colors.onBrand, letterSpacing: -0.3 },
+  headerTitle: { ...theme.typography.h1, color: theme.colors.text, letterSpacing: -0.3 },
 
   logoutTopBtn: {
     width: redesign.control.iconButtonSize,
     height: redesign.control.iconButtonSize,
     borderRadius: theme.radius.md,
-    backgroundColor: "rgba(255,255,255,0.16)",
+    backgroundColor: theme.colors.surfaceAlt,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: redesign.visual.cardBorderWidth,
-    borderColor: "rgba(255,255,255,0.22)",
+    borderColor: theme.colors.border,
   },
 
   profileRow: { flexDirection: "row", alignItems: "center", gap: 14 },
@@ -479,11 +483,11 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     width: 70,
     height: 70,
     borderRadius: 35,
-    backgroundColor: "rgba(255,255,255,0.2)",
+    backgroundColor: theme.colors.primary,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 3,
-    borderColor: "rgba(255,255,255,0.5)",
+    borderColor: theme.colors.border,
   },
 
   avatarText: { fontSize: 24, fontWeight: "800", color: theme.colors.onBrand },
@@ -495,87 +499,72 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     width: 24,
     height: 24,
     borderRadius: 12,
-    backgroundColor: theme.colors.secondary,
+    backgroundColor: theme.colors.primary,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 2,
-    borderColor: theme.colors.onBrand,
+    borderColor: theme.colors.surface,
   },
 
-  profileInfo: { flex: 1, gap: 4 },
+  profileInfo: { flex: 1, minWidth: 0, gap: 4 },
 
-  profileName: { ...theme.typography.h2, color: theme.colors.onBrand, letterSpacing: -0.25 },
+  profileName: { ...theme.typography.h2, color: theme.colors.text, letterSpacing: -0.25 },
 
   nameEdit: {
     fontSize: 19,
     fontWeight: "800",
-    color: theme.colors.onBrand,
+    color: theme.colors.text,
     borderBottomWidth: 1.5,
-    borderBottomColor: "rgba(255,255,255,0.5)",
+    borderBottomColor: theme.colors.border,
     paddingBottom: 2,
   },
 
-  profilePublicId: { fontSize: 11, fontWeight: "700", color: "rgba(255,255,255,0.76)", letterSpacing: 0.4, marginTop: 2 },
-  profilePhone: { fontSize: 13, color: "rgba(255,255,255,0.75)" },
+  profilePublicId: { fontSize: 11, fontWeight: "700", color: theme.colors.textSecondary, letterSpacing: 0.4, marginTop: 2 },
+  profilePhone: { fontSize: 13, color: theme.colors.textSecondary },
 
   verifiedBadge: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
     alignSelf: "flex-start",
-    backgroundColor: "rgba(255,255,255,0.2)",
+    backgroundColor: theme.colors.successSoft,
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 20,
   },
 
-  verifiedText: { fontSize: 10, fontWeight: "700", color: theme.colors.onBrand },
+  verifiedText: { fontSize: 10, fontWeight: "700", color: theme.colors.text },
 
   editBtn: {
     width: redesign.control.iconButtonSize,
     height: redesign.control.iconButtonSize,
     borderRadius: theme.radius.md,
-    backgroundColor: "rgba(255,255,255,0.18)",
+    backgroundColor: theme.colors.surfaceAlt,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: redesign.visual.cardBorderWidth,
-    borderColor: "rgba(255,255,255,0.22)",
+    borderColor: theme.colors.border,
   },
 
   statsCard: {
-    flexDirection: "row",
-    backgroundColor: theme.colors.surface,
-    marginHorizontal: redesign.layout.horizontalPadding,
-    marginTop: -14,
-    borderRadius: theme.radius.xl,
-    padding: 16,
-    borderWidth: redesign.visual.cardBorderWidth,
-    borderColor: theme.colors.border,
-    ...theme.shadows.md,
-    alignItems: "center",
-    marginBottom: redesign.layout.sectionGap,
+    flexDirection: "row", alignItems: "center", marginTop: 18, paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border,
   },
 
-  statItem: { flex: 1, alignItems: "center", gap: 3, paddingVertical: 4 },
-  statVal: { ...theme.typography.h3 },
-  statLbl: { ...theme.typography.caption, color: theme.colors.textSecondary, fontFamily: theme.typography.label.fontFamily },
+  statItem: { flex: 1, minWidth: 0, paddingHorizontal: 4, alignItems: "center", gap: 3, paddingVertical: 4 },
+  statVal: { ...theme.typography.label, color: theme.colors.text, textAlign: "center" },
+  statLbl: { ...theme.typography.caption, textAlign: "center", color: theme.colors.textSecondary, fontFamily: theme.typography.label.fontFamily },
   statDivider: { width: 1, height: 36, backgroundColor: theme.colors.border },
 
   menuSection: { marginHorizontal: redesign.layout.horizontalPadding, marginBottom: 16, gap: 8 },
 
-  sectionTitle: {
-    ...theme.typography.label,
-    color: theme.colors.textSecondary,
-    paddingLeft: 4,
-  },
+  sectionTitle: { ...theme.typography.h3, color: theme.colors.text },
 
   menuCard: {
     backgroundColor: theme.colors.surface,
-    borderRadius: theme.radius.xl,
-    overflow: "hidden",
-    borderWidth: redesign.visual.cardBorderWidth,
-    borderColor: theme.colors.border,
-    ...theme.shadows.sm,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.divider,
   },
 
   menuItem: {

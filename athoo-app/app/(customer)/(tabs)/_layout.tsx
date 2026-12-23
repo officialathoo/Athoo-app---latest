@@ -18,13 +18,13 @@ function UnreadBadge({ count, backgroundColor }: { count: number; backgroundColo
 }
 
 export default function CustomerTabLayout() {
-  const { t } = useLang();
+  const { t, isUrdu, writingDirection } = useLang();
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
   const safeBottom = Platform.OS === "web"
     ? 20
     : Math.max(insets.bottom, Platform.OS === "android" ? 8 : 6);
-  const tabHeight = Platform.OS === "web" ? 84 : 64 + safeBottom;
+  const tabHeight = redesign.control.tabBarContentHeight + safeBottom;
   const tabPadBottom = safeBottom;
   const activeTabStyle = {
     backgroundColor: theme.colors.infoSoft,
@@ -55,7 +55,9 @@ export default function CustomerTabLayout() {
         },
         tabBarLabelStyle: {
           ...theme.typography.caption,
-          fontFamily: theme.typography.label.fontFamily,
+          fontFamily: isUrdu ? undefined : theme.typography.label.fontFamily,
+          writingDirection,
+          flexShrink: 0,
           marginTop: 2,
         },
       }}

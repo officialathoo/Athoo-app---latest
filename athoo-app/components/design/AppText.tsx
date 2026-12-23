@@ -38,6 +38,7 @@ export function AppText({
         theme.typography[variant],
         {
           color: toneColor,
+          ...(language?.isUrdu ? { fontFamily: undefined } : {}),
           textAlign: align ?? language?.textAlign ?? "left",
           writingDirection: language?.writingDirection ?? "ltr",
         },

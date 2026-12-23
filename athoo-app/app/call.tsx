@@ -1,277 +1,165 @@
 import { Icon } from "@/components/ui/Icon";
-import { PrivateImage } from "@/services/storage";
 import { useCall } from "@/context/CallContext";
+import { useLang } from "@/context/LanguageContext";
 import { useTheme } from "@/context/ThemeContext";
+import { redesign } from "@/design/redesign";
 import type { AthooTheme } from "@/design/theme";
-import { LinearGradient } from "expo-linear-gradient";
+import { PrivateImage } from "@/services/storage";
 import { router } from "expo-router";
-import React, { useEffect, useMemo, useRef } from "react";
-import { ActivityIndicator, Animated, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import React, { useEffect, useMemo, useState } from "react";
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 function formatDuration(seconds: number) {
   return `${Math.floor(seconds / 60).toString().padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`;
 }
 
-
 export default function CallScreen() {
   const { theme } = useTheme();
+  const { translate: tr, writingDirection } = useLang();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const {
-    activeCall,
-    callDuration,
-    endCall,
-    isMuted,
-    remoteMuted,
-    setMuted,
-    isSpeaker,
-    setSpeaker,
-    mediaState,
-    transportLabel,
-    transportDetails,
-    callAction,
-  } = useCall();
-  const pulseAnimation = useRef(new Animated.Value(1)).current;
-  const pulseLoopRef = useRef<Animated.CompositeAnimation | null>(null);
+  const { activeCall, callDuration, endCall, isMuted, remoteMuted, setMuted, isSpeaker, setSpeaker, mediaState, transportLabel, transportDetails, callAction } = useCall();
+  const [showDetails, setShowDetails] = useState(false);
   const insets = useSafeAreaInsets();
   const topPadding = Platform.OS === "web" ? 67 : insets.top;
   const bottomPadding = Platform.OS === "web" ? 34 : insets.bottom;
 
   useEffect(() => {
-    const pulse = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnimation, { toValue: 1.08, duration: 800, useNativeDriver: true }),
-        Animated.timing(pulseAnimation, { toValue: 1, duration: 800, useNativeDriver: true }),
-      ]),
-    );
-    pulseLoopRef.current = pulse;
-    pulse.start();
-    return () => {
-      pulse.stop();
-      pulseLoopRef.current = null;
-    };
-  }, [pulseAnimation]);
-
-  useEffect(() => {
-    if (!activeCall) {
-      pulseLoopRef.current?.stop();
-      try {
-        if (router.canGoBack()) router.back();
-      } catch {
-        // The root navigator will recover if there is no call route to pop.
-      }
-    }
+    if (!activeCall && router.canGoBack()) router.back();
   }, [activeCall]);
 
   if (!activeCall) return null;
 
   const preparing = callAction === "starting";
   const connecting = activeCall.state === "outgoing";
-  const active = activeCall.state === "active";
-  const controlsLocked = preparing || callAction === "ending";
+  const ending = callAction === "ending";
+  const controlsLocked = preparing || ending;
   const mediaFailed = mediaState === "failed";
   const mediaReady = mediaState === "webrtc";
-  const mediaFallback = mediaState === "fallback";
-  const mediaDotColor = connecting || mediaState === "connecting"
-    ? theme.colors.warning
-    : mediaFailed
-      ? theme.colors.danger
-      : mediaFallback
-        ? theme.colors.warning
-        : theme.colors.success;
-  const gradient = theme.dark
-    ? ["#0A0F1E", "#0D2B5E", "#1A1A2E"] as const
-    : ["#0D2B5E", "#1A3A6E", "#2D1B4E"] as const;
+  const status = preparing ? tr("Preparing call") : connecting ? tr("Calling") : activeCall.state === "active" ? formatDuration(callDuration) : tr("Connecting");
+  const statusColor = mediaFailed ? theme.colors.danger : mediaReady ? theme.colors.success : theme.colors.textSecondary;
+  const transportStatus = preparing ? tr("Preparing secure audio") : connecting ? tr("Waiting for answer") : mediaState === "connecting" ? tr("Connecting secure audio") : tr(transportLabel);
+  const connectionDetails = [
+    transportDetails?.candidateType?.toUpperCase(),
+    transportDetails?.protocol?.toUpperCase(),
+    transportDetails?.roundTripMs !== undefined ? `${transportDetails.roundTripMs} ms RTT` : null,
+  ].filter(Boolean).join(" · ");
+  const controls = [
+    { key: "microphone", label: isMuted ? tr("Unmute") : tr("Mute"), icon: isMuted ? "mic-off" : "mic", selected: isMuted, onPress: () => setMuted(!isMuted) },
+    { key: "speaker", label: tr("Speaker"), icon: isSpeaker ? "volume-2" : "volume-1", selected: isSpeaker, onPress: () => void setSpeaker(!isSpeaker) },
+  ];
 
   return (
-    <LinearGradient colors={gradient} style={[styles.container, { paddingTop: topPadding }]}>
+    <View style={[styles.container, { paddingTop: topPadding }]}>
       <View style={styles.header}>
         <Pressable
+          disabled={!router.canGoBack()}
           style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}
           onPress={() => router.back()}
           accessibilityRole="button"
-          accessibilityLabel="Minimise call"
+          accessibilityLabel={tr("Minimise call")}
         >
-          <Icon name="chevron-down" size={20} color={theme.colors.white} />
+          <Icon name="chevron-down" size={20} color={theme.colors.primary} />
         </Pressable>
-        <Text style={styles.headerLabel}>Athoo In-App Call</Text>
-        <View style={styles.encryptedBadge}>
-          <Icon name="lock" size={10} color={theme.colors.white} />
-          <Text style={styles.encryptedText}>Encrypted</Text>
-        </View>
+        <Text style={[styles.headerLabel, { writingDirection }]}>{tr("Voice call")}</Text>
+        <View style={styles.headerSpacer} />
       </View>
 
-      <View style={styles.callerSection}>
-        <Animated.View style={[styles.avatarRipple, { transform: [{ scale: pulseAnimation }] }]}>
-          <View style={styles.avatarRippleInner}>
-            <PrivateImage
-              objectPath={activeCall.profileImage}
-              style={styles.callerAvatarImage}
-              resizeMode="cover"
-              accessibilityLabel={`${activeCall.callerName} profile photo`}
-              fallback={
-                <View style={[styles.callerAvatar, { backgroundColor: activeCall.callerColor || theme.colors.primary }]}>
-                  <Text style={styles.callerAvatarText}>{activeCall.callerInitials}</Text>
-                </View>
-              }
-            />
-          </View>
-        </Animated.View>
-
-        <Text style={styles.callerName}>{activeCall.callerName}</Text>
-        {activeCall.service ? <Text style={styles.callerService}>{activeCall.service}</Text> : null}
-
-        <View style={styles.statusRow}>
-          <View style={[styles.statusDot, { backgroundColor: mediaDotColor }]} />
-          <Text style={[styles.statusText, !connecting && styles.activeDuration]}>
-            {preparing ? "Preparing..." : connecting ? "Calling..." : active ? formatDuration(callDuration) : "Connecting..."}
-          </Text>
-        </View>
-
-        <View style={[
-          styles.transportBadge,
-          mediaReady && styles.transportBadgeReady,
-          mediaFailed && styles.transportBadgeFailed,
-        ]}>
-          <Icon
-            name={mediaFailed ? "alert-circle" : mediaReady ? "shield-check" : "radio"}
-            size={13}
-            color={mediaFailed ? theme.colors.danger : mediaReady ? theme.colors.success : theme.colors.white}
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottomPadding + 16 }]} keyboardShouldPersistTaps="handled">
+        <View style={styles.callerSection}>
+          <PrivateImage
+            objectPath={activeCall.profileImage}
+            style={styles.avatar}
+            accessibilityLabel={tr("Caller profile photo")}
+            fallback={
+              <View style={[styles.avatar, styles.avatarFallback]}>
+                <Text style={styles.avatarText}>{activeCall.callerInitials}</Text>
+              </View>
+            }
           />
-          <Text style={[
-            styles.transportText,
-            mediaReady && { color: theme.colors.success },
-            mediaFailed && { color: theme.colors.danger },
-          ]}>
-            {preparing ? "Preparing secure audio" : connecting ? "Waiting for answer" : mediaState === "connecting" ? "Connecting secure audio" : transportLabel}
-          </Text>
+          <Text style={[styles.callerName, { writingDirection }]}>{activeCall.callerName}</Text>
+          {activeCall.service ? <Text style={styles.secondaryText}>{tr(activeCall.service)}</Text> : null}
+          <Text style={styles.status} accessibilityLiveRegion={connecting || preparing ? "polite" : "none"}>{status}</Text>
+          <View style={styles.connectionRow}>
+            <Icon name={mediaFailed ? "alert-circle" : mediaReady ? "shield-check" : "radio"} size={15} color={statusColor} />
+            <Text style={[styles.connectionText, { color: statusColor, writingDirection }]}>{transportStatus}</Text>
+          </View>
+          <Text style={styles.secondaryText}>{tr("Your phone number stays private")}</Text>
+          {remoteMuted ? <Text style={styles.secondaryText} accessibilityLiveRegion="polite">{tr("The other person muted their microphone")}</Text> : null}
+          {connectionDetails ? (
+            <View style={styles.details}>
+              <Pressable accessibilityRole="button" accessibilityState={{ expanded: showDetails }} onPress={() => setShowDetails((visible) => !visible)} style={styles.detailsButton}>
+                <Text style={styles.detailsLabel}>{tr("Connection details")}</Text>
+                <Icon name={showDetails ? "chevron-up" : "chevron-down"} size={15} color={theme.colors.primary} />
+              </Pressable>
+              {showDetails ? <Text style={styles.secondaryText}>{connectionDetails}</Text> : null}
+            </View>
+          ) : null}
         </View>
 
-        {transportDetails ? (
-          <Text style={styles.transportDetails}>
-            {[
-              transportDetails.candidateType ? transportDetails.candidateType.toUpperCase() : null,
-              transportDetails.protocol ? transportDetails.protocol.toUpperCase() : null,
-              transportDetails.roundTripMs !== undefined ? `${transportDetails.roundTripMs} ms RTT` : null,
-            ].filter(Boolean).join(" - ")}
-          </Text>
-        ) : null}
-        <Text style={styles.privacyBadge}>Phone number hidden - Athoo secure call</Text>
-        {remoteMuted ? (
-          <Text style={[styles.privacyBadge, { backgroundColor: theme.colors.danger, marginTop: 8 }]}>
-            The other person muted their microphone
-          </Text>
-        ) : null}
-      </View>
-
-
-      <View style={[styles.controls, { paddingBottom: bottomPadding + 24 }]}>
-        <View style={styles.controlsRow}>
+        <View style={styles.controls}>
+          <View style={styles.controlsRow}>
+            {controls.map(({ key, label, icon, selected, onPress }) => (
+              <Pressable
+                key={key}
+                disabled={controlsLocked}
+                onPress={onPress}
+                accessibilityRole="button"
+                accessibilityState={{ selected, disabled: controlsLocked }}
+                style={({ pressed }) => [styles.controlButton, selected && styles.selected, controlsLocked && styles.disabled, pressed && styles.pressed]}
+              >
+                <Icon name={icon} size={20} color={selected ? theme.colors.primary : theme.colors.textSecondary} />
+                <Text style={[styles.controlText, selected && styles.selectedText]}>{label}</Text>
+              </Pressable>
+            ))}
+          </View>
           <Pressable
-            style={({ pressed }) => [styles.controlButton, isMuted && styles.controlButtonActive, pressed && styles.pressed]}
             disabled={controlsLocked}
-            onPress={() => setMuted(!isMuted)}
+            onPress={() => void endCall()}
             accessibilityRole="button"
-            accessibilityState={{ selected: isMuted }}
+            accessibilityLabel={tr("End call")}
+            accessibilityState={{ busy: ending, disabled: controlsLocked }}
+            style={({ pressed }) => [styles.endButton, controlsLocked && styles.disabled, pressed && styles.pressed]}
           >
-            <Icon name={isMuted ? "mic-off" : "mic"} size={22} color={isMuted ? theme.colors.danger : theme.colors.white} />
-            <Text style={[styles.controlLabel, isMuted && { color: theme.colors.danger }]}>{isMuted ? "Unmute" : "Mute"}</Text>
+            {ending ? <ActivityIndicator size="small" color={theme.colors.white} /> : <Icon name="phone-off" size={20} color={theme.colors.white} />}
+            <Text style={styles.endText}>{ending ? tr("Ending call") : tr("End call")}</Text>
           </Pressable>
-
-          <Pressable
-            style={({ pressed }) => [styles.controlButton, isSpeaker && styles.controlButtonActive, pressed && styles.pressed]}
-            disabled={controlsLocked}
-            onPress={() => void setSpeaker(!isSpeaker)}
-            accessibilityRole="button"
-            accessibilityState={{ selected: isSpeaker }}
-          >
-            <Icon name={isSpeaker ? "volume-2" : "volume-1"} size={22} color={isSpeaker ? theme.colors.success : theme.colors.white} />
-            <Text style={styles.controlLabel}>Speaker</Text>
-          </Pressable>
-
         </View>
-
-        <Pressable
-          style={({ pressed }) => [
-            styles.endCallButton,
-            controlsLocked && styles.controlDisabled,
-            pressed && !controlsLocked && styles.endCallPressed,
-          ]}
-          disabled={controlsLocked}
-          onPress={() => void endCall()}
-          accessibilityRole="button"
-          accessibilityLabel="End call"
-          accessibilityState={{ busy: controlsLocked, disabled: controlsLocked }}
-        >
-          {callAction === "ending" ? (
-            <ActivityIndicator size="small" color={theme.colors.white} />
-          ) : (
-            <Icon name="phone-off" size={28} color={theme.colors.white} />
-          )}
-        </Pressable>
-        <Text style={styles.endCallLabel}>
-          {preparing ? "Preparing call..." : callAction === "ending" ? "Ending..." : "End Call"}
-        </Text>
-      </View>
-    </LinearGradient>
+      </ScrollView>
+    </View>
   );
 }
 
 function createStyles(theme: AthooTheme) {
-  const glass = "rgba(255,255,255,0.22)";
-  const glassStrong = "rgba(255,255,255,0.35)";
-  const mutedWhite = "rgba(255,255,255,0.92)";
-
+  const typography = theme.typography;
   return StyleSheet.create({
-    container: { flex: 1 },
-    header: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8 },
-    headerButton: { width: 40, height: 40, borderRadius: 20, backgroundColor: glass, alignItems: "center", justifyContent: "center" },
-    headerLabel: { flex: 1, fontSize: 14, fontWeight: "600", color: theme.colors.white },
-    encryptedBadge: { flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: glass, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 20 },
-    encryptedText: { fontSize: 11, color: theme.colors.white },
-    callerSection: { flex: 1, alignItems: "center", justifyContent: "center", gap: 10, paddingHorizontal: 20, paddingVertical: 10 },
-    avatarRipple: { width: 176, height: 176, borderRadius: 88, backgroundColor: "rgba(25,132,255,0.18)", alignItems: "center", justifyContent: "center" },
-    avatarRippleInner: { width: 154, height: 154, borderRadius: 77, backgroundColor: "rgba(255,255,255,0.15)", alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "rgba(74,175,255,0.45)" },
-    callerAvatar: { width: 136, height: 136, borderRadius: 68, alignItems: "center", justifyContent: "center", borderWidth: 3, borderColor: "rgba(255,255,255,0.7)", overflow: "hidden" },
-    callerAvatarImage: { width: 136, height: 136, borderRadius: 68, borderWidth: 3, borderColor: "rgba(255,255,255,0.8)" },
-    callerAvatarText: { fontSize: 38, fontWeight: "800", color: theme.colors.white },
-    callerName: { fontSize: 24, fontWeight: "800", color: theme.colors.white, letterSpacing: -0.4, textAlign: "center" },
-    callerService: { fontSize: 15, color: theme.colors.white, fontWeight: "500", textAlign: "center" },
-    statusRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 4 },
-    statusDot: { width: 8, height: 8, borderRadius: 4 },
-    statusText: { fontSize: 17, fontWeight: "700", color: theme.colors.white, letterSpacing: 0.3 },
-    activeDuration: { color: theme.colors.white, letterSpacing: 1.6 },
-    transportBadge: {
-      minHeight: 30,
-      borderRadius: 999,
-      paddingHorizontal: 11,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 6,
-      backgroundColor: "rgba(255,255,255,0.18)",
-      borderWidth: 1,
-      borderColor: "rgba(255,255,255,0.25)",
-    },
-    transportBadgeReady: {
-      backgroundColor: "rgba(22,163,74,0.25)",
-      borderColor: "rgba(134,239,172,0.45)",
-    },
-    transportBadgeFailed: {
-      backgroundColor: "rgba(220,38,38,0.25)",
-      borderColor: "rgba(254,202,202,0.4)",
-    },
-    transportText: { fontSize: 11, color: theme.colors.white, fontWeight: "600" },
-    transportDetails: { fontSize: 10, color: "rgba(255,255,255,0.85)", fontWeight: "600", textAlign: "center" },
-    privacyBadge: { fontSize: 11, color: "rgba(255,255,255,0.75)", marginTop: 3, textAlign: "center" },
-    controls: { alignItems: "center", paddingHorizontal: 16, gap: 12 },
-    controlsRow: { width: "100%", flexDirection: "row", gap: 10, justifyContent: "center" },
-    controlButton: { flex: 1, maxWidth: 120, minWidth: 100, minHeight: 64, borderRadius: 18, backgroundColor: glass, alignItems: "center", justifyContent: "center", gap: 5, borderWidth: 1, borderColor: "rgba(255,255,255,0.25)" },
-    controlDisabled: { opacity: 0.5 },
-    controlButtonActive: { backgroundColor: glassStrong, borderColor: "rgba(255,255,255,0.4)" },
-    controlLabel: { fontSize: 11, color: theme.colors.white, fontWeight: "600" },
-    endCallButton: { width: 80, height: 80, borderRadius: 40, backgroundColor: theme.colors.danger, alignItems: "center", justifyContent: "center", shadowColor: theme.colors.danger, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.5, shadowRadius: 16, elevation: 12 },
-    endCallPressed: { opacity: 0.82, transform: [{ scale: 0.96 }] },
-    endCallLabel: { fontSize: 13, color: theme.colors.white, fontWeight: "600" },
-    pressed: { opacity: 0.76 },
+    container: { flex: 1, backgroundColor: theme.colors.background },
+    header: { flexDirection: "row", alignItems: "center", paddingHorizontal: 16, paddingVertical: 8, backgroundColor: theme.colors.surface, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border },
+    headerButton: { width: redesign.control.iconButtonSize, height: redesign.control.iconButtonSize, borderRadius: theme.radius.md, backgroundColor: theme.colors.surfaceAlt, alignItems: "center", justifyContent: "center" },
+    headerSpacer: { width: redesign.control.iconButtonSize },
+    headerLabel: { ...typography.bodyStrong, flex: 1, minWidth: 0, color: theme.colors.text, textAlign: "center", paddingHorizontal: 8 },
+    content: { flexGrow: 1, width: "100%", maxWidth: 440, alignSelf: "center", paddingHorizontal: 16, paddingTop: 24, gap: 24 },
+    callerSection: { flexGrow: 1, justifyContent: "center", alignItems: "center", gap: 8 },
+    avatar: { width: 80, height: 80, borderRadius: 40, backgroundColor: theme.colors.surfaceAlt },
+    avatarFallback: { alignItems: "center", justifyContent: "center" },
+    avatarText: { ...typography.h2, color: theme.colors.primary },
+    callerName: { ...typography.h2, color: theme.colors.text, textAlign: "center", width: "100%" },
+    secondaryText: { ...typography.body, color: theme.colors.textSecondary, textAlign: "center", maxWidth: "100%" },
+    status: { ...typography.h3, color: theme.colors.text, textAlign: "center", fontVariant: ["tabular-nums"], marginTop: 6 },
+    connectionRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, maxWidth: "100%" },
+    connectionText: { ...typography.label, flexShrink: 1, textAlign: "center" },
+    details: { alignItems: "center", maxWidth: "100%" },
+    detailsButton: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 8, minHeight: redesign.control.compactHeight },
+    detailsLabel: { ...typography.label, color: theme.colors.primary, flexShrink: 1, textAlign: "center" },
+    controls: { gap: 12 },
+    controlsRow: { flexDirection: "row", gap: 8 },
+    controlButton: { flex: 1, minWidth: 0, minHeight: redesign.control.standardHeight, padding: 8, flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: 6, borderRadius: theme.radius.md, backgroundColor: theme.colors.surface, borderWidth: 1, borderColor: theme.colors.border },
+    controlText: { ...typography.label, color: theme.colors.text, textAlign: "center", flexShrink: 1 },
+    selected: { backgroundColor: theme.colors.infoSoft, borderColor: theme.colors.primary },
+    selectedText: { color: theme.colors.primary },
+    endButton: { minHeight: redesign.control.standardHeight, padding: 10, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: theme.radius.md, backgroundColor: theme.colors.danger },
+    endText: { ...typography.label, color: theme.colors.white, textAlign: "center", flexShrink: 1 },
+    disabled: { opacity: redesign.visual.disabledOpacity },
+    pressed: { opacity: 0.8 },
   });
 }

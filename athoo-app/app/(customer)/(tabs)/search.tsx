@@ -11,6 +11,7 @@ import {
   ActivityIndicator,
   FlatList,
   Image,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -32,7 +33,7 @@ import { realtime } from "@/services/api";
 import { useLang } from "@/context/LanguageContext";
 import { api } from "@/services/api";
 import { getDistanceKm } from "@/utils/distance";
-import { matchingCategories, normalizeDiscoveryText, providerRecommendationScore } from "@/utils/discovery";
+import { matchingCategories, normalizeDiscoveryText, normalizeProviderRating, providerRecommendationScore } from "@/utils/discovery";
 import { useTheme } from "@/context/ThemeContext";
 import { useToast } from "@/context/ToastContext";
 import type { AthooTheme } from "@/design/theme";
@@ -87,6 +88,7 @@ export default function SearchScreen() {
   const [query, setQuery] = useState("");
   const [selectedCity, setSelectedCity] = useState("All Areas");
   const [selectedService, setSelectedService] = useState<string | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [showMap, setShowMap] = useState(false);
   const [sortBy, setSortBy] = useState<"recommended" | "nearby" | "rating" | "jobs">("recommended");
   const hasActiveFilters =
@@ -685,7 +687,7 @@ export default function SearchScreen() {
               placeholderTextColor={theme.colors.textMuted}
             />
             {query.length > 0 && (
-              <Pressable onPress={() => setQuery("")}>
+              <Pressable accessibilityRole="button" accessibilityLabel={tr("Clear search")} style={styles.clearSearch} onPress={() => setQuery("")}>
                 <Icon name="x" size={16} color={theme.colors.textMuted} />
               </Pressable>
             )}
@@ -698,74 +700,31 @@ export default function SearchScreen() {
             accessibilityLabel={showMap ? tr("Show provider list") : tr("Show provider map")}
             accessibilityState={{ selected: showMap }}
           >
-            <Icon name="map" size={20} color={showMap ? theme.colors.onBrand : theme.colors.primary} />
+            <Icon name="map" size={20} color={theme.colors.primary} />
           </Pressable>
         </View>
 
-                <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterScrollContent}
-        >
-          <View style={styles.cityRow}>
-            {cities.map((c) => (
-              <Pressable
-                key={c === "All Areas" ? t.allAreas : c}
-                onPress={() => setSelectedCity(c)}
-                style={[styles.cityChip, selectedCity === c && styles.cityChipActive]}
-                accessibilityRole="button"
-                accessibilityState={{ selected: selectedCity === c }}
-                accessibilityLabel={c === "All Areas" ? tr("All Areas") : c}
-              >
-                <Text style={[styles.cityText, selectedCity === c && styles.cityTextActive]}>
-                  {c}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-        </ScrollView>
-
-                <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterScrollContent}
-        >
-          <View style={styles.sortRow}>
-            {[
-              { label: tr("Recommended"), value: "recommended" as const },
-              { label: tr("Nearest"), value: "nearby" as const },
-              { label: tr("Top Rated"), value: "rating" as const },
-              { label: tr("Most Jobs"), value: "jobs" as const },
-            ].map((item) => (
-              <Pressable
-                key={item.value}
-                onPress={() => setSortBy(item.value)}
-                style={[
-                  styles.sortChip,
-                  sortBy === item.value && styles.sortChipActive,
-                ]}
-                accessibilityRole="button"
-                accessibilityState={{ selected: sortBy === item.value }}
-                accessibilityLabel={item.label}
-              >
-                <Text
-                  style={[
-                    styles.sortText,
-                    sortBy === item.value && styles.sortTextActive,
-                  ]}
-                >
-                  {item.label}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-        </ScrollView>
+        <View style={styles.filterToolbar}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={tr("Filters")}
+            accessibilityState={{ expanded: filtersOpen }}
+            onPress={() => setFiltersOpen(true)}
+            style={[styles.filtersTrigger, hasActiveFilters && styles.activeFilterTrigger]}
+          >
+            <Icon name="sliders" size={17} color={theme.colors.primary} />
+            <Text style={[styles.filtersTriggerText, localizedText]}>{tr("Filters")}</Text>
+          </Pressable>
+          <Text style={[styles.filterToolbarCopy, localizedText]}>
+            {selectedCity === "All Areas" ? t.allAreas : selectedCity}
+          </Text>
+        </View>
 
         {hasActiveFilters ? (
           <View style={styles.filterSummaryRow}>
             <View style={styles.filterSummaryLabel}>
               <Icon name="sliders" size={14} color={theme.colors.primary} />
-              <Text style={styles.filterSummaryText}>{tr("Filters applied")}</Text>
+              <Text style={[styles.filterSummaryText, localizedText]}>{tr("Filters applied")}</Text>
             </View>
             <Pressable
               onPress={() => {
@@ -783,6 +742,66 @@ export default function SearchScreen() {
           </View>
         ) : null}
       </View>
+
+      <Modal transparent visible={filtersOpen} onRequestClose={() => setFiltersOpen(false)} animationType="slide">
+        <View style={styles.filterOverlay}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setFiltersOpen(false)} accessibilityRole="button" accessibilityLabel={tr("Close filters")} />
+          <View accessibilityViewIsModal style={[styles.filterSheet, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+            <View style={styles.sheetHeader}>
+              <Text accessibilityRole="header" style={[styles.sheetTitle, localizedText]}>{tr("Filters")}</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel={tr("Close")} onPress={() => setFiltersOpen(false)} style={styles.sheetClose}>
+                <Icon name="x" size={20} color={theme.colors.textSecondary} />
+              </Pressable>
+            </View>
+            <ScrollView contentContainerStyle={styles.filterOptions} keyboardShouldPersistTaps="handled">
+              <Text accessibilityRole="header" style={[styles.filterHeading, localizedText]}>{tr("Area")}</Text>
+              <View style={styles.cityRow}>
+                {cities.map((city) => {
+                  const selected = selectedCity === city;
+                  const label = city === "All Areas" ? t.allAreas : city;
+                  return (
+                    <Pressable
+                      key={city}
+                      onPress={() => setSelectedCity(city)}
+                      style={[styles.cityChip, selected && styles.cityChipActive]}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                    >
+                      <Text style={[styles.cityText, selected && styles.cityTextActive]}>{label}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <Text accessibilityRole="header" style={[styles.filterHeading, localizedText]}>{t.sortBy}</Text>
+              <View style={styles.sortRow}>
+                {[
+                  { label: tr("Recommended"), value: "recommended" as const },
+                  { label: tr("Nearest"), value: "nearby" as const },
+                  { label: tr("Top Rated"), value: "rating" as const },
+                  { label: tr("Most Jobs"), value: "jobs" as const },
+                ].map((item) => {
+                  const selected = sortBy === item.value;
+                  return (
+                    <Pressable
+                      key={item.value}
+                      onPress={() => setSortBy(item.value)}
+                      style={[styles.sortChip, selected && styles.sortChipActive]}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                    >
+                      <Text style={[styles.sortText, selected && styles.sortTextActive]}>{item.label}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </ScrollView>
+            <Pressable accessibilityRole="button" onPress={() => setFiltersOpen(false)} style={styles.resultsButton}>
+              <Text style={styles.resultsButtonLabel}>{tr("Show results")}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
 
       {showMap ? (
         <View style={styles.mapContainer}>
@@ -936,7 +955,8 @@ export default function SearchScreen() {
                       ? `${serviceLabels.slice(0, 2).join(" • ")} • +${serviceLabels.length - 2}`
                       : serviceLabels.join(" • ") || "Service";
                     const color = p.profileColor || theme.colors.primary;
-                    const rating = p.rating ? (p.rating / 10).toFixed(1) : "New";
+                    const score = normalizeProviderRating(p.rating);
+                    const rating = score > 0 ? score.toFixed(1) : t.newProvider;
                     const rateLabel = p.ratePerHour
                       ? `Rs. ${p.ratePerHour.toLocaleString()}/hr`
                       : "Negotiable";
@@ -1171,7 +1191,6 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     paddingBottom: 14,
     borderBottomWidth: redesign.visual.cardBorderWidth,
     borderBottomColor: theme.colors.border,
-    ...theme.shadows.sm,
     zIndex: 10,
     paddingTop: 12,
     gap: 10,
@@ -1192,11 +1211,12 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderColor: theme.colors.border,
   },
 
-  searchInput: { flex: 1, ...theme.typography.body, color: theme.colors.text, paddingVertical: 0 },
+  clearSearch: { width: redesign.control.iconButtonSize, minHeight: redesign.control.compactHeight, alignItems: "center", justifyContent: "center", marginEnd: -6 },
+  searchInput: { flex: 1, minWidth: 0, ...theme.typography.body, color: theme.colors.text, paddingVertical: 0 },
 
   mapToggle: {
-    width: redesign.control.iconButtonSize,
-    height: redesign.control.iconButtonSize,
+    width: redesign.control.standardHeight,
+    minHeight: redesign.control.standardHeight,
     borderRadius: theme.radius.md,
     backgroundColor: theme.colors.surfaceAlt,
     alignItems: "center",
@@ -1205,13 +1225,33 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderColor: theme.colors.primary,
   },
 
-  mapToggleActive: { backgroundColor: theme.colors.primary },
+  mapToggleActive: { backgroundColor: theme.colors.infoSoft },
 
-  filterScrollContent: { paddingRight: 8 },
-  cityRow: { flexDirection: "row", gap: 6, alignItems: "center" },
+  filterToolbar: { flexDirection: "row", alignItems: "center", gap: 12 },
+  filtersTrigger: {
+    flexDirection: "row", alignItems: "center", gap: 8, minHeight: redesign.control.compactHeight,
+    paddingHorizontal: 12, borderRadius: theme.radius.sm, borderColor: theme.colors.border,
+    borderWidth: StyleSheet.hairlineWidth, backgroundColor: theme.colors.surfaceAlt,
+  },
+  activeFilterTrigger: { borderColor: theme.colors.primary, backgroundColor: theme.colors.infoSoft },
+  filtersTriggerText: { ...theme.typography.label, color: theme.colors.primary },
+  filterToolbarCopy: { ...theme.typography.body, color: theme.colors.textSecondary, flex: 1, minWidth: 0 },
+  filterOverlay: { flex: 1, justifyContent: "flex-end", alignItems: "center", backgroundColor: theme.colors.overlay },
+  filterSheet: {
+    width: "100%", maxWidth: 560, maxHeight: "88%", backgroundColor: theme.colors.surface,
+    borderTopLeftRadius: theme.radius.lg, borderTopRightRadius: theme.radius.lg, paddingHorizontal: 16, paddingTop: 8, gap: 12,
+  },
+  sheetHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
+  sheetTitle: { ...theme.typography.h2, color: theme.colors.text, flex: 1 },
+  sheetClose: { width: redesign.control.iconButtonSize, height: redesign.control.iconButtonSize, alignItems: "center", justifyContent: "center" },
+  filterOptions: { gap: 10, paddingBottom: 12 },
+  filterHeading: { ...theme.typography.bodyStrong, color: theme.colors.text, marginTop: 4 },
+  resultsButton: { minHeight: redesign.control.standardHeight, padding: 10, justifyContent: "center", alignItems: "center", backgroundColor: theme.colors.primary, borderRadius: theme.radius.sm },
+  resultsButtonLabel: { ...theme.typography.label, color: theme.dark ? theme.colors.onLight : theme.colors.onBrand, textAlign: "center" },
+  cityRow: { flexWrap: "wrap", flexDirection: "row", gap: 6, alignItems: "center" },
 
   cityChip: {
-    minHeight: 32,
+    minHeight: 48,
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: theme.radius.pill,
@@ -1223,17 +1263,17 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   cityChipActive: {
-    backgroundColor: theme.colors.primary,
+    backgroundColor: theme.colors.infoSoft,
     borderColor: theme.colors.primary,
   },
 
   cityText: { fontSize: 12, fontWeight: "600", color: theme.colors.textSecondary },
-  cityTextActive: { color: theme.colors.onBrand },
+  cityTextActive: { color: theme.colors.primary },
 
-  sortRow: { flexDirection: "row", gap: 6, paddingTop: 1, alignItems: "center" },
+  sortRow: { flexWrap: "wrap", flexDirection: "row", gap: 6, paddingTop: 1, alignItems: "center" },
 
   sortChip: {
-    minHeight: 32,
+    minHeight: 48,
     paddingHorizontal: 11,
     paddingVertical: 6,
     borderRadius: theme.radius.pill,
@@ -1245,8 +1285,8 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   sortChipActive: {
-    backgroundColor: theme.colors.secondary,
-    borderColor: theme.colors.secondary,
+    backgroundColor: theme.colors.infoSoft,
+    borderColor: theme.colors.primary,
   },
 
   sortText: {
@@ -1256,7 +1296,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   sortTextActive: {
-    color: theme.colors.onBrand,
+    color: theme.colors.primary,
   },
 
   filterSummaryRow: {
@@ -1274,25 +1314,28 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     flex: 1,
   },
   filterSummaryText: {
-    fontSize: 11,
-    fontWeight: "700",
+    ...theme.typography.caption,
     color: theme.colors.textSecondary,
+    flexShrink: 1,
   },
   resetFiltersButton: {
-    minHeight: 30,
+    minHeight: redesign.control.compactHeight,
+    maxWidth: "50%",
+    paddingVertical: 6,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 5,
     paddingHorizontal: 10,
-    borderRadius: theme.radius.pill,
-    backgroundColor: theme.colors.infoSoft,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.surfaceAlt,
     borderWidth: 1,
-    borderColor: theme.colors.primary + "2A",
+    borderColor: theme.colors.border,
   },
   resetFiltersText: {
-    fontSize: 11,
-    fontWeight: "800",
+    ...theme.typography.label,
+    flexShrink: 1,
+    textAlign: "center",
     color: theme.colors.primary,
   },
 

@@ -1,12 +1,13 @@
 import { Icon } from "@/components/ui/Icon";
 import React, { useMemo } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
 import { AppText } from "@/components/design";
 import { PrivateImage } from "@/services/storage";
 import { useLang } from "@/context/LanguageContext";
 import { useCategories } from "@/context/CategoriesContext";
 import { Provider } from "@/data/services";
 import { useTheme } from "@/context/ThemeContext";
+import { normalizeProviderRating } from "@/utils/discovery";
 import type { AthooTheme } from "@/design/theme";
 
 function getInitials(name: string): string {
@@ -20,17 +21,14 @@ function getInitials(name: string): string {
 
 function getProviderBadges(
   provider: Provider,
-  theme: AthooTheme,
-): Array<{ label: string; color: string; background: string; icon: string }> {
-  const badges: Array<{ label: string; color: string; background: string; icon: string }> = [];
-  const rating = provider.rating ? provider.rating / 10 : 0;
+  rating: number,
+): Array<{ label: string; icon: string }> {
+  const badges: Array<{ label: string; icon: string }> = [];
   const jobs = provider.totalJobs || 0;
 
   if ((provider as any).isPremium) {
     badges.push({
       label: "Premium",
-      color: theme.colors.secondaryPressed,
-      background: theme.colors.premiumSoft,
       icon: "crown",
     });
   }
@@ -38,15 +36,11 @@ function getProviderBadges(
   if (rating >= 4.7) {
     badges.push({
       label: "Top rated",
-      color: theme.colors.warning,
-      background: theme.colors.warningSoft,
       icon: "star",
     });
   } else if (jobs >= 100) {
     badges.push({
       label: "Experienced",
-      color: theme.colors.primary,
-      background: theme.colors.infoSoft,
       icon: "award",
     });
   }
@@ -78,6 +72,8 @@ export function ProviderCard({
   const { t, isUrdu } = useLang();
   const { getCategoryBySlug } = useCategories();
   const { theme } = useTheme();
+  const { width, fontScale } = useWindowDimensions();
+  const compact = width < 360 || fontScale > 1.25;
   const styles = useMemo(() => createStyles(theme), [theme]);
 
   const initials = getInitials(provider.name);
@@ -98,9 +94,9 @@ export function ProviderCard({
     ? `${visibleServices.join(" • ")}${remainingServiceCount ? ` • +${remainingServiceCount}` : ""}`
     : t.generalServices;
 
-  const rating = provider.rating ? (provider.rating / 10).toFixed(1) : null;
+  const rating = normalizeProviderRating(provider.rating);
   const avatarColor = provider.profileColor || theme.colors.primary;
-  const badges = getProviderBadges(provider, theme);
+  const badges = getProviderBadges(provider, rating);
   const cardAccessibilityLabel = accessibilityLabel ?? (onPress ? `View ${provider.name}` : undefined);
 
   return (
@@ -112,9 +108,10 @@ export function ProviderCard({
       accessibilityHint={accessibilityHint}
       style={({ pressed }) => [
         styles.card,
+        compact && styles.compactCard,
         {
           backgroundColor: pressed ? theme.colors.surfaceAlt : theme.colors.surface,
-          borderColor: pressed ? theme.colors.primary : theme.colors.border,
+          borderColor: theme.colors.border,
         },
         pressed && styles.pressed,
       ]}
@@ -123,7 +120,7 @@ export function ProviderCard({
         <PrivateImage
           objectPath={provider.profileImage}
           style={styles.avatar}
-          fallback={(
+          fallback={
             <View
               style={[
                 styles.avatar,
@@ -137,26 +134,13 @@ export function ProviderCard({
                 {initials}
               </AppText>
             </View>
-          )}
-        />
-        <View
-          testID={presenceTestID}
-          accessibilityLabel={provider.isAvailable ? "Available" : "Busy"}
-          style={[
-            styles.presenceDot,
-            {
-              backgroundColor: provider.isAvailable
-                ? theme.colors.success
-                : theme.colors.textMuted,
-              borderColor: theme.colors.surface,
-            },
-          ]}
+          }
         />
       </View>
 
       <View style={styles.content}>
         <View style={styles.titleRow}>
-          <AppText variant="bodyStrong" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} style={styles.name}>
+          <AppText variant="bodyStrong" numberOfLines={2} style={styles.name}>
             {provider.name}
           </AppText>
           {provider.isVerified ? (
@@ -180,7 +164,7 @@ export function ProviderCard({
           <View style={styles.metaItem}>
             <Icon name="star" size={13} color={theme.colors.warning} />
             <AppText variant="caption" tone="secondary">
-              {rating || t.newProvider}
+              {rating > 0 ? rating.toFixed(1) : t.newProvider}
             </AppText>
           </View>
 
@@ -213,12 +197,9 @@ export function ProviderCard({
         {badges.length ? (
           <View style={styles.badgesRow}>
             {badges.map((badge) => (
-              <View
-                key={badge.label}
-                style={[styles.badge, { backgroundColor: badge.background }]}
-              >
-                <Icon name={badge.icon} size={12} color={badge.color} />
-                <AppText variant="caption" style={[styles.badgeText, { color: badge.color }]}>
+              <View key={badge.label} style={styles.badge}>
+                <Icon name={badge.icon} size={12} color={theme.colors.textSecondary} />
+                <AppText variant="caption" style={styles.badgeText}>
                   {badge.label}
                 </AppText>
               </View>
@@ -227,16 +208,14 @@ export function ProviderCard({
         ) : null}
       </View>
 
-      <View style={styles.trailing}>
+      <View style={[styles.trailing, compact && styles.compactTrailing]}>
         <View
           style={[
             styles.availability,
-            {
-              backgroundColor: provider.isAvailable
-                ? theme.colors.successSoft
-                : theme.colors.neutralSoft,
-            },
+            provider.isAvailable && { backgroundColor: theme.colors.successSoft },
           ]}
+          testID={presenceTestID}
+          accessibilityLabel={provider.isAvailable ? t.available : t.busy}
         >
           <AppText
             variant="caption"
@@ -251,7 +230,7 @@ export function ProviderCard({
 
         {provider.ratePerHour ? (
           <View style={styles.rateBlock}>
-            <AppText variant="label" style={{ color: theme.colors.secondaryPressed }}>
+            <AppText variant="label" style={{ color: theme.colors.text }}>
               Rs. {provider.ratePerHour.toLocaleString()}
             </AppText>
             <AppText variant="caption" tone="muted">
@@ -272,11 +251,13 @@ const createStyles = (theme: AthooTheme) =>
       flexDirection: "row",
       alignItems: "flex-start",
       borderRadius: theme.radius.md,
-      borderWidth: 1,
+      borderWidth: StyleSheet.hairlineWidth,
       padding: theme.spacing.md,
       marginBottom: theme.spacing.sm,
       gap: theme.spacing.md,
     },
+    compactCard: { flexWrap: "wrap" },
+    compactTrailing: { flexBasis: "100%", maxWidth: "100%", flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" },
     pressed: {
       opacity: 0.96,
       transform: [{ scale: 0.995 }],
@@ -291,15 +272,6 @@ const createStyles = (theme: AthooTheme) =>
       alignItems: "center",
       justifyContent: "center",
       borderWidth: 1.5,
-    },
-    presenceDot: {
-      position: "absolute",
-      bottom: 1,
-      right: 1,
-      width: 11,
-      height: 11,
-      borderRadius: 6,
-      borderWidth: 2,
     },
     content: {
       flex: 1,
@@ -343,16 +315,17 @@ const createStyles = (theme: AthooTheme) =>
       marginTop: 2,
     },
     badge: {
-      minHeight: 23,
-      paddingHorizontal: 7,
+      minHeight: 21,
+      paddingHorizontal: 0,
       borderRadius: theme.radius.pill,
       flexDirection: "row",
       alignItems: "center",
       gap: 4,
     },
     badgeText: {
-      fontSize: 10,
-      lineHeight: 14,
+      fontSize: 11,
+      color: theme.colors.textSecondary,
+      lineHeight: 15,
       fontWeight: "600",
     },
     trailing: {
@@ -362,6 +335,7 @@ const createStyles = (theme: AthooTheme) =>
     },
     availability: {
       minHeight: 24,
+      backgroundColor: theme.colors.surfaceAlt,
       paddingHorizontal: 8,
       borderRadius: theme.radius.pill,
       alignItems: "center",

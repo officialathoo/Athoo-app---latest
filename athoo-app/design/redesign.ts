@@ -12,6 +12,7 @@ export const redesign = {
     standardHeight: 52,
     largeHeight: 56,
     iconButtonSize: 44,
+    tabBarContentHeight: 68,
   },
   visual: {
     cardBorderWidth: 1,

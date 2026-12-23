@@ -9,14 +9,16 @@ test("customer and provider profile headers respect the native top inset and pre
     const screen = read(`app/(${role})/(tabs)/profile.tsx`);
     assert.match(screen, /<SafeAreaView edges=\{\["top"\]\}/);
     assert.match(screen, /avatar(?:Container|Wrap): \{[^}]*width: \d+, height: \d+, flexShrink: 0/);
-    assert.match(screen, /<PrivateImage[\s\S]*?fallback=\{\([\s\S]*?\{initials\}/);
+    assert.match(screen, /<PrivateImage[\s\S]*?fallback=\{\(?[\s\S]*?\{initials\}/);
   }
-  assert.match(read("components/ui/ProviderCard.tsx"), /<PrivateImage[\s\S]*?fallback=\{\([\s\S]*?\{initials\}/);
+  assert.match(read("components/ui/ProviderCard.tsx"), /<PrivateImage[\s\S]*?fallback=\{\(?[\s\S]*?\{initials\}/);
 });
 
-test("Home renders configured banner images and keeps horizontal categories inside their scroll content", () => {
+test("Home renders configured banner images and adapts category columns to screen width and font scale", () => {
   const screen = read("app/(customer)/(tabs)/home.tsx");
-  assert.match(screen, /objectPath=\{b\.imageUrl\}/);
-  assert.match(screen, /<ScrollView horizontal[^>]*contentContainerStyle=\{styles\.servicesRow\}/);
+  assert.match(screen, /objectPath=\{banner\.imageUrl\}/);
+  assert.match(screen, /serviceColumnWidth = width < 360 \|\| fontScale > 1\.2 \? "33\.333%" : "25%"/);
+  assert.match(screen, /servicesRow: \{[^}]*flexWrap: "wrap"/);
+  assert.match(screen, /style=\{\{ width: serviceColumnWidth \}\}/);
   assert.doesNotMatch(screen, /Animated\.event\(|scrollEventThrottle/);
 });
