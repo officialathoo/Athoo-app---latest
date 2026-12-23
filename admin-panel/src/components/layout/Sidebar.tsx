@@ -230,7 +230,7 @@ export function Sidebar({ admin, onLogout }: SidebarProps) {
         <span className="truncate flex-1">{label}</span>
         {count > 0 && (
           <span className={`shrink-0 text-xs font-bold px-1.5 py-0.5 rounded-full min-w-[20px] text-center ${
-            active ? "bg-white/25 text-white" : "bg-orange-500 text-white"
+            active ? "bg-blue-100 text-blue-950" : "bg-amber-100 text-amber-950"
           }`}>
             {count > 99 ? "99+" : count}
           </span>
