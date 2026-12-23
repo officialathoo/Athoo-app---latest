@@ -1,0 +1,76 @@
+name: Build isolated ATHOO staging APK
+on:
+  push:
+    branches: [build/athoo-staging-android-66e39cf]
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      APP_ENV: staging
+      ANDROID_PACKAGE: com.athoo26436.athooapp.staging
+      APP_SCHEME: athoo-staging
+      EXPO_PUBLIC_API_BASE_URL: https://athoo-android-verification.onrender.com
+      EXPO_PUBLIC_RELEASE_COMMIT_SHA: 66e39cfe8d6c469aa3a517fdc2416feed3841490
+      EXPO_PUBLIC_RELEASE_VERSION: 2.2.0
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: pnpm install --frozen-lockfile
+      - name: Generate isolated staging application
+        run: |
+          node - <<'JS'
+          const assert = require('node:assert/strict');
+          const { expo } = require('./athoo-app/app.config.js');
+          assert.equal(expo.extra.appEnvironment, 'staging');
+          assert.equal(expo.extra.API_BASE_URL, 'https://athoo-android-verification.onrender.com');
+          assert.equal(expo.android.package, 'com.athoo26436.athooapp.staging');
+          assert.equal(expo.updates, undefined);
+          JS
+          python3 - <<'PY'
+          from pathlib import Path
+          path, = Path('node_modules/.pnpm').glob('@expo+cli@54.0.26*/node_modules/@expo/cli/build/src/utils/npm.js')
+          source = path.read_text()
+          old = 'await pipeline(stream, transformStream, (0, _tar().extract)({'
+          close = '    }, fileList));\n    return hash.digest'
+          assert source.count(old) == source.count(close) == 1
+          path.write_text(source.replace(old, 'await (0, _tar().extract)({\n        input: stream.pipe(transformStream),').replace(close, '    }, fileList);\n    return hash.digest'))
+          PY
+          pnpm --filter @workspace/athoo-app exec expo prebuild --platform android --no-install
+      - name: Build standalone ARM64 APK
+        working-directory: athoo-app/android
+        run: ./gradlew --no-daemon --max-workers=2 :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
+      - name: Sign staging APK and verify package
+        run: |
+          set -euo pipefail
+          mkdir -p staging-download
+          export ATHOO_STAGE_SIGN_PASS="$(openssl rand -hex 24)"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/staging.p12" -storepass:env ATHOO_STAGE_SIGN_PASS -alias athoo-staging -keyalg RSA -keysize 2048 -validity 730 -dname 'CN=ATHOO Staging'
+          build_tools="$ANDROID_HOME/build-tools/36.0.0"
+          apk="staging-download/ATHOO-Staging-66e39cf-arm64.apk"
+          "$build_tools/apksigner" sign --ks "$RUNNER_TEMP/staging.p12" --ks-key-alias athoo-staging --ks-pass env:ATHOO_STAGE_SIGN_PASS --out "$apk" athoo-app/android/app/build/outputs/apk/release/app-release.apk
+          "$build_tools/apksigner" verify --print-certs "$apk"
+          "$build_tools/aapt" dump badging "$apk" | tee "$RUNNER_TEMP/staging-apk-badging.txt"
+          grep -F "package: name='com.athoo26436.athooapp.staging'" "$RUNNER_TEMP/staging-apk-badging.txt"
+          unzip -p "$apk" assets/index.android.bundle | strings | grep -Fx 'https://athoo-android-verification.onrender.com'
+          sha256sum "$apk"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ATHOO-Staging-66e39cf-arm64
+          path: staging-download/*.apk
+          if-no-files-found: error
+          retention-days: 2
