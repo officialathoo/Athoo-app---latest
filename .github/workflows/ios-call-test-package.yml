@@ -1,0 +1,130 @@
+name: ATHOO iPhone call test package
+
+on:
+  push:
+    branches: [build/athoo-ios-call-test-538eb78]
+    paths: [".github/workflows/ios-call-test-package.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  iphone-package:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      APP_ENV: production
+      APP_DISPLAY_NAME: Athoo Call Test
+      APP_SCHEME: athoo-call-test
+      APP_VERSION: "2.2.0"
+      IOS_BUNDLE_IDENTIFIER: com.athoo26436.athooapp.calltest
+      EXPO_PUBLIC_API_BASE_URL: https://athoo-api.onrender.com
+      EXPO_PUBLIC_RELEASE_COMMIT_SHA: 538eb7864c79da116cc30d093a705e132fddbff2
+      EXPO_PUBLIC_RELEASE_VERSION: "2.2.0"
+      EXPO_NO_TELEMETRY: "1"
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Check native toolchain and source identity
+        run: |
+          xcodebuild -version
+          pod --version
+          git diff --exit-code "$EXPO_PUBLIC_RELEASE_COMMIT_SHA" HEAD -- athoo-app pnpm-lock.yaml pnpm-workspace.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Generate iPhone target
+        run: |
+          node - <<'JS'
+          const assert = require('node:assert/strict');
+          const { expo } = require('./athoo-app/app.config.js');
+          assert.equal(expo.name, 'Athoo Call Test');
+          assert.equal(expo.ios.bundleIdentifier, 'com.athoo26436.athooapp.calltest');
+          assert.equal(expo.extra.API_BASE_URL, 'https://athoo-api.onrender.com');
+          assert.equal(expo.updates, undefined);
+          JS
+          python3 - <<'PY'
+          from pathlib import Path
+          path, = Path('node_modules/.pnpm').glob('@expo+cli@54.0.26*/node_modules/@expo/cli/build/src/utils/npm.js')
+          source = path.read_text()
+          old = 'await pipeline(stream, transformStream, (0, _tar().extract)({'
+          close = '    }, fileList));\n    return hash.digest'
+          assert source.count(old) == source.count(close) == 1
+          patched = path.with_suffix('.patched.js')
+          patched.write_text(source.replace(old, 'await (0, _tar().extract)({\n        input: stream.pipe(transformStream),').replace(close, '    }, fileList);\n    return hash.digest'))
+          patched.replace(path)
+          PY
+          pnpm --filter @workspace/athoo-app exec expo prebuild --platform ios --no-install
+          python3 - <<'PY'
+          import plistlib
+          from pathlib import Path
+          for p in Path("athoo-app/ios").glob("*/*.entitlements"):
+              config = plistlib.loads(p.read_bytes())
+              # The personal Apple signing team does not provision APNs.
+              config.pop("aps-environment", None)
+              p.write_bytes(plistlib.dumps(config))
+          PY
+      - name: Install native iOS dependencies
+        working-directory: athoo-app/ios
+        run: |
+          pod install
+          grep -qi 'react-native-webrtc' Podfile.lock
+      - name: Build ARM64 iPhone application
+        working-directory: athoo-app/ios
+        env:
+          NODE_BINARY: node
+        run: |
+          workspace="$(find . -maxdepth 1 -name '*.xcworkspace' -print -quit)"
+          scheme="$(basename "$workspace" .xcworkspace)"
+          test -n "$workspace" && test -n "$scheme"
+          set -o pipefail
+          xcodebuild -workspace "$workspace" -scheme "$scheme" -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/athoo-call-test.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO archive \
+            > "$RUNNER_TEMP/athoo-xcode.log" 2>&1 || { tail -140 "$RUNNER_TEMP/athoo-xcode.log"; exit 1; }
+      - name: Verify and package the unsigned iPhone app
+        run: |
+          python3 - <<'PY'
+          import os
+          import plistlib
+          import subprocess
+          from pathlib import Path
+
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          app, = (tmp / "athoo-call-test.xcarchive/Products/Applications").glob("*.app")
+          info = plistlib.loads((app / "Info.plist").read_bytes())
+          assert info["CFBundleIdentifier"] == "com.athoo26436.athooapp.calltest"
+          assert info["CFBundleDisplayName"] == "Athoo Call Test"
+          assert info["CFBundleShortVersionString"] == "2.2.0"
+          assert info["NSMicrophoneUsageDescription"]
+          assert "iPhoneOS" in info["CFBundleSupportedPlatforms"]
+          executable = app / info["CFBundleExecutable"]
+          subprocess.run(["lipo", str(executable), "-verify_arch", "arm64"], check=True)
+          bundle = (app / "main.jsbundle").read_bytes()
+          assert b"https://athoo-api.onrender.com" in bundle
+          assert b"ringingExpiresAt" in bundle and b"Call declined" in bundle and b"Unable to open link" in bundle
+          assert b"athoo-android-verification.onrender.com" not in bundle
+          assert not (app / "embedded.mobileprovision").exists()
+          payload = tmp / "Payload"
+          payload.mkdir()
+          subprocess.run(["ditto", str(app), str(payload / app.name)], check=True)
+          target = Path.cwd() / "ios-download" / "ATHOO-iPhone-Call-Test-538eb78.ipa"
+          target.parent.mkdir()
+          subprocess.run(["ditto", "-c", "-k", "--keepParent", str(payload), str(target)], check=True)
+          print("Verified iPhone ARM64 app, fixed call bundle, microphone permission and live API.")
+          print("iOS minimum:", info["MinimumOSVersion"])
+          PY
+          shasum -a 256 ios-download/*.ipa
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ATHOO-iPhone-Call-Test-538eb78
+          path: ios-download/*.ipa
+          if-no-files-found: error
+          retention-days: 2
