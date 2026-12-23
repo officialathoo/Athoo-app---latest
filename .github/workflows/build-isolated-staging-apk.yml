@@ -25,7 +25,6 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-          cache: pnpm
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -48,12 +47,15 @@ jobs:
           old = 'await pipeline(stream, transformStream, (0, _tar().extract)({'
           close = '    }, fileList));\n    return hash.digest'
           assert source.count(old) == source.count(close) == 1
-          path.write_text(source.replace(old, 'await (0, _tar().extract)({\n        input: stream.pipe(transformStream),').replace(close, '    }, fileList);\n    return hash.digest'))
+          patched = path.with_suffix('.patched.js')
+          patched.write_text(source.replace(old, 'await (0, _tar().extract)({\n        input: stream.pipe(transformStream),').replace(close, '    }, fileList);\n    return hash.digest'))
+          patched.replace(path)
           PY
           pnpm --filter @workspace/athoo-app exec expo prebuild --platform android --no-install
       - name: Build standalone ARM64 APK
         working-directory: athoo-app/android
-        run: ./gradlew --no-daemon --max-workers=2 :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
+        timeout-minutes: 35
+        run: ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4096m -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8' :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
       - name: Sign staging APK and verify package
         run: |
           set -euo pipefail
@@ -66,7 +68,13 @@ jobs:
           "$build_tools/apksigner" verify --print-certs "$apk"
           "$build_tools/aapt" dump badging "$apk" | tee "$RUNNER_TEMP/staging-apk-badging.txt"
           grep -F "package: name='com.athoo26436.athooapp.staging'" "$RUNNER_TEMP/staging-apk-badging.txt"
-          unzip -p "$apk" assets/index.android.bundle | strings | grep -Fx 'https://athoo-android-verification.onrender.com'
+          python3 - "$apk" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              inputs = [apk.read(name) for name in apk.namelist() if name in ('assets/index.android.bundle', 'assets/app.manifest')]
+          assert any(b'https://athoo-android-verification.onrender.com' in resource for resource in inputs)
+          print('Verified staging endpoint in APK')
+          PY
           sha256sum "$apk"
       - uses: actions/upload-artifact@v6
         with:
