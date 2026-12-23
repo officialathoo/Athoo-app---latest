@@ -107,6 +107,23 @@ const EMPTY_BANNER: BannerFormData = {
   linkTarget: "", targetAudience: "all", isActive: true, sortOrder: "0", expiresAt: "",
 };
 
+function BannerPreview({ title, subtitle, imageUrl, bgColorFrom, bgColorTo }: Pick<Banner, "title" | "subtitle" | "imageUrl" | "bgColorFrom" | "bgColorTo">) {
+  const media = imageUrl?.trim();
+  return (
+    <div className="flex min-h-24 items-center gap-3 p-4" style={{ background: `linear-gradient(135deg, ${bgColorFrom}, ${bgColorTo})` }}>
+      <div className="min-w-0 flex-1 rounded-lg bg-slate-950/85 px-3 py-2 text-white [overflow-wrap:anywhere]">
+        <p className="text-sm font-semibold">{title || "Banner Title"}</p>
+        {subtitle && <p className="mt-1 text-xs text-slate-100">{subtitle}</p>}
+      </div>
+      {media && /^https:\/\//i.test(media) && (
+        <img src={media} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-16 w-16 shrink-0 rounded-lg object-cover sm:w-24"
+          onError={(event) => { event.currentTarget.style.visibility = "hidden"; }}
+          onLoad={(event) => { event.currentTarget.style.visibility = "visible"; }} />
+      )}
+    </div>
+  );
+}
+
 function BannerModal({ mode, initial, categories, onClose, onSave, saving }: {
   mode: "create" | "edit"; initial?: Banner | null; categories: CategoryOption[];
   onClose: () => void; onSave: (d: BannerFormData) => void; saving: boolean;
@@ -126,34 +143,34 @@ function BannerModal({ mode, initial, categories, onClose, onSave, saving }: {
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={onClose}>
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+      <div className="bg-card text-card-foreground rounded-2xl shadow-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between p-6 border-b">
-          <h2 className="text-lg font-semibold text-slate-900">
+          <h2 className="text-lg font-semibold text-foreground">
             {mode === "create" ? "Create Banner" : "Edit Banner"}
           </h2>
-          <button onClick={onClose} className="p-2 rounded-lg hover:bg-slate-100"><X size={18} /></button>
+          <button onClick={onClose} className="p-2 rounded-lg hover:bg-muted"><X size={18} /></button>
         </div>
         <div className="p-6 space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Title *</label>
+            <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">Title *</label>
             <input value={form.title} onChange={e => set("title", e.target.value)}
               className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               placeholder="e.g. Summer AC Service Deal" />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Subtitle</label>
+            <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">Subtitle</label>
             <input value={form.subtitle} onChange={e => set("subtitle", e.target.value)}
               className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               placeholder="Short supporting text" />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Image URL (optional)</label>
+            <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">Image URL (optional)</label>
             <input value={form.imageUrl} onChange={e => set("imageUrl", e.target.value)}
               className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               placeholder="https://..." />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Background Gradient</label>
+            <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">Background Gradient</label>
             <AdvancedGradientPicker
               from={form.bgColorFrom}
               to={form.bgColorTo}
@@ -162,20 +179,16 @@ function BannerModal({ mode, initial, categories, onClose, onSave, saving }: {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Banner Icon</label>
+            <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">Banner Icon</label>
             <IconPicker value={form.iconName} onChange={(value) => set("iconName", value)} />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Preview</label>
-            <div className="rounded-xl p-4 text-white text-sm font-semibold shadow-inner"
-              style={{ background: `linear-gradient(135deg, ${form.bgColorFrom}, ${form.bgColorTo})` }}>
-              <p>{form.title || "Banner Title"}</p>
-              {form.subtitle && <p className="text-xs opacity-80 mt-0.5">{form.subtitle}</p>}
-            </div>
+            <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">Preview</label>
+            <div className="overflow-hidden rounded-xl"><BannerPreview {...form} /></div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Link Type</label>
+              <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">Link Type</label>
               <select value={form.linkType} onChange={e => set("linkType", e.target.value)}
                 className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
                 <option value="none">No Link</option>
@@ -186,7 +199,7 @@ function BannerModal({ mode, initial, categories, onClose, onSave, saving }: {
             </div>
             {form.linkType === "category" && (
               <div>
-                <label className="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Service Category</label>
+                <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">Service Category</label>
                 <SearchableSelect
                   value={form.linkTarget}
                   onChange={(value) => set("linkTarget", value)}
@@ -204,36 +217,36 @@ function BannerModal({ mode, initial, categories, onClose, onSave, saving }: {
             )}
             {form.linkType === "url" && (
               <div>
-                <label className="block text-xs font-semibold text-slate-500 uppercase mb-1.5">External URL</label>
+                <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">External URL</label>
                 <input value={form.linkTarget} onChange={e => set("linkTarget", e.target.value)}
                   className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                   placeholder="https://" />
               </div>
             )}
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Target Audience</label>
+              <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">Target Audience</label>
               <select value={form.targetAudience} onChange={e => set("targetAudience", e.target.value)}
                 className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
                 {AUDIENCE_OPTS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Sort Order</label>
+              <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">Sort Order</label>
               <input type="number" value={form.sortOrder} onChange={e => set("sortOrder", e.target.value)}
                 className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 min="0" />
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Expires At (optional)</label>
+              <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">Expires At (optional)</label>
               <input type="date" value={form.expiresAt} onChange={e => set("expiresAt", e.target.value)}
                 className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Status</label>
+              <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">Status</label>
               <button type="button" onClick={() => set("isActive", !form.isActive)}
                 className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium border w-full ${
                   form.isActive ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-500"
@@ -634,14 +647,11 @@ export function MarketingPage() {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {banners.map(b => (
-                <div key={b.id} className="bg-white rounded-2xl border overflow-hidden shadow-sm hover:shadow-md transition-shadow">
-                  <div className="h-24 p-4 text-white" style={{ background: `linear-gradient(135deg, ${b.bgColorFrom}, ${b.bgColorTo})` }}>
-                    <p className="font-bold">{b.title}</p>
-                    {b.subtitle && <p className="text-xs opacity-80 mt-0.5">{b.subtitle}</p>}
-                  </div>
+                <div key={b.id} className="min-w-0 rounded-2xl border border-border bg-card text-card-foreground overflow-hidden shadow-sm hover:shadow-md transition-shadow">
+                  <BannerPreview {...b} />
                   <div className="p-4">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
                         <AudienceBadge audience={b.targetAudience} />
                         {b.linkType !== "none" && (
                           <span className="text-xs bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full">

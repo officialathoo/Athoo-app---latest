@@ -24,8 +24,10 @@ export async function openSafeActionLink(router: Router, value: unknown): Promis
     router.push(safe.value as Href);
     return true;
   }
-  const supported = await Linking.canOpenURL(safe.value).catch(() => false);
-  if (!supported) return false;
-  await Linking.openURL(safe.value);
-  return true;
+  try {
+    await Linking.openURL(safe.value);
+    return true;
+  } catch {
+    return false;
+  }
 }

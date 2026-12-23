@@ -32,3 +32,19 @@ test("home configuration is wired through database, API and admin panel", () => 
   assert.match(admin, /customer-home-admin-settings/);
   assert.match(admin, /Save Home Setup/);
 });
+
+test("shared marketing banners honor configured media, colors and HTTPS links", () => {
+  const card = readRepo("athoo-app/components/marketing/MarketingBannerCard.tsx");
+  const provider = readRepo("athoo-app/app/(provider)/(tabs)/dashboard.tsx");
+  assert.match(card, /objectPath=\{banner\.imageUrl\}/);
+  assert.match(card, /colorOr\(banner\.bgColorFrom[\s\S]*colorOr\(banner\.bgColorTo/);
+  assert.match(card, /openSafeActionLink\(router, banner\.linkTarget\)/);
+  assert.match(provider, /getMarketingBanners\("provider"\)/);
+});
+
+test("Home settings save and audit entry use one transaction", () => {
+  const update = api.slice(api.indexOf('adminRouter.patch("/home-config"'), api.indexOf("Banners CRUD"));
+  assert.match(update, /db\.transaction\(async \(tx\)/);
+  assert.match(update, /auditMarketing\(req, "UPDATE_CUSTOMER_HOME_CONFIG", "customer_home_settings", "default", values, tx\)/);
+  assert.doesNotMatch(update, /entityType|entityId|as any/);
+});

@@ -295,6 +295,7 @@ export function ConversationRoomScreen({
           (isCustomer ? tr("Provider") : tr("Customer")),
         "Voice Call",
         accent,
+        otherProfile.profileImage,
       );
     } catch {
       Alert.alert(

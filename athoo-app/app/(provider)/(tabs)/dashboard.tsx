@@ -1,3 +1,4 @@
+import { MarketingBannerCard, type MarketingBanner } from "@/components/marketing/MarketingBannerCard";
 import { Icon } from "@/components/ui/Icon";
 import { router, useFocusEffect } from "expo-router";
 import React, { useCallback, useEffect, useRef, useState , useMemo} from "react";
@@ -90,6 +91,15 @@ export default function ProviderDashboard() {
       setDashboardRefreshing(false);
     }
   }, []);
+
+  const [banners, setBanners] = useState<MarketingBanner[]>([]);
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    void api.getMarketingBanners("provider").then(({ banners: next }) => {
+      if (active) setBanners(Array.isArray(next) ? next : []);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []));
 
   useFocusEffect(useCallback(() => {
     if (!dashboardLoadedRef.current) {
@@ -289,6 +299,7 @@ export default function ProviderDashboard() {
             <Text style={styles.dashboardErrorText}>{tr(dashboardError)}. {tr("Tap to retry.")}</Text>
           </Pressable>
         ) : null}
+        {banners.map((banner) => <MarketingBannerCard key={banner.id} banner={banner} audience="provider" />)}
         <View style={styles.statusCard}>
           <View style={styles.statusLeft}>
             <View

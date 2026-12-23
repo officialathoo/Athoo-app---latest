@@ -16,7 +16,9 @@ test("customer and provider profile headers respect the native top inset and pre
 
 test("Home uses a horizontal services strip and renders configured banner images", () => {
   const screen = read("app/(customer)/(tabs)/home.tsx");
-  assert.match(screen, /objectPath=\{banner\.imageUrl\}/);
+  assert.match(screen, /<MarketingBannerCard/);
+  const card = read("components/marketing/MarketingBannerCard.tsx");
+  assert.match(card, /objectPath=\{banner\.imageUrl\}/);
   assert.match(screen, /<ScrollView horizontal[^>]*contentContainerStyle=\{styles\.servicesRow\}/);
   assert.match(screen, /servicesRow: \{[^}]*flexDirection: "row"/);
   assert.doesNotMatch(screen, /servicesRow: \{[^}]*flexWrap: "wrap"|Animated\.event\(|scrollEventThrottle/);

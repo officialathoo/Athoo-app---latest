@@ -560,15 +560,13 @@ export function ConversationListScreen({
                         <View
                           style={[
                             styles.unreadBadge,
-                            { backgroundColor: accent },
+                            { backgroundColor: theme.colors.infoSoft },
                           ]}
                         >
                           <Text
                             style={[
                               styles.unreadBadgeText,
-                              {
-                                color: accentText,
-                              },
+                              { color: theme.colors.text },
                             ]}
                           >
                             {unread > 99 ? "99+" : unread}

@@ -96,7 +96,7 @@ function evolutionWhatsAppConfiguration() {
     baseUrl: env("EVOLUTION_API_BASE_URL", env("EVOLUTION_API_URL")).replace(/\/+$/, ""),
     apiKey: env("EVOLUTION_API_KEY"),
     instance: env("EVOLUTION_INSTANCE", "Athoo"),
-    timeoutMs: envInt("EVOLUTION_TIMEOUT_MS", 10_000, 1_000, 60_000),
+    timeoutMs: envInt("EVOLUTION_TIMEOUT_MS", 30_000, 1_000, 60_000),
     messageTemplate: env(
       "EVOLUTION_OTP_MESSAGE_TEMPLATE",
       "Your {brand} verification code is {code}. It expires in {minutes} minutes. Do not share this code.",
@@ -303,8 +303,9 @@ async function sendEvolutionWhatsApp(args: AuthenticationOtpDeliveryArgs): Promi
     }
     return { channel: "evolution_whatsapp", configured: true, attempted: true, ok: true };
   } catch (error) {
+    const errorCode = controller.signal.aborted ? "EVOLUTION_WHATSAPP_TIMEOUT" : "EVOLUTION_WHATSAPP_DELIVERY_FAILED";
     logger.warn(
-      { err: error, otpId: args.otpId },
+      { errorCode, timeoutMs: config.timeoutMs, errorName: error instanceof Error ? error.name : undefined },
       "Evolution WhatsApp OTP delivery failed",
     );
     return {
@@ -312,7 +313,7 @@ async function sendEvolutionWhatsApp(args: AuthenticationOtpDeliveryArgs): Promi
       configured: true,
       attempted: true,
       ok: false,
-      errorCode: "EVOLUTION_WHATSAPP_DELIVERY_FAILED",
+      errorCode,
     };
   } finally {
     clearTimeout(timer);

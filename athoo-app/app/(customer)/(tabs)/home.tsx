@@ -19,7 +19,7 @@ import { useFocusEffect } from "expo-router";
 import { AnimatedCard } from "@/components/ui/AnimatedCard";
 import { ProviderCard } from "@/components/ui/ProviderCard";
 import { ServiceCard } from "@/components/ui/ServiceCard";
-import { PrivateImage } from "@/services/storage";
+import { MarketingBannerCard, type MarketingBanner } from "@/components/marketing/MarketingBannerCard";
 import { useAuth } from "@/context/AuthContext";
 import { useLang } from "@/context/LanguageContext";
 import { useNotifications } from "@/context/NotificationContext";
@@ -32,18 +32,6 @@ import { AppText, CustomerHomeSkeleton } from "@/components/design";
 import { useTheme } from "@/context/ThemeContext";
 import type { AthooTheme } from "@/design/theme";
 import { redesign } from "@/design/redesign";
-
-type ApiBanner = {
-  id: string;
-  title: string;
-  subtitle?: string | null;
-  imageUrl?: string | null;
-  bgColorFrom: string;
-  bgColorTo: string;
-  iconName: string;
-  linkType: string;
-  linkTarget?: string | null;
-};
 
 type AppAnnouncement = {
   id: string;
@@ -99,7 +87,7 @@ export default function HomeScreen() {
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   const [topProviders, setTopProviders] = useState<Provider[]>([]);
   const [platformStats, setPlatformStats] = useState<{ providerCount: number; categoryCount: number; avgRating: number } | null>(null);
-  const [apiBanners, setApiBanners] = useState<ApiBanner[]>([]);
+  const [apiBanners, setApiBanners] = useState<MarketingBanner[]>([]);
   const [announcement, setAnnouncement] = useState<AppAnnouncement | null>(null);
   const [showAnnouncement, setShowAnnouncement] = useState(false);
   const [activeBroadcasts, setActiveBroadcasts] = useState<any[]>([]);
@@ -479,29 +467,7 @@ export default function HomeScreen() {
 
         {displayBanners.length > 0 ? (
           <View style={styles.section}>
-            {displayBanners.map((banner, index) => {
-              const serviceId = banner.linkTarget;
-              const openBanner = banner.linkType === "category" && serviceId
-                ? () => router.push({ pathname: "/(customer)/service-providers", params: { serviceId } })
-                : banner.linkType === "booking" ? () => router.push("/(customer)/book-service") : undefined;
-              return (
-                <Pressable key={banner.id || index} onPress={openBanner} disabled={!openBanner}
-                  accessibilityRole={openBanner ? "button" : undefined} style={styles.promotionRow}>
-                  <View style={styles.promotionIcon}>
-                    <PrivateImage
-                      objectPath={banner.imageUrl}
-                      style={styles.promotionImage}
-                      fallback={<Icon name={banner.iconName || "star"} size={20} color={theme.colors.primary} />}
-                    />
-                  </View>
-                  <View style={styles.shortcutCopy}>
-                    <Text style={[styles.broadcastCTATitle, localizedText]}>{banner.title}</Text>
-                    {banner.subtitle ? <Text style={[styles.broadcastCTASub, localizedText]}>{banner.subtitle}</Text> : null}
-                  </View>
-                  {openBanner ? <Icon name="chevron-right" size={18} color={theme.colors.primary} /> : null}
-                </Pressable>
-              );
-            })}
+            {displayBanners.map((banner) => <MarketingBannerCard key={banner.id} banner={banner} audience="customer" />)}
           </View>
         ) : null}
 
@@ -674,12 +640,6 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   searchPlaceholder: { flex: 1, ...theme.typography.body, color: theme.colors.textMuted },
   scroll: { flex: 1 },
   scrollContent: { width: "100%", maxWidth: redesign.layout.maxContentWidth, alignSelf: "center", paddingBottom: 100 },
-  promotionRow: {
-    minHeight: 64, flexDirection: "row", alignItems: "center", gap: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border, paddingVertical: 10,
-  },
-  promotionImage: { width: 44, height: 44, borderRadius: theme.radius.sm },
-  promotionIcon: { width: 44, height: 44, borderRadius: theme.radius.sm, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.infoSoft },
   section: { paddingHorizontal: redesign.layout.horizontalPadding, paddingTop: redesign.layout.sectionGap, gap: 12 },
   sectionHeader: {
     flexDirection: "row",
@@ -795,8 +755,6 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   broadcastActionTitle: { ...theme.typography.bodyStrong, color: theme.colors.primary },
   actionSubtitle: { ...theme.typography.caption, color: theme.colors.textSecondary },
   shortcutCopy: { flex: 1, minWidth: 0, gap: 4 },
-  broadcastCTATitle: { ...theme.typography.bodyStrong, color: theme.colors.primary },
-  broadcastCTASub: { ...theme.typography.caption, color: theme.colors.textSecondary },
 
   announcementOverlay: {
     flex: 1,

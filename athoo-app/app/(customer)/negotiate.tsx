@@ -30,6 +30,7 @@ import { pickFromGallery } from "@/utils/mediaPicker";
 import { uploadPickedImage } from "@/services/storage";
 import { reverseGeocode, searchAddress } from "@/services/maps";
 import { getFastForegroundLocation } from "@/services/location";
+import { getDistanceKm } from "@/utils/distance";
 import { useCategories } from "@/context/CategoriesContext";
 import { apiErrorToMessage } from "@/lib/apiError";
 // Helpers
@@ -174,31 +175,49 @@ export default function NegotiateScreen() {
         rationaleTitle: "Location permission",
         rationaleBody: "Athoo uses your location to fill the service address for this negotiation.",
       });
-      if (!result.location) return;
+      if (!result.location) {
+        showError("Location unavailable", "Check your location permission or enter the service address.");
+        return;
+      }
+      const { latitude, longitude, accuracy } = result.location;
       const [resolved, places] = await Promise.all([
-        reverseGeocode(result.location.latitude, result.location.longitude),
-        ExpoLocation.reverseGeocodeAsync({ latitude: result.location.latitude, longitude: result.location.longitude }).catch(() => []),
+        reverseGeocode(latitude, longitude),
+        ExpoLocation.reverseGeocodeAsync({ latitude, longitude }).catch(() => []),
       ]);
       const place = places[0];
-      const city = place?.city || place?.subregion || place?.region || "";
-      const area = place?.district || place?.subregion || place?.name || place?.street || "";
-      const countryCode = place?.isoCountryCode?.trim().toUpperCase() || "";
-      if (!city.trim() || !area.trim() || !countryCode) {
+      let city = (place?.city || place?.subregion || place?.region || "").trim();
+      let area = (place?.district || place?.subregion || place?.name || place?.street || "").trim();
+      let province = place?.region?.trim();
+      let countryCode = place?.isoCountryCode?.trim().toUpperCase() || "";
+      let addressLabel = resolved || [place?.name, place?.street, area, city].filter(Boolean).join(", ");
+
+      if ((!city || !area || !countryCode) && resolved && !/^[-+]?\d+(?:\.\d+)?,\s*[-+]?\d+(?:\.\d+)?$/.test(resolved)) {
+        const suggestions = await searchAddress(resolved, { latitude, longitude }, 5).catch(() => []);
+        const nearby = suggestions.find((item) =>
+          item.city?.trim() && item.area?.trim() && item.countryCode?.trim()
+          && getDistanceKm(latitude, longitude, item.lat, item.lng) <= 0.25,
+        );
+        if (nearby) {
+          city = nearby.city!.trim();
+          area = nearby.area!.trim();
+          province = nearby.province?.trim();
+          countryCode = nearby.countryCode!.trim().toUpperCase();
+          addressLabel = nearby.label;
+        }
+      }
+      if (!city || !area || !countryCode) {
         showError("Confirm service area", "We found your GPS pin but could not confirm its city and area. Search the exact address instead.");
         return;
       }
-      setAddressLatitude(result.location.latitude);
-      setAddressLongitude(result.location.longitude);
+      setAddressLatitude(latitude);
+      setAddressLongitude(longitude);
       setLocationMeta({
-        city: city.trim(),
-        area: area.trim(),
-        province: place?.region?.trim() || undefined,
-        countryCode,
+        city, area, province, countryCode,
         source: "current",
-        accuracy: result.location.accuracy ?? null,
+        accuracy: accuracy ?? null,
         confirmedAt: new Date().toISOString(),
       });
-      setAddress(resolved || [place?.name, place?.street, area, city].filter(Boolean).join(", "));
+      setAddress(addressLabel);
     } catch {
       showError("Location Error", "Could not get your current location. Please type your address.");
     } finally {
@@ -773,7 +792,7 @@ export default function NegotiateScreen() {
               <TextInput
                 style={styles.addressInput}
                 value={address}
-                onChangeText={(value) => { setAddress(value); setAddressLatitude(null); setAddressLongitude(null); }}
+                onChangeText={(value) => { setAddress(value); setAddressLatitude(null); setAddressLongitude(null); setLocationMeta(null); }}
                 placeholder="e.g. House 12, Street 4, F-7/2, Islamabad"
                 placeholderTextColor={theme.colors.textMuted}
                 multiline

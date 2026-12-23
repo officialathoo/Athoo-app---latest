@@ -284,7 +284,7 @@ export function NotificationsScreen({ role }: { role: Role }) {
                       { backgroundColor: theme.colors.surfaceAlt },
                     ]}
                   >
-                    <Text style={[styles.filterCountText, { color: accent }]}>
+                    <Text style={[styles.filterCountText, { color: theme.colors.text }]}>
                       {unreadCount > 99 ? "99+" : formatNumber(unreadCount)}
                     </Text>
                   </View>

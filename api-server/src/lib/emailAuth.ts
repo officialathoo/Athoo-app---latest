@@ -3,6 +3,7 @@ import { db, pool } from "@workspace/db";
 import { emailVerificationChallengesTable, usersTable } from "@workspace/db/schema";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { deliverEmailNow, queueEmail } from "./emailDelivery";
+import { logger } from "./logger";
 
 export type EmailChallengePurpose =
   | "verify_email"
@@ -159,6 +160,7 @@ export async function sendEmailChallenge(args: {
     },
   });
   if (!delivery.ok) {
+    logger.warn({ purpose: args.purpose, errorCode: delivery.errorCode }, "Email verification delivery failed");
     await db.update(emailVerificationChallengesTable).set({ usedAt: new Date(), invalidatedReason: "delivery_failed" })
       .where(eq(emailVerificationChallengesTable.id, id));
     return {
