@@ -11,6 +11,7 @@ import {
   ActivityIndicator,
   FlatList,
   Image,
+  Keyboard,
   Modal,
   Platform,
   Pressable,
@@ -45,6 +46,18 @@ import { apiErrorToMessage } from "@/lib/apiError";
 // loaded live from /api/service-areas below so this list always matches the
 // admin-managed, Pakistan-wide service_areas reference table.
 const DEFAULT_CITIES = ["All Areas"];
+
+type SearchFilters = {
+  city: string;
+  service: string | null;
+  sort: "recommended" | "nearby" | "rating" | "jobs";
+};
+
+const DEFAULT_SEARCH_FILTERS: SearchFilters = {
+  city: DEFAULT_CITIES[0],
+  service: null,
+  sort: "recommended",
+};
 const SEARCH_PROVIDERS_BACKGROUND_REFRESH_MS = 60_000;
 
 type ExtendedProvider = Provider & {
@@ -86,15 +99,11 @@ export default function SearchScreen() {
 
   const [cities, setCities] = useState<string[]>(DEFAULT_CITIES);
   const [query, setQuery] = useState("");
-  const [selectedCity, setSelectedCity] = useState("All Areas");
-  const [selectedService, setSelectedService] = useState<string | null>(null);
-  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filters, setFilters] = useState(DEFAULT_SEARCH_FILTERS);
+  const [draftFilters, setDraftFilters] = useState<SearchFilters | null>(null);
+  const { city: selectedCity, service: selectedService, sort: sortBy } = filters;
+  const hasActiveFilters = selectedCity !== DEFAULT_SEARCH_FILTERS.city || selectedService !== null || sortBy !== "recommended";
   const [showMap, setShowMap] = useState(false);
-  const [sortBy, setSortBy] = useState<"recommended" | "nearby" | "rating" | "jobs">("recommended");
-  const hasActiveFilters =
-    selectedCity !== "All Areas" ||
-    selectedService !== null ||
-    sortBy !== "recommended";
 
   const [allProviders, setAllProviders] = useState<ExtendedProvider[]>([]);
   const [userLat, setUserLat] = useState<number | undefined>(undefined);
@@ -103,7 +112,7 @@ export default function SearchScreen() {
   const [locating, setLocating] = useState(false);
   const [locationAccuracyMeters, setLocationAccuracyMeters] = useState<number | null>(null);
   const [locationError, setLocationError] = useState("");
-  const [loadingProviders, setLoadingProviders] = useState(false);
+  const [loadingProviders, setLoadingProviders] = useState(true);
   const [providerLoadError, setProviderLoadError] = useState("");
   const providerLoadRequestInFlightRef = useRef(false);
   const providersLoadedRef = useRef(false);
@@ -127,11 +136,12 @@ export default function SearchScreen() {
         if (d.areas?.length) {
           const names = ["All Areas", ...d.areas.filter((a: any) => a.isActive !== false).map((a) => a.name)];
           setCities(names);
-          if (selectedCity !== "All Areas" && !names.includes(selectedCity)) setSelectedCity("All Areas");
+          setFilters((current) => names.includes(current.city) ? current : { ...current, city: DEFAULT_SEARCH_FILTERS.city });
+          setDraftFilters((current) => !current || names.includes(current.city) ? current : { ...current, city: DEFAULT_SEARCH_FILTERS.city });
         }
       })
       .catch(() => {});
-  }, [selectedCity]);
+  }, []);
 
   useEffect(() => {
     loadServiceAreas();
@@ -252,7 +262,7 @@ export default function SearchScreen() {
     if (providerLoadRequestInFlightRef.current) return;
 
     providerLoadRequestInFlightRef.current = true;
-    if (mode === "initial" && !providersLoadedRef.current) {
+    if (!providersLoadedRef.current) {
       setLoadingProviders(true);
     }
 
@@ -708,8 +718,11 @@ export default function SearchScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={tr("Filters")}
-            accessibilityState={{ expanded: filtersOpen }}
-            onPress={() => setFiltersOpen(true)}
+            accessibilityState={{ expanded: draftFilters !== null }}
+            onPress={() => {
+              Keyboard.dismiss();
+              setDraftFilters(filters);
+            }}
             style={[styles.filtersTrigger, hasActiveFilters && styles.activeFilterTrigger]}
           >
             <Icon name="sliders" size={17} color={theme.colors.primary} />
@@ -727,11 +740,7 @@ export default function SearchScreen() {
               <Text style={[styles.filterSummaryText, localizedText]}>{tr("Filters applied")}</Text>
             </View>
             <Pressable
-              onPress={() => {
-                setSelectedCity("All Areas");
-                setSelectedService(null);
-                setSortBy("recommended");
-              }}
+              onPress={() => setFilters(DEFAULT_SEARCH_FILTERS)}
               accessibilityRole="button"
               accessibilityLabel={tr("Reset filters")}
               style={({ pressed }) => [styles.resetFiltersButton, pressed && { opacity: 0.72 }]}
@@ -743,65 +752,79 @@ export default function SearchScreen() {
         ) : null}
       </View>
 
-      <Modal transparent visible={filtersOpen} onRequestClose={() => setFiltersOpen(false)} animationType="slide">
-        <View style={styles.filterOverlay}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setFiltersOpen(false)} accessibilityRole="button" accessibilityLabel={tr("Close filters")} />
-          <View accessibilityViewIsModal style={[styles.filterSheet, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-            <View style={styles.sheetHeader}>
-              <Text accessibilityRole="header" style={[styles.sheetTitle, localizedText]}>{tr("Filters")}</Text>
-              <Pressable accessibilityRole="button" accessibilityLabel={tr("Close")} onPress={() => setFiltersOpen(false)} style={styles.sheetClose}>
-                <Icon name="x" size={20} color={theme.colors.textSecondary} />
-              </Pressable>
-            </View>
-            <ScrollView contentContainerStyle={styles.filterOptions} keyboardShouldPersistTaps="handled">
-              <Text accessibilityRole="header" style={[styles.filterHeading, localizedText]}>{tr("Area")}</Text>
-              <View style={styles.cityRow}>
-                {cities.map((city) => {
-                  const selected = selectedCity === city;
-                  const label = city === "All Areas" ? t.allAreas : city;
-                  return (
-                    <Pressable
-                      key={city}
-                      onPress={() => setSelectedCity(city)}
-                      style={[styles.cityChip, selected && styles.cityChipActive]}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected }}
-                    >
-                      <Text style={[styles.cityText, selected && styles.cityTextActive]}>{label}</Text>
-                    </Pressable>
-                  );
-                })}
+      {draftFilters && (
+        <Modal transparent visible onRequestClose={() => setDraftFilters(null)} animationType="slide">
+          <View style={styles.filterOverlay}>
+            <Pressable style={StyleSheet.absoluteFill} onPress={() => setDraftFilters(null)} accessibilityRole="button" accessibilityLabel={tr("Close filters")} />
+            <View accessibilityViewIsModal style={[styles.filterSheet, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+              <View style={styles.sheetHeader}>
+                <Text accessibilityRole="header" style={[styles.sheetTitle, localizedText]}>{tr("Filters")}</Text>
+                <Pressable accessibilityRole="button" accessibilityLabel={tr("Close")} onPress={() => setDraftFilters(null)} style={styles.sheetClose}>
+                  <Icon name="x" size={20} color={theme.colors.textSecondary} />
+                </Pressable>
               </View>
+              <ScrollView style={styles.filterScroll} contentContainerStyle={styles.filterOptions} keyboardShouldPersistTaps="handled">
+                <Text accessibilityRole="header" style={[styles.filterHeading, localizedText]}>{tr("Area")}</Text>
+                <View style={styles.cityRow}>
+                  {cities.map((city) => {
+                    const selected = draftFilters.city === city;
+                    const label = city === "All Areas" ? t.allAreas : city;
+                    return (
+                      <Pressable
+                        key={city}
+                        onPress={() => setDraftFilters({ ...draftFilters, city })}
+                        style={[styles.cityChip, selected && styles.cityChipActive]}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected }}
+                      >
+                        <Text style={[styles.cityText, selected && styles.cityTextActive]}>{label}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
 
-              <Text accessibilityRole="header" style={[styles.filterHeading, localizedText]}>{t.sortBy}</Text>
-              <View style={styles.sortRow}>
-                {[
-                  { label: tr("Recommended"), value: "recommended" as const },
-                  { label: tr("Nearest"), value: "nearby" as const },
-                  { label: tr("Top Rated"), value: "rating" as const },
-                  { label: tr("Most Jobs"), value: "jobs" as const },
-                ].map((item) => {
-                  const selected = sortBy === item.value;
-                  return (
-                    <Pressable
-                      key={item.value}
-                      onPress={() => setSortBy(item.value)}
-                      style={[styles.sortChip, selected && styles.sortChipActive]}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected }}
-                    >
-                      <Text style={[styles.sortText, selected && styles.sortTextActive]}>{item.label}</Text>
-                    </Pressable>
-                  );
-                })}
+                <Text accessibilityRole="header" style={[styles.filterHeading, localizedText]}>{t.sortBy}</Text>
+                <View style={styles.sortRow}>
+                  {[
+                    { label: tr("Recommended"), value: "recommended" as const },
+                    { label: tr("Nearest"), value: "nearby" as const },
+                    { label: tr("Top Rated"), value: "rating" as const },
+                    { label: tr("Most Jobs"), value: "jobs" as const },
+                  ].map((item) => {
+                    const selected = draftFilters.sort === item.value;
+                    return (
+                      <Pressable
+                        key={item.value}
+                        onPress={() => setDraftFilters({ ...draftFilters, sort: item.value })}
+                        style={[styles.sortChip, selected && styles.sortChipActive]}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected }}
+                      >
+                        <Text style={[styles.sortText, selected && styles.sortTextActive]}>{item.label}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </ScrollView>
+              <View style={styles.filterFooter}>
+                <Pressable accessibilityRole="button" onPress={() => setDraftFilters(DEFAULT_SEARCH_FILTERS)} style={styles.clearFiltersButton}>
+                  <Text style={styles.clearFiltersLabel}>{tr("Clear all")}</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setFilters(draftFilters);
+                    setDraftFilters(null);
+                  }}
+                  style={styles.resultsButton}
+                >
+                  <Text style={styles.resultsButtonLabel}>{tr("Apply filters")}</Text>
+                </Pressable>
               </View>
-            </ScrollView>
-            <Pressable accessibilityRole="button" onPress={() => setFiltersOpen(false)} style={styles.resultsButton}>
-              <Text style={styles.resultsButtonLabel}>{tr("Show results")}</Text>
-            </Pressable>
+            </View>
           </View>
-        </View>
-      </Modal>
+        </Modal>
+      )}
 
       {showMap ? (
         <View style={styles.mapContainer}>
@@ -1053,7 +1076,9 @@ export default function SearchScreen() {
                         return (
                           <Pressable
                             key={s.id}
-                            onPress={() => setSelectedService(selected ? null : s.slug)}
+                            onPress={() => setFilters((current) => ({ ...current, service: selected ? null : s.slug }))}
+                            accessibilityRole="button"
+                            accessibilityState={{ selected }}
                             style={[
                               styles.serviceGridItem,
                               selected && {
@@ -1073,7 +1098,7 @@ export default function SearchScreen() {
                                 selected && { color: appearance.accent },
                               ]}
                             >
-                              {s.name}
+                              {isUrdu ? s.nameUrdu || s.name : s.name}
                             </Text>
                           </Pressable>
                         );
@@ -1096,23 +1121,25 @@ export default function SearchScreen() {
               ) : null}
 
               <View style={styles.resultsHeader}>
-                            <Text style={[styles.sectionLabel, styles.resultsTitle]}>
+                <Text style={[styles.sectionLabel, styles.resultsTitle]}>
                   {selectedService
                     ? `${getCategoryBySlug(selectedService || "")?.name} Workers`
                     : query
                     ? `Results for "${query}"`
                     : "All Workers"}
                 </Text>
-                <Text style={styles.resultCount}>
-                  {sorted.length} found •{" "}
-                  {sortBy === "recommended"
-                    ? "Recommended"
-                    : sortBy === "nearby"
-                    ? "Nearest first"
-                    : sortBy === "rating"
-                    ? "Top rated"
-                    : "Most jobs"}
-                </Text>
+                {providersLoadedRef.current && (
+                  <Text style={styles.resultCount}>
+                    {sorted.length} found •{" "}
+                    {sortBy === "recommended"
+                      ? "Recommended"
+                      : sortBy === "nearby"
+                      ? "Nearest first"
+                      : sortBy === "rating"
+                      ? "Top rated"
+                      : "Most jobs"}
+                  </Text>
+                )}
               </View>
             </>
           }
@@ -1120,7 +1147,7 @@ export default function SearchScreen() {
             loadingProviders ? (
               <View style={styles.loadingListWrap}>
                 <ActivityIndicator size="large" color={theme.colors.primary} />
-                <Text style={styles.loadingListText}>Loading workers...</Text>
+                <Text style={styles.loadingListText} accessibilityLiveRegion="polite">{tr("Loading workers…")}</Text>
               </View>
             ) : providerLoadError && !providersLoadedRef.current ? (
               <AnimatedCard>
@@ -1244,9 +1271,13 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   sheetHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
   sheetTitle: { ...theme.typography.h2, color: theme.colors.text, flex: 1 },
   sheetClose: { width: redesign.control.iconButtonSize, height: redesign.control.iconButtonSize, alignItems: "center", justifyContent: "center" },
+  filterScroll: { flexGrow: 0, flexShrink: 1 },
   filterOptions: { gap: 10, paddingBottom: 12 },
   filterHeading: { ...theme.typography.bodyStrong, color: theme.colors.text, marginTop: 4 },
-  resultsButton: { minHeight: redesign.control.standardHeight, padding: 10, justifyContent: "center", alignItems: "center", backgroundColor: theme.colors.primary, borderRadius: theme.radius.sm },
+  filterFooter: { flexDirection: "row", gap: 10 },
+  clearFiltersButton: { flex: 1, minWidth: 0, minHeight: redesign.control.standardHeight, padding: 10, justifyContent: "center", alignItems: "center", borderWidth: 1, borderColor: theme.colors.border, borderRadius: theme.radius.sm },
+  clearFiltersLabel: { ...theme.typography.label, color: theme.colors.primary, textAlign: "center" },
+  resultsButton: { flex: 1, minWidth: 0, minHeight: redesign.control.standardHeight, padding: 10, justifyContent: "center", alignItems: "center", backgroundColor: theme.colors.primary, borderRadius: theme.radius.sm },
   resultsButtonLabel: { ...theme.typography.label, color: theme.dark ? theme.colors.onLight : theme.colors.onBrand, textAlign: "center" },
   cityRow: { flexWrap: "wrap", flexDirection: "row", gap: 6, alignItems: "center" },
 

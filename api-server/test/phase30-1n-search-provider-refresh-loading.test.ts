@@ -62,3 +62,20 @@ test("Phase 30.1N keeps provider load failures truthful without truncating natio
   assert.match(screen, /AthooInteractiveMap/);
   assert.match(screen, /ProviderCard/);
 });
+
+test("Search only shows a result count after the initial provider load succeeds", () => {
+  const screen = read("athoo-app/app/(customer)/(tabs)/search.tsx");
+  assert.match(screen, /const \[loadingProviders, setLoadingProviders\] = useState\(true\)/);
+  assert.match(screen, /if \(!providersLoadedRef\.current\) \{\s*setLoadingProviders\(true\)/);
+  assert.match(screen, /providersLoadedRef\.current && \(\s*<Text style=\{styles\.resultCount\}>/);
+});
+
+test("Search filter sheet stages changes until applied and discards them when dismissed", () => {
+  const screen = read("athoo-app/app/(customer)/(tabs)/search.tsx");
+  const sheet = screen.slice(screen.indexOf("{draftFilters && ("), screen.indexOf("</Modal>", screen.indexOf("{draftFilters && (")));
+  assert.match(sheet, /onRequestClose=\{\(\) => setDraftFilters\(null\)\}/);
+  assert.match(sheet, /setDraftFilters\(\{ \.\.\.draftFilters, city \}\)/);
+  assert.match(sheet, /setDraftFilters\(\{ \.\.\.draftFilters, sort: item\.value \}\)/);
+  assert.match(sheet, /setDraftFilters\(DEFAULT_SEARCH_FILTERS\)/);
+  assert.deepEqual([...sheet.matchAll(/setFilters\(([^)]*)\)/g)].map((match) => match[1]), ["draftFilters"]);
+});

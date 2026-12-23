@@ -216,6 +216,8 @@ const UR_MESSAGES: Record<string, string> = {
   "Filters": "فلٹرز",
   "Close filters": "فلٹرز بند کریں",
   "Show results": "نتائج دیکھیں",
+  "Apply filters": "فلٹرز لگائیں",
+  "Loading workers…": "کاریگروں کی فہرست لوڈ ہو رہی ہے…",
   "Area": "علاقہ",
   "One open request nearby": "قریب ایک درخواست موجود ہے",
   "{{count}} open requests nearby": "قریب {{count}} درخواستیں موجود ہیں",
