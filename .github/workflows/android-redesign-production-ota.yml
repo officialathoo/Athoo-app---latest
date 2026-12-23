@@ -25,7 +25,7 @@ jobs:
       APP_ENV: production
       APP_VERSION: "2.2.0"
       EXPO_PUBLIC_RELEASE_VERSION: "2.2.0"
-      EXPO_PUBLIC_RELEASE_COMMIT_SHA: 1e7d42f320e8d7fcabc8a399b11dc2b2f2928510
+      EXPO_PUBLIC_RELEASE_COMMIT_SHA: ebfd7175329f8a83891de9797f8957f2b4deb4b5
       EXPO_PUBLIC_API_BASE_URL: https://athoo-api.onrender.com
       API_BASE_URL: https://athoo-api.onrender.com
       EXPO_NO_TELEMETRY: "1"
@@ -91,53 +91,68 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EAS_TOKEN || secrets.EXPO_ACCESS_TOKEN }}
         run: |
           id_file="$RUNNER_TEMP/athoo-published-update.json"
-          npx --yes eas-cli@21.8.0 update --channel production --platform android --environment production --message "ATHOO mobile redesign 1e7d42f" --non-interactive --json > "$id_file"
+          npx --yes eas-cli@21.8.0 update --channel production --platform android --environment production --message "ATHOO Home services and job shortcuts ebfd717" --non-interactive --json > "$id_file"
           node -e 'const updates = require(process.argv[1]); if (!Array.isArray(updates) || updates.length!==1 || updates[0].platform!=="android" || updates[0].runtimeVersion!=="2.2.0" || !updates[0].id) throw new Error("Unexpected EAS publish result."); console.log("Published Android production update:", JSON.stringify({id:updates[0].id,group:updates[0].group,runtimeVersion:updates[0].runtimeVersion}));' "$id_file"
-      - name: Verify Expo serves the published Android update
+      - name: Verify the Android update and launch bundle
         run: |
           python3 <<'PY'
+          import base64
+          import hashlib
           import json
           import os
+          import subprocess
           import time
           from email import policy
           from email.parser import BytesParser
           from pathlib import Path
-          from urllib.error import HTTPError, URLError
-          from urllib.request import Request, urlopen
 
-          updates = Path(os.environ["RUNNER_TEMP"]) / "athoo-published-update.json"
-          update = json.loads(updates.read_text())[0]
-          expected = update["id"].replace("-", "")
-          url = "https://u.expo.dev/" + os.environ["EAS_PROJECT_ID"]
-          request = Request(url, headers={
-              "Accept": "multipart/mixed, application/expo+json, application/json",
-              "expo-protocol-version": "1",
-              "expo-platform": "android",
-              "expo-runtime-version": "2.2.0",
-              "expo-channel-name": "production",
-          })
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          [update] = json.loads((tmp / "athoo-published-update.json").read_text())
+          manifest_url = "https://u.expo.dev/" + os.environ["EAS_PROJECT_ID"]
+
+          def download(url, headers, name):
+              output = tmp / name
+              options = "".join("header = " + json.dumps(f"{key}: {value}") + "\n" for key, value in headers.items())
+              result = subprocess.run(
+                  ["curl", "-fsS", "--max-time", "35", "--config", "-", "-D", str(output.with_suffix(".headers")),
+                   "-o", str(output), url],
+                  text=True, input=options, check=False, capture_output=True,
+              )
+              if result.returncode:
+                  raise ValueError(f"{name} download failed with curl exit {result.returncode}")
+              return output.read_bytes(), output.with_suffix(".headers").read_bytes()
+
           for attempt in range(5):
               try:
-                  with urlopen(request, timeout=15) as response:
-                      content_type = response.headers["content-type"]
-                      payload = response.read()
-                  if content_type.startswith("multipart/mixed"):
-                      mime_header = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n"
-                      parts = BytesParser(policy=policy.default).parsebytes(mime_header.encode() + payload)
-                      manifests = [json.loads(part.get_payload(decode=True)) for part in parts.iter_parts()
-                                   if part.get_param("name", header="content-disposition") == "manifest"]
-                      manifest = manifests[0] if manifests else {}
-                  else:
-                      manifest = json.loads(payload)
-                  if manifest.get("id", "").replace("-", "") == expected and manifest.get("runtimeVersion") == "2.2.0":
-                      bundle_request = Request(manifest["launchAsset"]["url"], headers={"Range": "bytes=0-63"})
-                      with urlopen(bundle_request, timeout=15) as bundle:
-                          if bundle.read(64):
-                              print("Verified the production Android manifest and launch bundle for update", update["id"])
-                              break
-              except (HTTPError, URLError, TimeoutError, ValueError) as error:
-                  print("Manifest check attempt", attempt + 1, "returned", type(error).__name__, getattr(error, "code", ""))
-              time.sleep(4)
+                  raw, response_headers = download(manifest_url, {
+                      "Accept": "multipart/mixed, application/expo+json, application/json",
+                      "expo-protocol-version": "1",
+                      "expo-platform": "android",
+                      "expo-runtime-version": "2.2.0",
+                      "expo-channel-name": "production",
+                  }, "athoo-android-manifest")
+                  mime_header = next(line for line in response_headers.splitlines() if line.lower().startswith(b"content-type:"))
+                  parts = BytesParser(policy=policy.default).parsebytes(mime_header + b"\r\nMIME-Version: 1.0\r\n\r\n" + raw)
+                  payloads = {part.get_param("name", header="content-disposition"): json.loads(part.get_payload(decode=True))
+                              for part in parts.iter_parts()}
+                  manifest = payloads["manifest"]
+                  if manifest["id"].replace("-", "") != update["id"].replace("-", "") or manifest["runtimeVersion"] != "2.2.0":
+                      raise ValueError("Production manifest has not activated the published update")
+                  launch = manifest["launchAsset"]
+                  asset_headers = payloads["extensions"]["assetRequestHeaders"][launch["key"]]
+                  bundle, _ = download(launch["url"], asset_headers, "athoo-android-launch-bundle")
+                  digest = base64.urlsafe_b64encode(hashlib.sha256(bundle).digest()).decode().rstrip("=")
+                  if digest != launch["hash"].rstrip("="):
+                      raise ValueError("Android bundle hash differs from the production manifest")
+                  markers = (b"https://athoo-api.onrender.com", b"Get offers from nearby providers",
+                             b"Pick a provider and discuss price")
+                  if not all(marker in bundle for marker in markers) or b"athoo-android-verification.onrender.com" in bundle:
+                      raise ValueError("Android bundle does not contain the expected Home update and production API")
+                  print("Verified production Android update, Home copy and launch bundle checksum:", update["id"])
+                  break
+              except (ValueError, KeyError, StopIteration) as error:
+                  print("Android OTA verification attempt", attempt + 1, ":", error)
+                  time.sleep(4)
           else:
-              raise SystemExit("Expo did not return the published Android update manifest and launch bundle.")
+              raise SystemExit("Production Android OTA verification failed.")
           PY
