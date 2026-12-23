@@ -25,7 +25,7 @@ jobs:
       APP_ENV: production
       APP_VERSION: "2.2.0"
       EXPO_PUBLIC_RELEASE_VERSION: "2.2.0"
-      EXPO_PUBLIC_RELEASE_COMMIT_SHA: a0903e02e92a8fdeb7e2bc5502bfdf870a30a560
+      EXPO_PUBLIC_RELEASE_COMMIT_SHA: e080e56061b8b3d943cbf9c1be5c2108b5e0aadf
       EXPO_PUBLIC_API_BASE_URL: https://athoo-api.onrender.com
       API_BASE_URL: https://athoo-api.onrender.com
       EXPO_NO_TELEMETRY: "1"
@@ -91,7 +91,7 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EAS_TOKEN || secrets.EXPO_ACCESS_TOKEN }}
         run: |
           id_file="$RUNNER_TEMP/athoo-published-update.json"
-          npx --yes eas-cli@21.8.0 update --channel production --platform android --environment production --message "ATHOO Search and Filters a0903e0" --non-interactive --json > "$id_file"
+          npx --yes eas-cli@21.8.0 update --channel production --platform android --environment production --message "ATHOO Chat and Calls e080e56" --non-interactive --json > "$id_file"
           node -e 'const updates = require(process.argv[1]); if (!Array.isArray(updates) || updates.length!==1 || updates[0].platform!=="android" || updates[0].runtimeVersion!=="2.2.0" || !updates[0].id) throw new Error("Unexpected EAS publish result."); console.log("Published Android production update:", JSON.stringify({id:updates[0].id,group:updates[0].group,runtimeVersion:updates[0].runtimeVersion}));' "$id_file"
       - name: Verify the Android update and launch bundle
         run: |
@@ -145,10 +145,11 @@ jobs:
                   if digest != launch["hash"].rstrip("="):
                       raise ValueError("Android bundle hash differs from the production manifest")
                   markers = (b"https://athoo-api.onrender.com", b"Get offers from nearby providers",
-                             b"Pick a provider and discuss price", b"Apply filters", b"Clear all", "Loading workers…".encode("utf-16le"))
+                             b"Pick a provider and discuss price", b"Apply filters", b"Clear all", "Loading workers…".encode("utf-16le"),
+                             b"ringingExpiresAt", b"Call declined", b"No answer")
                   if not all(marker in bundle for marker in markers) or b"athoo-android-verification.onrender.com" in bundle:
-                      raise ValueError("Android bundle does not contain the expected Search and Home updates and production API")
-                  print("Verified production Android update, Search and Home copy and launch bundle checksum:", update["id"])
+                      raise ValueError("Android bundle does not contain the expected Chat, Calls, Search and Home updates and production API")
+                  print("Verified production Android update, Chat and Calls markers and launch bundle checksum:", update["id"])
                   break
               except (ValueError, KeyError, StopIteration) as error:
                   print("Android OTA verification attempt", attempt + 1, ":", error)
