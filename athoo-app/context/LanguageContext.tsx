@@ -211,6 +211,8 @@ const UR = {
 
 
 const UR_MESSAGES: Record<string, string> = {
+  "One open request nearby": "قریب ایک درخواست موجود ہے",
+  "{{count}} open requests nearby": "قریب {{count}} درخواستیں موجود ہیں",
   "Voice call": "وائس کال",
   "Incoming call": "آنے والی کال",
   "Minimise call": "کال چھوٹی کریں",

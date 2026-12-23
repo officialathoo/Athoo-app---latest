@@ -34,7 +34,7 @@ export default function ProviderDashboard() {
   const { user, refreshUser } = useAuth();
   const { getMyBookings, pendingAlerts, consumeAlerts } = useBookings();
   const { pendingAlerts: negAlerts, consumeNegAlerts } = useNegotiation();
-  const { t, translate: tr, textAlign, writingDirection, formatCurrency } = useLang();
+  const { t, translate: tr, textAlign, writingDirection, formatCurrency, formatNumber } = useLang();
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const localizedText = { textAlign, writingDirection } as const;
@@ -200,32 +200,32 @@ export default function ProviderDashboard() {
       {/* Broadcast New Job Popup */}
       <Modal visible={!!broadcastPopup} transparent animationType="fade" statusBarTranslucent onRequestClose={() => { setBroadcastPopup(null); dismissLatestBroadcast(); }}>
         <View style={styles.popupOverlay}>
-          <View style={[styles.popupCard, { backgroundColor: theme.colors.elevated }]}>
+          <ScrollView style={styles.popupCard} contentContainerStyle={styles.popupContent} accessibilityViewIsModal>
             <View style={styles.popupIconRow}>
               <View style={styles.popupIconBg}>
-                <Icon name="radio" size={24} color={theme.colors.onBrand} />
+                <Icon name="radio" size={22} color={theme.colors.primary} />
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.popupTitle, localizedText]}>{tr("New Broadcast Job!")}</Text>
-                <Text style={styles.popupSub}>{broadcastPopup?.serviceLabel ?? tr("Service request")}</Text>
+                <Text style={[styles.popupSub, localizedText]}>{broadcastPopup?.serviceLabel ?? tr("Service request")}</Text>
               </View>
             </View>
             {broadcastPopup?.address ? (
               <View style={styles.popupRow}>
                 <Icon name="map-pin" size={13} color={theme.colors.primary} />
-                <Text style={styles.popupRowText} numberOfLines={2}>{broadcastPopup.address}</Text>
+                <Text style={[styles.popupRowText, localizedText]}>{broadcastPopup.address}</Text>
               </View>
             ) : null}
             {broadcastPopup?.scheduledDate ? (
               <View style={styles.popupRow}>
                 <Icon name="calendar" size={13} color={theme.colors.primary} />
-                <Text style={styles.popupRowText}>{broadcastPopup.scheduledDate} at {broadcastPopup.scheduledTime}</Text>
+                <Text style={[styles.popupRowText, localizedText]}>{broadcastPopup.scheduledDate} · {broadcastPopup.scheduledTime}</Text>
               </View>
             ) : null}
             {broadcastPopup?.customerOffer ? (
               <View style={styles.popupRow}>
-                <Icon name="dollar-sign" size={13} color={theme.colors.secondary} />
-                <Text style={[styles.popupRowText, { color: theme.colors.secondary, fontWeight: "700" }]}>
+                <Icon name="dollar-sign" size={13} color={theme.colors.primary} />
+                <Text style={[styles.popupRowText, localizedText, { color: theme.colors.text, fontWeight: "700" }]}>
                   {tr("Customer Offer")}: {formatCurrency(Number(broadcastPopup.customerOffer))}
                 </Text>
               </View>
@@ -233,12 +233,14 @@ export default function ProviderDashboard() {
             <View style={styles.popupBtns}>
               <Pressable
                 style={styles.popupDismiss}
+                accessibilityRole="button"
                 onPress={() => { setBroadcastPopup(null); dismissLatestBroadcast(); }}
               >
                 <Text style={styles.popupDismissText}>{tr("Dismiss")}</Text>
               </Pressable>
               <Pressable
                 style={styles.popupView}
+                accessibilityRole="button"
                 onPress={() => {
                   setBroadcastPopup(null);
                   dismissLatestBroadcast();
@@ -248,7 +250,7 @@ export default function ProviderDashboard() {
                 <Text style={styles.popupViewText}>{tr("View Job")}</Text>
               </Pressable>
             </View>
-          </View>
+          </ScrollView>
         </View>
       </Modal>
 
@@ -285,17 +287,7 @@ export default function ProviderDashboard() {
             <Text style={styles.dashboardErrorText}>{tr(dashboardError)}. {tr("Tap to retry.")}</Text>
           </Pressable>
         ) : null}
-        <View
-          style={[
-            styles.statusCard,
-            {
-              borderColor: isAvailable
-                ? theme.colors.success + "60"
-                : theme.colors.danger + "40",
-              backgroundColor: isAvailable ? theme.colors.successSoft : theme.colors.dangerSoft,
-            },
-          ]}
-        >
+        <View style={styles.statusCard}>
           <View style={styles.statusLeft}>
             <View
               style={[
@@ -303,16 +295,11 @@ export default function ProviderDashboard() {
                 { backgroundColor: isAvailable ? theme.colors.success : theme.colors.danger },
               ]}
             />
-            <View>
-              <Text
-                style={[
-                  styles.statusText,
-                  { color: isAvailable ? theme.colors.success : theme.colors.danger },
-                ]}
-              >
+            <View style={styles.statusCopy}>
+              <Text style={[styles.statusText, localizedText]}>
                 {isAvailable ? t.availableForJobs : t.notAvailable}
               </Text>
-              <Text style={styles.statusSub}>
+              <Text style={[styles.statusSub, localizedText]}>
                 {isAvailable ? t.customersCanBook : t.wontReceive}
               </Text>
             </View>
@@ -338,34 +325,34 @@ export default function ProviderDashboard() {
               }
             }}
             trackColor={{
-              false: theme.colors.danger + "50",
-              true: theme.colors.success + "50",
+              false: theme.colors.border,
+              true: theme.colors.primaryPressed,
             }}
-            thumbColor={isAvailable ? theme.colors.success : theme.colors.danger}
           />
         </View>
 
         {/* Broadcast Jobs Banner */}
         <Pressable
           style={styles.broadcastBanner}
+          accessibilityRole="button"
           onPress={() => router.push("/(provider)/broadcast-jobs" as any)}
         >
           <View style={styles.broadcastBannerLeft}>
             <View style={styles.broadcastBannerIcon}>
-              <Icon name="radio" size={20} color={theme.colors.onBrand} />
+              <Icon name="radio" size={20} color={theme.colors.primary} />
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.broadcastBannerTitle}>
-                {t.nearbyJobRequests}{openBroadcastCount > 0 ? ` (${openBroadcastCount})` : ""}
-              </Text>
-              <Text style={styles.broadcastBannerSub}>
-                {openBroadcastCount > 0
-                  ? `${openBroadcastCount} open request${openBroadcastCount > 1 ? "s" : ""} near you`
-                  : "Tap to see open requests near you"}
-              </Text>
+            <View style={styles.statusCopy}>
+              <Text style={[styles.broadcastBannerTitle, localizedText]}>{t.nearbyJobRequests}</Text>
+              {openBroadcastCount > 0 ? (
+                <Text style={[styles.broadcastBannerSub, localizedText]}>
+                  {openBroadcastCount === 1
+                    ? tr("One open request nearby")
+                    : tr("{{count}} open requests nearby", { count: formatNumber(openBroadcastCount) })}
+                </Text>
+              ) : null}
             </View>
           </View>
-          <Icon name="arrow-right" size={18} color={theme.colors.secondary} />
+          <Icon name={writingDirection === "rtl" ? "chevron-left" : "chevron-right"} size={18} color={theme.colors.primary} />
         </Pressable>
 
         <View style={styles.statsGrid}>
@@ -570,23 +557,27 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     justifyContent: "space-between",
     borderRadius: radius.lg,
     padding: redesign.layout.cardGap,
+    gap: 8,
+    backgroundColor: theme.colors.surface,
     borderWidth: redesign.visual.cardBorderWidth,
-    ...theme.shadows.sm,
+    borderColor: theme.colors.border,
   },
   statusLeft: {
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
     flex: 1,
+    minWidth: 0,
   },
+  statusCopy: { flex: 1, minWidth: 0 },
   onlineDot: {
     width: 10,
     height: 10,
     borderRadius: 5,
   },
-  statusText: { fontSize: 14, fontWeight: "700" },
+  statusText: { ...theme.typography.bodyStrong, color: theme.colors.text },
   statusSub: {
-    fontSize: 11,
+    ...theme.typography.caption,
     color: theme.colors.textSecondary,
     marginTop: 1,
   },
@@ -673,27 +664,29 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    backgroundColor: theme.colors.premiumSoft,
+    backgroundColor: theme.colors.surface,
     borderRadius: radius.lg,
+    gap: 8,
     padding: redesign.layout.cardGap,
     borderWidth: redesign.visual.cardBorderWidth,
-    borderColor: theme.colors.secondary + "40",
+    borderColor: theme.colors.border,
   },
-  broadcastBannerLeft: { flexDirection: "row", alignItems: "center", gap: 12, flex: 1 },
+  broadcastBannerLeft: { flexDirection: "row", alignItems: "center", gap: 12, flex: 1, minWidth: 0 },
   broadcastBannerIcon: {
     width: redesign.control.compactHeight,
     height: redesign.control.compactHeight,
     borderRadius: radius.md,
-    backgroundColor: theme.colors.secondary,
+    backgroundColor: theme.colors.infoSoft,
+    flexShrink: 0,
     alignItems: "center",
     justifyContent: "center",
   },
-  broadcastBannerTitle: { fontSize: 14, fontWeight: "800", color: theme.colors.text },
-  broadcastBannerSub: { fontSize: 11, color: theme.colors.textSecondary, marginTop: 2 },
+  broadcastBannerTitle: { ...theme.typography.bodyStrong, color: theme.colors.text },
+  broadcastBannerSub: { ...theme.typography.caption, color: theme.colors.textSecondary, marginTop: 2 },
 
   popupOverlay: {
     flex: 1,
-    backgroundColor: "rgba(0,0,0,0.55)",
+    backgroundColor: theme.colors.overlay,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 24,
@@ -701,27 +694,35 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   popupCard: {
     backgroundColor: theme.colors.surface,
     borderRadius: radius.xl,
-    padding: redesign.layout.sectionGap,
     width: "100%",
     maxWidth: 520,
-    gap: redesign.layout.cardGap,
+    maxHeight: "90%",
+    flexGrow: 0,
     borderWidth: redesign.visual.cardBorderWidth,
     borderColor: theme.colors.border,
     ...theme.shadows.md,
   },
+  popupContent: { padding: redesign.layout.fieldGap, gap: redesign.layout.cardGap },
   popupIconRow: { flexDirection: "row", alignItems: "center", gap: 12 },
   popupIconBg: {
-    width: redesign.control.iconButtonSize, height: redesign.control.iconButtonSize, borderRadius: radius.md,
-    backgroundColor: theme.colors.secondary,
-    alignItems: "center", justifyContent: "center",
+    width: redesign.control.iconButtonSize,
+    height: redesign.control.iconButtonSize,
+    borderRadius: radius.md,
+    backgroundColor: theme.colors.infoSoft,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
   },
   popupTitle: { fontSize: 17, fontWeight: "800", color: theme.colors.text },
   popupSub: { fontSize: 13, color: theme.colors.textSecondary, marginTop: 2 },
   popupRow: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
   popupRowText: { flex: 1, fontSize: 13, color: theme.colors.textSecondary, lineHeight: 18 },
-  popupBtns: { flexDirection: "row", gap: 10, marginTop: 4 },
+  popupBtns: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
   popupDismiss: {
-    flex: 1,
+    flexGrow: 1,
+    flexBasis: 104,
+    minWidth: 0,
+    padding: 8,
     minHeight: redesign.control.standardHeight,
     borderRadius: radius.md,
     backgroundColor: theme.colors.surfaceAlt,
@@ -730,15 +731,17 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderWidth: redesign.visual.cardBorderWidth,
     borderColor: theme.colors.border,
   },
-  popupDismissText: { fontSize: 14, fontWeight: "700", color: theme.colors.textSecondary },
+  popupDismissText: { ...theme.typography.label, color: theme.colors.textSecondary, textAlign: "center" },
   popupView: {
-    flex: 2,
+    flexGrow: 1,
+    flexBasis: 104,
+    minWidth: 0,
+    padding: 8,
     minHeight: redesign.control.standardHeight,
     borderRadius: radius.md,
-    backgroundColor: theme.colors.secondary,
+    backgroundColor: theme.colors.primary,
     alignItems: "center",
     justifyContent: "center",
-    ...theme.shadows.sm,
   },
-  popupViewText: { fontSize: 14, fontWeight: "800", color: theme.colors.onBrand },
+  popupViewText: { ...theme.typography.label, color: theme.dark ? theme.colors.onLight : theme.colors.onBrand, textAlign: "center" },
 });

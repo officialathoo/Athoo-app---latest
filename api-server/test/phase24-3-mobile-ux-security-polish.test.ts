@@ -53,13 +53,17 @@ test("availability time selection uses a modal and rejects overlapping ranges", 
 });
 
 test("bottom tabs reserve content height in addition to the device safe area", () => {
+  const controlTokens = readRepo("athoo-app/design/redesign.ts");
+  const height = Number(controlTokens.match(/tabBarContentHeight: (\d+)/)?.[1]);
+  assert.ok(height >= 64, "tab bar content must fit both the icon and label");
   for (const file of [
     "athoo-app/app/(customer)/(tabs)/_layout.tsx",
     "athoo-app/app/(provider)/(tabs)/_layout.tsx",
   ]) {
     const layout = readRepo(file);
     assert.match(layout, /Math\.max\(insets\.bottom/);
-    assert.match(layout, /64 \+ safeBottom/);
+    assert.match(layout, /redesign\.control\.tabBarContentHeight \+ safeBottom/);
+    assert.match(layout, /tabBarLabelStyle: \{[^}]*flexShrink: 0/s);
     assert.match(layout, /tabBarItemStyle/);
     assert.match(layout, /minHeight: redesign\.control\.standardHeight/);
   }

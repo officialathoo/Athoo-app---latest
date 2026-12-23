@@ -83,7 +83,7 @@ function UnreadBadge({ count, backgroundColor }: { count: number; backgroundColo
 }
 
 export default function ProviderTabLayout() {
-  const { t } = useLang();
+  const { t, isUrdu, writingDirection } = useLang();
   const { openBroadcastCount } = useBroadcast();
   const { unreadCount, unreadMessageCount } = useNotifications();
   const { bookings } = useBookings();
@@ -92,7 +92,7 @@ export default function ProviderTabLayout() {
   const safeBottom = Platform.OS === "web"
     ? 20
     : Math.max(insets.bottom, Platform.OS === "android" ? 8 : 6);
-  const tabHeight = Platform.OS === "web" ? 84 : 64 + safeBottom;
+  const tabHeight = redesign.control.tabBarContentHeight + safeBottom;
   const tabPadBottom = safeBottom;
 
   return (
@@ -120,7 +120,9 @@ export default function ProviderTabLayout() {
           },
           tabBarLabelStyle: {
             ...theme.typography.caption,
-            fontFamily: theme.typography.label.fontFamily,
+            fontFamily: isUrdu ? undefined : theme.typography.label.fontFamily,
+            writingDirection,
+            flexShrink: 0,
             marginTop: 2,
           },
         }}
