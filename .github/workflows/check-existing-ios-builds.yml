@@ -20,9 +20,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.33.2
       - uses: actions/setup-node@v6
         with:
           node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - name: Resolve the existing Expo project
         working-directory: athoo-app
         env:
@@ -59,7 +64,12 @@ jobs:
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EAS_TOKEN || secrets.EXPO_ACCESS_TOKEN }}
         run: |
-          npx --yes eas-cli@21.8.0 build:list --platform ios --status finished --limit 15 --json --non-interactive > "$RUNNER_TEMP/athoo-ios-builds.json"
+          status=0
+          npx --yes eas-cli@21.8.0 build:list --platform ios --status finished --limit 15 --json --non-interactive > "$RUNNER_TEMP/athoo-ios-builds.json" || status=$?
+          if [ "$status" -ne 0 ]; then
+            node -e 'try { const x=require(process.argv[1]); if(typeof x?.error?.message==="string") console.log(x.error.message.slice(0,250)); } catch {}' "$RUNNER_TEMP/athoo-ios-builds.json"
+            exit "$status"
+          fi
           node <<'NODE'
           const data = require(process.env.RUNNER_TEMP + "/athoo-ios-builds.json");
           if (!Array.isArray(data)) throw new Error("Unexpected iOS build list response.");
