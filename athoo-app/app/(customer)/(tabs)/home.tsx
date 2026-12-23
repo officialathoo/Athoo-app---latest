@@ -285,8 +285,8 @@ export default function HomeScreen() {
     });
   }), [cacheHomePart]);
 
-  const { width, fontScale } = useWindowDimensions();
-  const serviceColumnWidth = width < 360 || fontScale > 1.2 ? "33.333%" : "25%";
+  const { fontScale } = useWindowDimensions();
+  const serviceTileWidth = Math.min(144, Math.round(88 * Math.max(1, fontScale)));
   const openRequest = activeBroadcasts[0];
   const replyCount = openRequest?.responses?.filter((response: { status: string }) => response.status === "pending").length ?? 0;
   const displayBanners = apiBanners;
@@ -364,6 +364,61 @@ export default function HomeScreen() {
             </Pressable>
           </View>
         ) : null}
+        <AnimatedCard delay={150}>
+          <View style={styles.section}>
+            <View style={styles.sectionHeader}>
+              <Text style={[styles.sectionTitle, { color: theme.colors.text }, isUrdu && styles.urduText]}>
+                {t.services}
+              </Text>
+              <Pressable onPress={() => router.push("/(customer)/(tabs)/search")}>
+                <Text style={[styles.seeAll, { color: theme.colors.primary }, isUrdu && styles.urduText]}>
+                  {t.seeAll}
+                </Text>
+              </Pressable>
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.servicesRow}>
+              {displayCategories.map((service) => (
+                <View key={service.id} style={[styles.serviceTile, { width: serviceTileWidth }]}>
+                  <ServiceCard
+                    service={service}
+                    layout="directory"
+                    onPress={() => router.push({
+                      pathname: "/(customer)/service-providers",
+                      params: { serviceId: service.slug || service.id },
+                    })}
+                  />
+                </View>
+              ))}
+            </ScrollView>
+          </View>
+        </AnimatedCard>
+
+        <View style={styles.homeActions}>
+          {homeConfig.showBroadcastCta ? (
+            <Pressable
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.actionCard, styles.broadcastAction, pressed && styles.actionPressed]}
+              onPress={() => router.push("/(customer)/book-service")}
+            >
+              <Icon name="send" size={20} color={theme.colors.primary} />
+              <Text style={[styles.broadcastActionTitle, localizedText]}>{tr("Broadcast a Job")}</Text>
+              <Text style={[styles.actionSubtitle, localizedText]}>{tr("Get offers from nearby providers")}</Text>
+            </Pressable>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.actionCard, pressed && styles.actionPressed]}
+            onPress={() => router.push({
+              pathname: "/(customer)/service-providers",
+              params: { serviceId: "all" },
+            })}
+          >
+            <Icon name="trending-down" size={20} color={theme.colors.primary} />
+            <Text style={[styles.actionTitle, localizedText]}>{t.negotiatePrice}</Text>
+            <Text style={[styles.actionSubtitle, localizedText]}>{tr("Pick a provider and discuss price")}</Text>
+          </Pressable>
+        </View>
+
         {openRequest ? (
           <Pressable
             accessibilityRole="button"
@@ -383,35 +438,6 @@ export default function HomeScreen() {
             <Icon name="chevron-right" size={18} color={theme.colors.primary} />
           </Pressable>
         ) : null}
-
-        <AnimatedCard delay={150}>
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Text style={[styles.sectionTitle, { color: theme.colors.text }, isUrdu && styles.urduText]}>
-                {t.services}
-              </Text>
-              <Pressable onPress={() => router.push("/(customer)/(tabs)/search")}>
-                <Text style={[styles.seeAll, { color: theme.colors.primary }, isUrdu && styles.urduText]}>
-                  {t.seeAll}
-                </Text>
-              </Pressable>
-            </View>
-            <View style={styles.servicesRow}>
-              {displayCategories.map((service) => (
-                <View key={service.id} style={{ width: serviceColumnWidth }}>
-                  <ServiceCard
-                    service={service}
-                    layout="directory"
-                    onPress={() => router.push({
-                      pathname: "/(customer)/service-providers",
-                      params: { serviceId: service.slug || service.id },
-                    })}
-                  />
-                </View>
-              ))}
-            </View>
-          </View>
-        </AnimatedCard>
 
         {homeConfig.showTopProviders && displayProviders.length > 0 ? (
         <AnimatedCard delay={290}>
@@ -450,49 +476,6 @@ export default function HomeScreen() {
           </View>
         </AnimatedCard>
         ) : null}
-
-        {homeConfig.showBroadcastCta ? (
-          <AnimatedCard delay={120}>
-            <Pressable
-              accessibilityRole="button"
-              style={styles.broadcastCTA}
-              onPress={() => router.push("/(customer)/book-service")}
-            >
-              <View style={styles.broadcastContent}>
-                <Icon name="send" size={20} color={theme.colors.primary} />
-                <View style={styles.shortcutCopy}>
-                  <Text style={[styles.broadcastCTATitle, localizedText]}>{tr("Broadcast a Job")}</Text>
-                  <Text style={[styles.broadcastCTASub, localizedText]}>
-                    {tr("Describe your problem, set your price, and get offers.")}
-                  </Text>
-                </View>
-                <Icon name="chevron-right" size={18} color={theme.colors.textSecondary} />
-              </View>
-            </Pressable>
-          </AnimatedCard>
-        ) : null}
-
-        <AnimatedCard delay={500}>
-          <Pressable
-            accessibilityRole="button"
-            style={styles.broadcastCTA}
-            onPress={() =>
-              router.push({
-                pathname: "/(customer)/service-providers",
-                params: { serviceId: "all" },
-              })
-            }
-          >
-            <View style={styles.broadcastContent}>
-              <Icon name="trending-down" size={20} color={theme.colors.primary} />
-              <View style={styles.shortcutCopy}>
-                <Text style={[styles.broadcastCTATitle, localizedText]}>{t.negotiatePrice}</Text>
-                <Text style={[styles.broadcastCTASub, localizedText]}>{t.indriveStyle}</Text>
-              </View>
-              <Icon name="chevron-right" size={18} color={theme.colors.textSecondary} />
-            </View>
-          </Pressable>
-        </AnimatedCard>
 
         {displayBanners.length > 0 ? (
           <View style={styles.section}>
@@ -706,7 +689,13 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
   sectionTitle: { ...theme.typography.h3, color: theme.colors.text },
   seeAll: { ...theme.typography.label, color: theme.colors.primary },
-  servicesRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", rowGap: 4 },
+  servicesRow: { flexDirection: "row", gap: 8, paddingBottom: 4 },
+  serviceTile: {
+    borderRadius: theme.radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface,
+  },
   statsRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -788,16 +777,24 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   activeBroadcastService: { ...theme.typography.bodyStrong, color: theme.colors.text },
   activeBroadcastSub: { ...theme.typography.caption, color: theme.colors.textSecondary },
 
-  broadcastCTA: {
-    marginHorizontal: redesign.layout.horizontalPadding,
-    marginTop: redesign.layout.sectionGap,
+  homeActions: { flexDirection: "row", gap: 10, marginHorizontal: redesign.layout.horizontalPadding, marginTop: 12 },
+  actionCard: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 112,
+    gap: 5,
+    padding: 12,
     borderRadius: theme.radius.md,
     backgroundColor: theme.colors.surface,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: 1,
     borderColor: theme.colors.border,
   },
+  broadcastAction: { backgroundColor: theme.colors.infoSoft, borderColor: theme.colors.primary },
+  actionPressed: { opacity: 0.78 },
+  actionTitle: { ...theme.typography.bodyStrong, color: theme.colors.text },
+  broadcastActionTitle: { ...theme.typography.bodyStrong, color: theme.colors.primary },
+  actionSubtitle: { ...theme.typography.caption, color: theme.colors.textSecondary },
   shortcutCopy: { flex: 1, minWidth: 0, gap: 4 },
-  broadcastContent: { flexDirection: "row", alignItems: "center", minHeight: 64, gap: 12, padding: 14 },
   broadcastCTATitle: { ...theme.typography.bodyStrong, color: theme.colors.primary },
   broadcastCTASub: { ...theme.typography.caption, color: theme.colors.textSecondary },
 

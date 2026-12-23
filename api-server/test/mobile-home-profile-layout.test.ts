@@ -14,11 +14,18 @@ test("customer and provider profile headers respect the native top inset and pre
   assert.match(read("components/ui/ProviderCard.tsx"), /<PrivateImage[\s\S]*?fallback=\{\(?[\s\S]*?\{initials\}/);
 });
 
-test("Home renders configured banner images and adapts category columns to screen width and font scale", () => {
+test("Home uses a horizontal services strip and renders configured banner images", () => {
   const screen = read("app/(customer)/(tabs)/home.tsx");
   assert.match(screen, /objectPath=\{banner\.imageUrl\}/);
-  assert.match(screen, /serviceColumnWidth = width < 360 \|\| fontScale > 1\.2 \? "33\.333%" : "25%"/);
-  assert.match(screen, /servicesRow: \{[^}]*flexWrap: "wrap"/);
-  assert.match(screen, /style=\{\{ width: serviceColumnWidth \}\}/);
-  assert.doesNotMatch(screen, /Animated\.event\(|scrollEventThrottle/);
+  assert.match(screen, /<ScrollView horizontal[^>]*contentContainerStyle=\{styles\.servicesRow\}/);
+  assert.match(screen, /servicesRow: \{[^}]*flexDirection: "row"/);
+  assert.doesNotMatch(screen, /servicesRow: \{[^}]*flexWrap: "wrap"|Animated\.event\(|scrollEventThrottle/);
+});
+
+test("Home places the broadcast and negotiation cards together directly after services", () => {
+  const screen = read("app/(customer)/(tabs)/home.tsx");
+  assert.match(screen, /contentContainerStyle=\{styles\.servicesRow\}[\s\S]*?<\/ScrollView>\s*<\/View>\s*<\/AnimatedCard>\s*<View style=\{styles\.homeActions\}>/);
+  assert.match(screen, /styles\.homeActions\}[\s\S]*?homeConfig\.showBroadcastCta[\s\S]*?styles\.broadcastAction[\s\S]*?router\.push\("\/\(customer\)\/book-service"\)[\s\S]*?pathname: "\/\(customer\)\/service-providers"[\s\S]*?t\.negotiatePrice/);
+  assert.match(screen, /homeActions: \{[^}]*flexDirection: "row"/);
+  assert.match(screen, /broadcastAction: \{[^}]*borderColor: theme\.colors\.primary/);
 });
