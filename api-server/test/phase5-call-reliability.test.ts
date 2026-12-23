@@ -36,3 +36,21 @@ test("call API exposes TURN readiness and protects signaling", () => {
   assert.match(calls, /Too many ICE candidates/);
   assert.match(calls, /Call is not active/);
 });
+
+test("terminal call events dismiss only their own call and prevent stale ringing", () => {
+  const calls = read("athoo-app/context/CallContext.tsx");
+  const dismiss = calls.slice(calls.indexOf("const dismissCall ="), calls.indexOf("// Cleanup on unmount"));
+  assert.match(dismiss, /closedCallIdsRef\.current = \[\.\.\.recent\.slice\(-15\), callId\]/);
+  assert.match(dismiss, /activeCallRef\.current\?\.callId !== callId\) return false;\s*setActiveCall\(null\)/);
+  assert.match(dismiss, /soundService\.stopRingtone\(\)/);
+  assert.match(calls, /closedCallIdsRef\.current\.includes\(rawCall\.id\)/);
+  assert.match(calls, /message\.type === "call:rejected" \|\| message\.type === "call:ended"[\s\S]*?dismissCall\(callData\.id\)/);
+  assert.match(calls, /ringingExpiresAt = callStartedAtMs\(rawCall\.createdAt\) \+ OUTGOING_CALL_TIMEOUT_MS/);
+});
+
+test("hangup closes the app UI immediately and a late answer cannot reopen it", () => {
+  const calls = read("athoo-app/context/CallContext.tsx");
+  assert.match(calls, /const endCall = useCallback[\s\S]*?dismissCall\(callId\);[\s\S]*?await api\.endCall\(callId\)/);
+  assert.match(calls, /acceptedCall = response\.call;[\s\S]*?if \(activeCallRef\.current\?\.callId !== current\.callId\) return;\s*const startedAt = callStartedAtMs\(acceptedCall\?\.startedAt\)/);
+  assert.match(calls, /if \(status === "active" \|\| activeCallRef\.current\?\.callId !== serverCallId/);
+});

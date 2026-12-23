@@ -523,7 +523,8 @@ export function ConversationRoomScreen({
               styles.headerName,
               localizedText,
             ]}
-            numberOfLines={1}
+            numberOfLines={2}
+            accessibilityLabel={resolvedOtherUserName}
           >
             {resolvedOtherUserName}
           </Text>
@@ -531,7 +532,7 @@ export function ConversationRoomScreen({
           <View
             style={[
               styles.headerSubRow,
-              isUrdu && styles.rowReverse,
+              isUrdu && styles.headerSubRowRtl,
             ]}
           >
             <View
@@ -557,10 +558,10 @@ export function ConversationRoomScreen({
 
             {activeChat?.service ? (
               <Text
-                style={styles.serviceContext}
-                numberOfLines={1}
+                style={[styles.serviceContext, localizedText]}
+                numberOfLines={2}
               >
-                {activeChat.service}
+                {tr(activeChat.service)}
               </Text>
             ) : null}
           </View>
@@ -797,8 +798,8 @@ function createStyles(theme: AthooTheme) {
       minHeight: 74,
       flexDirection: "row",
       alignItems: "center",
-      gap: 10,
-      paddingHorizontal: redesign.layout.horizontalPadding,
+      gap: 8,
+      paddingHorizontal: redesign.layout.compactHorizontalPadding,
       paddingVertical: 10,
       backgroundColor: theme.colors.surface,
       borderBottomWidth: redesign.visual.cardBorderWidth,
@@ -823,9 +824,9 @@ function createStyles(theme: AthooTheme) {
       opacity: redesign.visual.disabledOpacity,
     },
     headerAvatar: {
-      width: 46,
-      height: 46,
-      borderRadius: 23,
+      width: 38,
+      height: 38,
+      borderRadius: 19,
       alignItems: "center",
       justifyContent: "center",
       borderWidth: 2,
@@ -847,13 +848,12 @@ function createStyles(theme: AthooTheme) {
     },
     headerSubRow: {
       marginTop: 4,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 6,
+      alignItems: "flex-start",
+      gap: 4,
       minWidth: 0,
     },
-    rowReverse: {
-      flexDirection: "row-reverse",
+    headerSubRowRtl: {
+      alignItems: "flex-end",
     },
     secureStatus: {
       flexDirection: "row",
@@ -868,9 +868,8 @@ function createStyles(theme: AthooTheme) {
       fontWeight: "900",
     },
     serviceContext: {
-      flex: 1,
-      minWidth: 0,
-      fontSize: 10,
+      maxWidth: "100%",
+      fontSize: 11,
       color: theme.colors.textMuted,
       fontWeight: "700",
     },
@@ -1092,7 +1091,8 @@ function createStyles(theme: AthooTheme) {
     },
     input: {
       flex: 1,
-      minHeight: 40,
+      minWidth: 0,
+      minHeight: redesign.control.compactHeight,
       maxHeight: 108,
       paddingHorizontal: 2,
       paddingTop: 10,
@@ -1101,6 +1101,7 @@ function createStyles(theme: AthooTheme) {
       color: theme.colors.text,
     },
     sendButton: {
+      flexShrink: 0,
       width: redesign.control.iconButtonSize,
       height: redesign.control.iconButtonSize,
       borderRadius: theme.radius.md,

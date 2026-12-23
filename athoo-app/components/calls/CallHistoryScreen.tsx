@@ -144,10 +144,10 @@ export function CallHistoryScreen({ role }: CallHistoryScreenProps) {
           <View style={styles.rowMeta}>
             <Text style={[styles.rowMetaText, localizedText, { color: statusColor }]}>{tr(info.label)}</Text>
             {duration ? <Text style={[styles.rowMetaText, styles.rowMetaDim]}>{duration}</Text> : null}
+            <Text style={[styles.rowMetaText, styles.rowMetaDim, localizedText]}>{formatWhen(item.createdAt, locale)}</Text>
           </View>
           {item.service ? <Text style={[styles.rowMetaText, styles.rowMetaDim, localizedText]} numberOfLines={2}>{tr(item.service)}</Text> : null}
         </View>
-        <Text style={[styles.rowWhen, localizedText]}>{formatWhen(item.createdAt, locale)}</Text>
       </Pressable>
     );
   }, [accent, locale, localizedText, openChat, styles, theme, tr]);
@@ -259,12 +259,6 @@ function createStyles(theme: AthooTheme) {
       fontWeight: "500",
     },
     rowMetaDim: {
-      color: theme.colors.textMuted,
-    },
-    rowWhen: {
-      maxWidth: "23%",
-      fontSize: 12,
-      fontWeight: "500",
       color: theme.colors.textMuted,
     },
     emptyWrap: {

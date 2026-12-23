@@ -25,7 +25,9 @@ export default function CallScreen() {
   const bottomPadding = Platform.OS === "web" ? 34 : insets.bottom;
 
   useEffect(() => {
-    if (!activeCall && router.canGoBack()) router.back();
+    if (activeCall) return;
+    if (router.canGoBack()) router.back();
+    else router.replace("/");
   }, [activeCall]);
 
   if (!activeCall) return null;
@@ -109,7 +111,7 @@ export default function CallScreen() {
                 style={({ pressed }) => [styles.controlButton, selected && styles.selected, controlsLocked && styles.disabled, pressed && styles.pressed]}
               >
                 <Icon name={icon} size={20} color={selected ? theme.colors.primary : theme.colors.textSecondary} />
-                <Text style={[styles.controlText, selected && styles.selectedText]}>{label}</Text>
+                <Text style={[styles.controlText, selected && styles.selectedText, { writingDirection }]}>{label}</Text>
               </Pressable>
             ))}
           </View>
@@ -153,7 +155,7 @@ function createStyles(theme: AthooTheme) {
     detailsLabel: { ...typography.label, color: theme.colors.primary, flexShrink: 1, textAlign: "center" },
     controls: { gap: 12 },
     controlsRow: { flexDirection: "row", gap: 8 },
-    controlButton: { flex: 1, minWidth: 0, minHeight: redesign.control.standardHeight, padding: 8, flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: 6, borderRadius: theme.radius.md, backgroundColor: theme.colors.surface, borderWidth: 1, borderColor: theme.colors.border },
+    controlButton: { flex: 1, minWidth: 0, minHeight: redesign.control.standardHeight, padding: 10, alignItems: "center", justifyContent: "center", gap: 6, borderRadius: theme.radius.md, backgroundColor: theme.colors.surface, borderWidth: 1, borderColor: theme.colors.border },
     controlText: { ...typography.label, color: theme.colors.text, textAlign: "center", flexShrink: 1 },
     selected: { backgroundColor: theme.colors.infoSoft, borderColor: theme.colors.primary },
     selectedText: { color: theme.colors.primary },

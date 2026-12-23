@@ -1246,6 +1246,7 @@ export const api = {
     return request<{ success: boolean }>(`/api/calls/${callId}/end`, {
       method: "PATCH",
       auth: true,
+      timeoutMs: 5_000,
     });
   },
 

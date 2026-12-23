@@ -218,6 +218,8 @@ const UR_MESSAGES: Record<string, string> = {
   "Show results": "نتائج دیکھیں",
   "Apply filters": "فلٹرز لگائیں",
   "Loading workers…": "کاریگروں کی فہرست لوڈ ہو رہی ہے…",
+  "Call declined": "کال مسترد کر دی گئی",
+  "No answer": "کال کا جواب نہیں ملا",
   "Area": "علاقہ",
   "One open request nearby": "قریب ایک درخواست موجود ہے",
   "{{count}} open requests nearby": "قریب {{count}} درخواستیں موجود ہیں",

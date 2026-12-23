@@ -16,6 +16,7 @@ import { soundService } from "@/services/SoundService";
 import { api, realtime } from "@/services/api";
 import { useAuth } from "./AuthContext";
 import { useTheme } from "./ThemeContext";
+import { useToast } from "./ToastContext";
 import type { AthooTheme } from "@/design/theme";
 import { useNavigationGuard } from "@/hooks/useNavigationGuard";
 
@@ -159,6 +160,7 @@ export interface ActiveCall {
   state: CallState;
   startedAt?: number;
   offer?: string;
+  ringingExpiresAt?: number;
 }
 
 interface CallContextType {
@@ -246,9 +248,10 @@ function ActiveCallBanner({ call, duration, action, onEnd }: {
   const outgoing = call.state === "outgoing";
   const actionBusy = action !== "idle";
   const elapsed = `${Math.floor(duration / 60).toString().padStart(2, "0")}:${(duration % 60).toString().padStart(2, "0")}`;
+  const insets = useSafeAreaInsets();
 
   return (
-    <View style={styles.activeBanner}>
+    <View style={[styles.activeBanner, { top: Platform.OS === "web" ? 67 : insets.top + 8 }]}>
       <Pressable
         style={styles.activeCaller}
         onPress={() => router.navigate("/call")}
@@ -288,6 +291,8 @@ function ActiveCallBanner({ call, duration, action, onEnd }: {
 // ─── Provider ─────────────────────────────────────────────────────────────────
 export function CallProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
+  const { showInfo } = useToast();
+  const { translate: tr } = useLang();
   const pathname = usePathname();
   const { push: guardedPush, replace: guardedReplace } = useNavigationGuard();
   const iceConfigurationRef = useRef<{
@@ -300,7 +305,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const iceRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fallbackChunkMsRef = useRef(DEFAULT_FALLBACK_CHUNK_MS);
   const fallbackActivationMsRef = useRef(DEFAULT_FALLBACK_ACTIVATION_MS);
-  const [activeCall, setActiveCall] = useState<ActiveCall | null>(null);
+  const [activeCall, setActiveCallState] = useState<ActiveCall | null>(null);
   const [callDuration, setCallDuration] = useState(0);
   const [isMuted, setMutedState] = useState(false);
   const [remoteMuted, setRemoteMutedState] = useState(false);
@@ -359,6 +364,12 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   // Auto-cancel outgoing call if unanswered after OUTGOING_CALL_TIMEOUT_MS.
   const outgoingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeCallRef = useRef<ActiveCall | null>(null);
+  const closedCallIdsRef = useRef<string[]>([]);
+  const setActiveCall = useCallback((next: ActiveCall | null | ((previous: ActiveCall | null) => ActiveCall | null)) => {
+    const call = typeof next === "function" ? next(activeCallRef.current) : next;
+    activeCallRef.current = call;
+    setActiveCallState(call);
+  }, []);
   const mutedRef = useRef(false);
   const appStateRef = useRef<AppStateStatus>(AppState.currentState);
   const callActionRef = useRef<CallActionState>("idle");
@@ -417,9 +428,28 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const activePlaybackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activePlaybackUriRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    activeCallRef.current = activeCall;
-  }, [activeCall]);
+  const dismissCall = useCallback((callId: string) => {
+    // A terminal event can arrive before the incoming event or while a poll is in flight.
+    const recent = closedCallIdsRef.current.filter((id) => id !== callId);
+    closedCallIdsRef.current = [...recent.slice(-15), callId];
+    if (activeCallRef.current?.callId !== callId) return false;
+
+    setActiveCall(null);
+    for (const timer of [outgoingStatusPollRef, candidatePollRef, activeCallWatcherRef]) {
+      if (timer.current) clearInterval(timer.current);
+      timer.current = null;
+    }
+    if (outgoingTimeoutRef.current) clearTimeout(outgoingTimeoutRef.current);
+    outgoingTimeoutRef.current = null;
+    void soundService.stopRingtone().catch(() => undefined);
+    closePeerConnection();
+    stopVoiceStreaming();
+    resetCallUiState();
+    setCallDuration(0);
+    setMediaState("idle");
+    mediaFailureAlertedRef.current = false;
+    return true;
+  }, [resetCallUiState, setActiveCall]);
 
   useEffect(() => {
     mutedRef.current = isMuted;
@@ -504,14 +534,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
             if (activeCallRef.current?.callId !== callId) return;
             const status = (res.call as any)?.status;
             if (status === "ended" || status === "rejected") {
-              clearInterval(activeCallWatcherRef.current!);
-              activeCallWatcherRef.current = null;
-              if (candidatePollRef.current) clearInterval(candidatePollRef.current);
-              closePeerConnection();
-              stopVoiceStreaming();
-              resetCallUiState();
-              setActiveCall(null);
-              setCallDuration(0);
+              dismissCall(callId);
             }
           } catch {
             // Realtime remains authoritative; a recovery poll failure is non-fatal.
@@ -528,7 +551,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         setMediaState("idle");
       }
     }
-  }, [activeCall?.state, activeCall?.startedAt]);
+  }, [activeCall?.state, activeCall?.startedAt, dismissCall]);
 
   async function hasInboundAudioMedia(pc: any): Promise<boolean> {
     try {
@@ -1346,7 +1369,10 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   }
 
   const presentIncomingCall = useCallback((rawCall: any) => {
-    if (!rawCall?.id) return;
+    if (!rawCall?.id || closedCallIdsRef.current.includes(rawCall.id)) return;
+    if (rawCall.status && rawCall.status !== "ringing") return;
+    const ringingExpiresAt = callStartedAtMs(rawCall.createdAt) + OUTGOING_CALL_TIMEOUT_MS;
+    if (ringingExpiresAt <= Date.now()) return;
     const existing = activeCallRef.current;
     if (existing?.callId === rawCall.id && existing.state === "incoming") {
       setActiveCall((previous) => previous ? {
@@ -1375,9 +1401,10 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       service: rawCall.service,
       direction: "incoming",
       state: "incoming",
+      ringingExpiresAt,
       offer: rawCall.offer || undefined,
     });
-  }, []);
+  }, [setActiveCall]);
 
   // Realtime is the primary incoming-call channel. This removes the previous
   // two-second API loop that kept the mobile app and Render/Neon busy even when
@@ -1410,7 +1437,15 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       }
 
       const callData = message.payload?.call as any;
-      if (!callData?.id || !current || current.callId !== callData.id) return;
+      if (!callData?.id) return;
+      if (message.type === "call:rejected" || message.type === "call:ended") {
+        const dismissed = dismissCall(callData.id);
+        if (dismissed && message.type === "call:rejected" && current?.direction === "outgoing") {
+          showInfo(tr("Call declined"));
+        }
+        return;
+      }
+      if (!current || current.callId !== callData.id) return;
 
       if (message.type === "call:accepted") {
         // The same event is emitted to both participants. Only the caller may
@@ -1425,21 +1460,11 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      if (message.type === "call:rejected" || message.type === "call:ended") {
-        if (outgoingStatusPollRef.current) { clearInterval(outgoingStatusPollRef.current); outgoingStatusPollRef.current = null; }
-        if (candidatePollRef.current) { clearInterval(candidatePollRef.current); candidatePollRef.current = null; }
-        closePeerConnection();
-        stopVoiceStreaming();
-        resetCallUiState();
-        setActiveCall(null);
-        setCallDuration(0);
-        setMediaState("idle");
-        if (message.type === "call:rejected") Alert.alert("Call Declined", "The other person declined the call.");
-      }
     });
-  }, [user, presentIncomingCall]);
+  }, [user, presentIncomingCall, dismissCall, setActiveCall, showInfo, tr]);
 
   const ringingCallId = activeCall?.state === "incoming" ? activeCall.callId : null;
+  const ringingExpiresAt = activeCall?.ringingExpiresAt;
   useEffect(() => {
     if (!ringingCallId) return;
     let checking = false;
@@ -1447,13 +1472,8 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
 
     function dismissRingingCall() {
       const current = activeCallRef.current;
-      if (disposed || current?.callId !== ringingCallId || current.state !== "incoming") return;
-      activeCallRef.current = null;
-      soundService.stopRingtone().catch(() => undefined);
-      resetCallUiState();
-      setActiveCall(null);
-      setCallDuration(0);
-      setMediaState("idle");
+      if (!ringingCallId || disposed || current?.callId !== ringingCallId || current.state !== "incoming") return;
+      dismissCall(ringingCallId);
     }
 
     async function reconcileRingingCall() {
@@ -1471,7 +1491,8 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
 
     void reconcileRingingCall();
     const poll = setInterval(reconcileRingingCall, 2500);
-    const deadline = setTimeout(dismissRingingCall, OUTGOING_CALL_TIMEOUT_MS);
+    const remaining = ringingExpiresAt === undefined ? OUTGOING_CALL_TIMEOUT_MS : ringingExpiresAt - Date.now();
+    const deadline = setTimeout(dismissRingingCall, Math.min(OUTGOING_CALL_TIMEOUT_MS, Math.max(0, remaining)));
     const foreground = AppState.addEventListener("change", next => {
       if (next === "active") void reconcileRingingCall();
     });
@@ -1481,7 +1502,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       clearTimeout(deadline);
       foreground.remove();
     };
-  }, [ringingCallId, resetCallUiState]);
+  }, [ringingCallId, ringingExpiresAt, dismissCall]);
 
   // A conservative foreground-only poll remains as recovery for sleeping mobile
   // sockets. It runs immediately on login/foreground and then every 30 seconds,
@@ -1572,7 +1593,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     };
     let serverCallId: string | null = null;
 
-    activeCallRef.current = pendingCall;
     setActiveCall(pendingCall);
     setMediaState("connecting");
     setTransportLabel("Preparing secure call");
@@ -1610,11 +1630,14 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         service,
         offer: offerSdp,
       });
-      const call = res.call as { id: string };
+      const call = res.call as { id: string; createdAt?: string };
       serverCallId = call.id;
 
       const confirmedCall: ActiveCall = { ...pendingCall, callId: serverCallId };
-      activeCallRef.current = confirmedCall;
+      if (closedCallIdsRef.current.includes(serverCallId)) {
+        dismissCall(pendingCallId);
+        return;
+      }
       setActiveCall((previous) => previous?.callId === pendingCallId ? confirmedCall : previous);
 
       if (pcRef.current && canUseWebRtc()) {
@@ -1624,22 +1647,18 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       if (outgoingStatusPollRef.current) clearInterval(outgoingStatusPollRef.current);
       if (outgoingTimeoutRef.current) clearTimeout(outgoingTimeoutRef.current);
 
+      const ringingDeadline = callStartedAtMs(call.createdAt) + OUTGOING_CALL_TIMEOUT_MS;
       outgoingTimeoutRef.current = setTimeout(async () => {
-        if (activeCallRef.current?.callId !== serverCallId || activeCallRef.current.state !== "outgoing") return;
-        if (outgoingStatusPollRef.current) {
-          clearInterval(outgoingStatusPollRef.current);
-          outgoingStatusPollRef.current = null;
-        }
-        try { await api.endCall(serverCallId!); } catch {}
-        closePeerConnection();
-        stopVoiceStreaming();
-        resetCallUiState();
-        activeCallRef.current = null;
-        setActiveCall(null);
-        setCallDuration(0);
-        setMediaState("idle");
-        Alert.alert("No Answer", "The other person didn't pick up. Please try again.");
-      }, OUTGOING_CALL_TIMEOUT_MS);
+        const current = activeCallRef.current;
+        if (!serverCallId || current?.callId !== serverCallId || current.state !== "outgoing") return;
+
+        // The receiver may have accepted just before the deadline, while our socket slept.
+        const status = await api.getCallStatus(serverCallId).then(({ call }) => call?.status).catch(() => undefined);
+        if (status === "active" || activeCallRef.current?.callId !== serverCallId || activeCallRef.current.state !== "outgoing") return;
+        dismissCall(serverCallId);
+        if (!status || status === "ringing") void api.endCall(serverCallId).catch(() => undefined);
+        showInfo(tr(status === "rejected" ? "Call declined" : "No answer"));
+      }, Math.min(OUTGOING_CALL_TIMEOUT_MS, Math.max(0, ringingDeadline - Date.now())));
 
       outgoingStatusPollInFlightRef.current = false;
       outgoingStatusPollRef.current = setInterval(async () => {
@@ -1650,7 +1669,12 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
           if (activeCallRef.current?.callId !== serverCallId) return;
           const callData = statusRes.call as any;
           const status = callData?.status;
+          if (status === "rejected" || status === "ended") {
+            if (dismissCall(serverCallId) && status === "rejected") showInfo(tr("Call declined"));
+            return;
+          }
           await applyRemoteAnswer(serverCallId, callData);
+          if (activeCallRef.current?.callId !== serverCallId) return;
 
           if (status === "active") {
             if (outgoingTimeoutRef.current) {
@@ -1663,22 +1687,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
               clearInterval(outgoingStatusPollRef.current!);
               outgoingStatusPollRef.current = null;
             }
-          } else if (status === "rejected" || status === "ended") {
-            if (outgoingTimeoutRef.current) {
-              clearTimeout(outgoingTimeoutRef.current);
-              outgoingTimeoutRef.current = null;
-            }
-            clearInterval(outgoingStatusPollRef.current!);
-            outgoingStatusPollRef.current = null;
-            if (candidatePollRef.current) clearInterval(candidatePollRef.current);
-            closePeerConnection();
-            stopVoiceStreaming();
-            resetCallUiState();
-            activeCallRef.current = null;
-            setActiveCall(null);
-            setCallDuration(0);
-            setMediaState("idle");
-            if (status === "rejected") Alert.alert("Call Declined", "The other person declined the call.");
           }
         } catch {
         } finally {
@@ -1710,7 +1718,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     } finally {
       finishCallAction("starting");
     }
-  }, [user, isSpeaker, beginCallAction, finishCallAction, resetCallUiState]);
+  }, [user, isSpeaker, beginCallAction, finishCallAction, resetCallUiState, dismissCall, setActiveCall, showInfo, tr]);
 
   // Accept incoming call
   const acceptCall = useCallback(async () => {
@@ -1718,167 +1726,133 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     if (!current || current.state !== "incoming" || !beginCallAction("accepting")) return;
 
     try {
-    await soundService.stopRingtone().catch(() => {});
-    await refreshCallConfiguration();
-    mediaFailureAlertedRef.current = false;
-    setMediaState("connecting");
-    if (rtcProductionReadyRef.current && (!canUseWebRtc() || !current.offer)) {
-      setMediaState("failed");
-      setTransportLabel("Secure audio unavailable");
-      try { await api.rejectCall(current.callId); } catch {}
-      setActiveCall(null);
-      Alert.alert(
-        "Call Could Not Connect",
-        "The secure call offer was unavailable. Ask the caller to try again.",
-      );
-      return;
-    }
-
-    let answerSdp: string | undefined;
-    if (canUseWebRtc() && current.offer) {
-      try {
-        const pc = await createPeerConnection(current.callId, "callee");
-        if (pc) {
-          await pc.setRemoteDescription(new _RTCSessionDescription(JSON.parse(current.offer)));
-          await soundService.setCallSpeakerMode(isSpeaker);
-          const stream = await (require("react-native-webrtc").mediaDevices.getUserMedia)(VOICE_MEDIA_CONSTRAINTS);
-          if (!stream) throw new Error("Microphone stream was not created");
-          localStreamRef.current = stream;
-          stream.getTracks().forEach((track: any) => pc.addTrack(track, stream));
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          answerSdp = JSON.stringify(answer);
-          await flushPendingLocalCandidates(current.callId, "callee");
-          startCandidatePolling(current.callId, "callee");
-        }
-      } catch (error) {
-        appLogger.error("calls", "[CallContext] secure WebRTC setup failed while answering", error);
-        closePeerConnection();
-        stopVoiceStreaming();
-        resetCallUiState();
+      await soundService.stopRingtone().catch(() => {});
+      await refreshCallConfiguration();
+      if (activeCallRef.current?.callId !== current.callId) return;
+      mediaFailureAlertedRef.current = false;
+      setMediaState("connecting");
+      if (rtcProductionReadyRef.current && (!canUseWebRtc() || !current.offer)) {
         setMediaState("failed");
-        setTransportLabel("Secure audio could not start");
+        setTransportLabel("Secure audio unavailable");
+        dismissCall(current.callId);
         try { await api.rejectCall(current.callId); } catch {}
-        setActiveCall(null);
         Alert.alert(
           "Call Could Not Connect",
-          "Athoo could not prepare the microphone and secure audio relay. Check microphone permission and ask the caller to try again.",
+          "The secure call offer was unavailable. Ask the caller to try again.",
         );
         return;
       }
-    }
 
-    let acceptedCall: any;
-    try {
-      const response = await api.acceptCall(current.callId, { answer: answerSdp });
-      acceptedCall = response.call;
-    } catch (error) {
-      closePeerConnection();
-      stopVoiceStreaming();
-      resetCallUiState();
-      setMediaState("idle");
-      setTransportLabel("Checking secure audio");
-      const pending = activeCallRef.current;
-      if (
-        pending?.callId === current.callId &&
-        pending.state === "incoming" &&
-        appStateRef.current === "active"
-      ) {
-        void soundService.startRingtone("incoming").catch(() => {});
+      let answerSdp: string | undefined;
+      if (canUseWebRtc() && current.offer) {
+        try {
+          const pc = await createPeerConnection(current.callId, "callee");
+          if (pc) {
+            await pc.setRemoteDescription(new _RTCSessionDescription(JSON.parse(current.offer)));
+            await soundService.setCallSpeakerMode(isSpeaker);
+            const stream = await (require("react-native-webrtc").mediaDevices.getUserMedia)(VOICE_MEDIA_CONSTRAINTS);
+            if (!stream) throw new Error("Microphone stream was not created");
+            if (activeCallRef.current?.callId !== current.callId) {
+              stream.getTracks().forEach((track: { stop: () => void }) => track.stop());
+              closePeerConnection();
+              return;
+            }
+            localStreamRef.current = stream;
+            stream.getTracks().forEach((track: any) => pc.addTrack(track, stream));
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            answerSdp = JSON.stringify(answer);
+            await flushPendingLocalCandidates(current.callId, "callee");
+            startCandidatePolling(current.callId, "callee");
+          }
+        } catch (error) {
+          if (activeCallRef.current?.callId !== current.callId) {
+            closePeerConnection();
+            return;
+          }
+          appLogger.error("calls", "[CallContext] secure WebRTC setup failed while answering", error);
+          closePeerConnection();
+          stopVoiceStreaming();
+          resetCallUiState();
+          setMediaState("failed");
+          setTransportLabel("Secure audio could not start");
+          dismissCall(current.callId);
+          try { await api.rejectCall(current.callId); } catch {}
+          Alert.alert(
+            "Call Could Not Connect",
+            "Athoo could not prepare the microphone and secure audio relay. Check microphone permission and ask the caller to try again.",
+          );
+          return;
+        }
       }
-      Alert.alert("Call Failed", apiErrorToMessage(error, "The call could not be accepted."));
-      return;
-    }
 
-    const startedAt = callStartedAtMs(acceptedCall?.startedAt);
-    setActiveCall((p) => p ? { ...p, state: "active", startedAt } : null);
-    try { guardedPush("/call" as any); } catch {}
+      if (activeCallRef.current?.callId !== current.callId) return;
+      let acceptedCall: any;
+      try {
+        const response = await api.acceptCall(current.callId, { answer: answerSdp });
+        acceptedCall = response.call;
+      } catch (error) {
+        if (activeCallRef.current?.callId !== current.callId) return;
+        closePeerConnection();
+        stopVoiceStreaming();
+        resetCallUiState();
+        setMediaState("idle");
+        setTransportLabel("Checking secure audio");
+        const pending = activeCallRef.current;
+        if (
+          pending?.callId === current.callId &&
+          pending.state === "incoming" &&
+          appStateRef.current === "active"
+        ) {
+          void soundService.startRingtone("incoming").catch(() => {});
+        }
+        Alert.alert("Call Failed", apiErrorToMessage(error, "The call could not be accepted."));
+        return;
+      }
+
+      if (activeCallRef.current?.callId !== current.callId) return;
+      const startedAt = callStartedAtMs(acceptedCall?.startedAt);
+      setActiveCall((p) => p ? { ...p, state: "active", startedAt } : null);
+      try { guardedPush("/call" as any); } catch {}
     } finally {
       finishCallAction("accepting");
     }
-  }, [isSpeaker, beginCallAction, finishCallAction, resetCallUiState]);
+  }, [isSpeaker, beginCallAction, finishCallAction, resetCallUiState, dismissCall, setActiveCall]);
 
   // ── Reject call ─────────────────────────────────────────────────────────────
   const rejectCall = useCallback(async () => {
-    if (!beginCallAction("rejecting")) return;
-
+    const callId = activeCallRef.current?.callId;
+    if (!callId || !beginCallAction("rejecting")) return;
+    dismissCall(callId);
     try {
-      await soundService.stopRingtone().catch(() => {});
-      const callId = activeCallRef.current?.callId;
-      if (callId) {
-        try {
-          await api.rejectCall(callId);
-        } catch (error) {
-          appLogger.warn("calls", "[CallContext] reject call request failed", error);
-        }
-      }
-      if (candidatePollRef.current) {
-        clearInterval(candidatePollRef.current);
-        candidatePollRef.current = null;
-      }
-      closePeerConnection();
-      stopVoiceStreaming();
-      resetCallUiState();
-      setActiveCall(null);
-      setCallDuration(0);
-      setMediaState("idle");
+      await api.rejectCall(callId);
+    } catch (error) {
+      appLogger.warn("calls", "[CallContext] reject call request failed", error);
     } finally {
       finishCallAction("rejecting");
     }
-  }, [beginCallAction, finishCallAction, resetCallUiState]);
+  }, [beginCallAction, dismissCall, finishCallAction]);
 
-  // End call
   const endCall = useCallback(async () => {
-    if (!beginCallAction("ending")) return;
-
     const callId = activeCallRef.current?.callId;
+    if (!callId || !beginCallAction("ending")) return;
+    dismissCall(callId);
     try {
-      await soundService.stopRingtone().catch(() => {});
-
-      if (outgoingStatusPollRef.current) {
-        clearInterval(outgoingStatusPollRef.current);
-        outgoingStatusPollRef.current = null;
+      try {
+        await api.endCall(callId);
+      } catch (error) {
+        const status = (error as { status?: number })?.status;
+        if (status && status < 500) throw error;
+        // The server end operation is idempotent. Retry a dropped request once.
+        await api.endCall(callId);
       }
-      outgoingStatusPollInFlightRef.current = false;
-
-      if (candidatePollRef.current) {
-        clearInterval(candidatePollRef.current);
-        candidatePollRef.current = null;
-      }
-      candidatePollInFlightRef.current = false;
-
-      if (activeCallWatcherRef.current) {
-        clearInterval(activeCallWatcherRef.current);
-        activeCallWatcherRef.current = null;
-      }
-      activeCallWatcherInFlightRef.current = false;
-
-      if (outgoingTimeoutRef.current) {
-        clearTimeout(outgoingTimeoutRef.current);
-        outgoingTimeoutRef.current = null;
-      }
-
-      closePeerConnection();
-      stopVoiceStreaming();
-      resetCallUiState();
-
-      if (callId) {
-        try {
-          await api.endCall(callId);
-        } catch (error) {
-          appLogger.warn("calls", "[CallContext] end call request failed", error);
-        }
-      }
-
-      setActiveCall(null);
-      setCallDuration(0);
-      setMediaState("idle");
-      mediaFailureAlertedRef.current = false;
       void soundService.playSuccess();
+    } catch (error) {
+      appLogger.warn("calls", "[CallContext] end call request failed", error);
     } finally {
       finishCallAction("ending");
     }
-  }, [beginCallAction, finishCallAction, resetCallUiState]);
+  }, [beginCallAction, dismissCall, finishCallAction]);
 
   return (
     <CallContext.Provider value={{ activeCall, callDuration, isMuted, remoteMuted, isSpeaker, mediaState, transportLabel, transportDetails, callAction, setMuted, setSpeaker, startOutgoingCall, simulateIncomingCall, acceptCall, rejectCall, endCall }}>
@@ -1914,12 +1888,12 @@ const createCallStyles = (theme: AthooTheme) => StyleSheet.create({
   callerAvatarText: { ...theme.typography.h3, color: theme.colors.primary },
   callerName: { ...theme.typography.h3, color: theme.colors.text },
   callerService: { ...theme.typography.caption, color: theme.colors.textSecondary },
-  callActions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  declineButton: { flexGrow: 1, flexBasis: 112, minWidth: 0, paddingHorizontal: 10, borderColor: theme.colors.border },
-  acceptButton: { flexGrow: 1, flexBasis: 112, minWidth: 0, paddingHorizontal: 10, shadowOpacity: 0, elevation: 0 },
+  callActions: { flexDirection: "row", gap: 8 },
+  declineButton: { flex: 1, minWidth: 0, minHeight: redesign.control.standardHeight, padding: 8, borderColor: theme.colors.border },
+  acceptButton: { flex: 1, minWidth: 0, minHeight: redesign.control.standardHeight, padding: 8, shadowOpacity: 0, elevation: 0 },
   actionButtonDisabled: { opacity: redesign.visual.disabledOpacity },
   activeBanner: {
-    position: "absolute", top: Platform.OS === "web" ? 67 : 54, width: "94%", zIndex: 8888,
+    position: "absolute", width: "94%", zIndex: 8888,
     maxWidth: 480, alignSelf: "center", flexDirection: "row", alignItems: "center",
     paddingHorizontal: 8, paddingVertical: 4, gap: 8,
     backgroundColor: theme.colors.surface, borderRadius: theme.radius.md, borderWidth: 1,

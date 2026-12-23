@@ -512,7 +512,7 @@ export function ConversationListScreen({
                           localizedText,
                           hasUnread && styles.chatNameUnread,
                         ]}
-                        numberOfLines={1}
+                        numberOfLines={2}
                       >
                         {otherName}
                       </Text>
@@ -550,7 +550,7 @@ export function ConversationListScreen({
                           hasUnread &&
                             styles.lastMessageUnread,
                         ]}
-                        numberOfLines={1}
+                        numberOfLines={2}
                       >
                         {chat.lastMessage ||
                           tr("No messages yet")}
@@ -756,6 +756,7 @@ function createStyles(theme: AthooTheme) {
     },
     chatName: {
       flex: 1,
+      minWidth: 0,
       fontSize: 14.5,
       fontWeight: "700",
       color: theme.colors.text,
@@ -764,6 +765,7 @@ function createStyles(theme: AthooTheme) {
       fontWeight: "900",
     },
     chatTime: {
+      maxWidth: "34%",
       fontSize: 10,
       fontWeight: "700",
     },
@@ -774,6 +776,7 @@ function createStyles(theme: AthooTheme) {
     },
     lastMessage: {
       flex: 1,
+      minWidth: 0,
       fontSize: 12.5,
       lineHeight: 16,
       color: theme.colors.textSecondary,
@@ -784,7 +787,7 @@ function createStyles(theme: AthooTheme) {
     },
     unreadBadge: {
       minWidth: 20,
-      height: 20,
+      minHeight: 20,
       borderRadius: 10,
       paddingHorizontal: 6,
       alignItems: "center",
