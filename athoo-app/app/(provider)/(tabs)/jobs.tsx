@@ -115,17 +115,7 @@ export default function ProviderJobsScreen() {
         )}
       </View>
 
-      <View style={[styles.summaryRow, { backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
-        <ProviderMetricCard testID="provider-jobs-total" label={tr("Total")} value={allBookings.length} />
-        <ProviderMetricCard testID="provider-jobs-live" label={t.live} value={liveBookings.length} tone="danger" />
-        <ProviderMetricCard testID="provider-jobs-pending" label={t.pending} value={pendingCount} tone="warning" />
-        <ProviderMetricCard
-          testID="provider-jobs-completed"
-          label={t.doneLabel}
-          value={allBookings.filter((b) => b.status === "completed").length}
-          tone="success"
-        />
-      </View>
+
 
       <ScrollView
         horizontal
@@ -174,6 +164,17 @@ export default function ProviderJobsScreen() {
           <RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />
         }
       >
+      <View style={styles.summaryRow}>
+        <ProviderMetricCard testID="provider-jobs-total" label={tr("Total")} value={allBookings.length} />
+        <ProviderMetricCard testID="provider-jobs-live" label={t.live} value={liveBookings.length} tone="danger" />
+        <ProviderMetricCard testID="provider-jobs-pending" label={t.pending} value={pendingCount} tone="warning" />
+        <ProviderMetricCard
+          testID="provider-jobs-completed"
+          label={t.doneLabel}
+          value={allBookings.filter((b) => b.status === "completed").length}
+          tone="success"
+        />
+      </View>
         {isLoading && allBookings.length === 0 && activeFilter !== "negotiations" ? (
           <ProviderJobsSkeleton />
         ) : activeFilter === "negotiations" ? (
@@ -411,30 +412,11 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
 
   summaryRow: {
     flexDirection: "row",
-    gap: 8,
-    paddingHorizontal: redesign.layout.horizontalPadding,
+    flexWrap: "wrap",
+    gap: 4,
     paddingVertical: 8,
-    backgroundColor: theme.colors.surface,
-    borderBottomWidth: redesign.visual.cardBorderWidth,
-    borderBottomColor: theme.colors.border,
-  },
-
-  summaryCard: {
-    flex: 1,
-    borderRadius: 10,
-    padding: 8,
-    alignItems: "center",
-  },
-
-  summaryNum: {
-    fontSize: 16,
-    fontWeight: "800",
-  },
-
-  summaryLbl: {
-    fontSize: 10,
-    color: theme.colors.textSecondary,
-    fontWeight: "600",
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: theme.colors.divider,
   },
 
   filterScroll: {

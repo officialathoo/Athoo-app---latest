@@ -12,9 +12,9 @@ export const spacing = {
 export const radius = {
   xs: 8,
   sm: 12,
-  md: 16,
-  lg: 20,
-  xl: 28,
+  md: 14,
+  lg: 18,
+  xl: 24,
   pill: 999,
 } as const;
 
@@ -48,9 +48,9 @@ export const shadows = {
   sm: {
     shadowColor: "#000000",
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 6,
-    elevation: 2,
+    shadowOpacity: 0.045,
+    shadowRadius: 4,
+    elevation: 1,
   },
   md: {
     shadowColor: "#000000",

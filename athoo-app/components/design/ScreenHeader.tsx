@@ -4,6 +4,7 @@ import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon } from "@/components/ui/Icon";
 import { AppText } from "./AppText";
+import { useOptionalLang } from "@/context/LanguageContext";
 import { useTheme } from "@/context/ThemeContext";
 
 interface ScreenHeaderProps {
@@ -22,6 +23,7 @@ export function ScreenHeader({
   accessibilityLabel,
 }: ScreenHeaderProps) {
   const { theme } = useTheme();
+  const language = useOptionalLang();
   const insets = useSafeAreaInsets();
   const topPadding = Platform.OS === "web" ? 67 : insets.top;
 
@@ -40,32 +42,31 @@ export function ScreenHeader({
       <View style={styles.inner}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={accessibilityLabel || "Go back"}
-          hitSlop={8}
+          accessibilityLabel={accessibilityLabel || language?.translate("Go back") || "Go back"}
           onPress={onBack || (() => router.back())}
           style={({ pressed }) => [
             styles.back,
             {
-              backgroundColor: pressed ? theme.colors.infoSoft : theme.colors.surfaceAlt,
-              borderColor: theme.colors.border,
+              backgroundColor: pressed ? theme.colors.surfaceAlt : "transparent",
+              borderColor: "transparent",
             },
           ]}
         >
-          <Icon name="arrow-left" size={19} color={theme.colors.text} strokeWidth={2.2} />
+          <Icon name={language?.isUrdu ? "arrow-right" : "arrow-left"} size={19} color={theme.colors.text} strokeWidth={2.2} />
         </Pressable>
 
         <View style={styles.copy}>
-          <AppText variant="h3" numberOfLines={1}>
+          <AppText variant="h3" accessibilityRole="header" numberOfLines={2}>
             {title}
           </AppText>
           {subtitle ? (
-            <AppText variant="caption" tone="secondary" numberOfLines={1}>
+            <AppText variant="caption" tone="secondary" numberOfLines={2}>
               {subtitle}
             </AppText>
           ) : null}
         </View>
 
-        <View style={styles.right}>{right}</View>
+        {right ? <View style={styles.right}>{right}</View> : null}
       </View>
     </View>
   );

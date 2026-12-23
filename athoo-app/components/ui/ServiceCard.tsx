@@ -11,6 +11,7 @@ interface ServiceCardProps {
   service: ServiceCategory;
   onPress: () => void;
   size?: "sm" | "md";
+  layout?: "tile" | "directory";
   testID?: string;
   accessibilityLabel?: string;
   accessibilityHint?: string;
@@ -20,12 +21,14 @@ export function ServiceCard({
   service,
   onPress,
   size = "md",
+  layout = "tile",
   testID,
   accessibilityLabel,
   accessibilityHint,
 }: ServiceCardProps) {
   const { isUrdu } = useLang();
   const { theme } = useTheme();
+  const directory = layout === "directory";
   const isSmall = size === "sm";
   const appearance = getCategoryAppearance(service, theme);
   const displayName = isUrdu ? service.nameUrdu || service.name : service.name;
@@ -40,14 +43,14 @@ export function ServiceCard({
       style={({ pressed }) => [
         styles.card,
         {
-          width: isSmall ? 70 : 82,
-          minHeight: isSmall ? 86 : 96,
+          width: directory ? "100%" : isSmall ? 70 : 82,
+          minHeight: directory ? 80 : isSmall ? 86 : 96,
           paddingHorizontal: isSmall ? theme.spacing.xs : theme.spacing.sm,
           paddingVertical: isSmall ? theme.spacing.sm : theme.spacing.md,
           borderRadius: theme.radius.md,
           gap: theme.spacing.xs,
-          backgroundColor: pressed ? theme.colors.surfaceAlt : theme.colors.surface,
-          borderColor: pressed ? theme.colors.primary : theme.colors.border,
+          backgroundColor: pressed ? theme.colors.surfaceAlt : directory ? "transparent" : theme.colors.surface,
+          borderColor: pressed ? theme.colors.primary : directory ? "transparent" : theme.colors.border,
         },
         pressed && styles.pressed,
       ]}
@@ -59,7 +62,7 @@ export function ServiceCard({
             width: isSmall ? 38 : 44,
             height: isSmall ? 38 : 44,
             borderRadius: theme.radius.sm,
-            backgroundColor: theme.colors.surface,
+            backgroundColor: directory ? appearance.background : theme.colors.surface,
           },
         ]}
       >
@@ -73,7 +76,7 @@ export function ServiceCard({
 
       <AppText
         variant="caption"
-        numberOfLines={2}
+        numberOfLines={directory ? undefined : 2}
         align="center"
         style={[
           styles.name,

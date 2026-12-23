@@ -255,13 +255,15 @@ export default function ProviderDashboard() {
       </Modal>
 
       <View style={[styles.header, { backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
-        <View>
-          <Text style={styles.greeting}>{t.providerDashboard}</Text>
-          <Text style={styles.subGreeting}>{user?.name}</Text>
+        <View style={styles.headerCopy}>
+          <Text accessibilityRole="header" style={[styles.greeting, localizedText]}>{t.dashboard}</Text>
+          <Text style={[styles.subGreeting, localizedText]}>{user?.name}</Text>
         </View>
 
         <Pressable
           style={styles.notifBtn}
+          accessibilityRole="button"
+          accessibilityLabel={t.notifications}
           onPress={() => router.push("/(provider)/notifications")}
         >
           <Icon name="bell" size={20} color={theme.colors.text} />
@@ -355,6 +357,56 @@ export default function ProviderDashboard() {
           <Icon name={writingDirection === "rtl" ? "chevron-left" : "chevron-right"} size={18} color={theme.colors.primary} />
         </Pressable>
 
+        {pending.length > 0 && (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>
+              {t.newRequests} ({pending.length})
+            </Text>
+            {pending.slice(0, 2).map((b, i) => (
+              <BookingCard
+                key={`${b.id}-${i}`}
+                booking={b}
+                role="provider"
+                onPress={() =>
+                  router.push({
+                    pathname: "/(provider)/job-detail",
+                    params: { bookingId: b.id },
+                  })
+                }
+              />
+            ))}
+          </View>
+        )}
+
+        {active.length > 0 && (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>{t.activeJobs}</Text>
+            {active.map((b, i) => (
+              <BookingCard
+                key={`${b.id}-${i}`}
+                booking={b}
+                role="provider"
+                onPress={() =>
+                  router.push({
+                    pathname: "/(provider)/job-detail",
+                    params: { bookingId: b.id },
+                  })
+                }
+              />
+            ))}
+          </View>
+        )}
+
+        {allBookings.length === 0 && (
+          <View style={styles.empty}>
+            <View style={styles.emptyIcon}>
+              <Icon name="briefcase" size={32} color={theme.colors.textMuted} />
+            </View>
+            <Text style={styles.emptyTitle}>{t.noJobsYet}</Text>
+            <Text style={styles.emptySubtitle}>{t.noJobsYetSub}</Text>
+          </View>
+        )}
+
         <View style={styles.statsGrid}>
           <View style={styles.statCard}>
             <Text style={styles.statVal}>
@@ -409,67 +461,12 @@ export default function ProviderDashboard() {
           </View>
         </View>
 
-        {pending.length > 0 && (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>
-              {t.newRequests} ({pending.length})
-            </Text>
-            {pending.slice(0, 2).map((b, i) => (
-              <BookingCard
-                key={`${b.id}-${i}`}
-                booking={b}
-                role="provider"
-                onPress={() =>
-                  router.push({
-                    pathname: "/(provider)/job-detail",
-                    params: { bookingId: b.id },
-                  })
-                }
-              />
-            ))}
-          </View>
-        )}
-
-        {active.length > 0 && (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>{t.activeJobs}</Text>
-            {active.map((b, i) => (
-              <BookingCard
-                key={`${b.id}-${i}`}
-                booking={b}
-                role="provider"
-                onPress={() =>
-                  router.push({
-                    pathname: "/(provider)/job-detail",
-                    params: { bookingId: b.id },
-                  })
-                }
-              />
-            ))}
-          </View>
-        )}
-
-        {allBookings.length === 0 && (
-          <View style={styles.empty}>
-            <View style={styles.emptyIcon}>
-              <Icon name="briefcase" size={32} color={theme.colors.textMuted} />
-            </View>
-            <Text style={styles.emptyTitle}>{t.noJobsYet}</Text>
-            <Text style={styles.emptySubtitle}>{t.noJobsYetSub}</Text>
-          </View>
-        )}
-
         <View style={styles.performanceCard}>
           <Text style={styles.perfTitle}>{t.yourPerformance}</Text>
           <View style={styles.perfRow}>
             <Icon name="star" size={16} color={theme.colors.accent} />
             <Text style={styles.perfLabel}>Avg Rating</Text>
             <Text style={styles.perfVal}>{user?.rating || "N/A"}</Text>
-          </View>
-          <View style={styles.perfRow}>
-            <Icon name="clock" size={16} color={theme.colors.primary} />
-            <Text style={styles.perfLabel}>Response Time</Text>
-            <Text style={styles.perfVal}>~15 min</Text>
           </View>
           <View style={styles.perfRow}>
             <Icon name="check-circle" size={16} color={theme.colors.success} />
@@ -508,7 +505,8 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderBottomColor: theme.colors.border,
     ...theme.shadows.sm,
   },
-  greeting: { ...theme.typography.h2, color: theme.colors.text },
+  headerCopy: { flex: 1, minWidth: 0 },
+  greeting: { ...theme.typography.h1, color: theme.colors.text },
   subGreeting: {
     fontSize: 13,
     color: theme.colors.textSecondary,

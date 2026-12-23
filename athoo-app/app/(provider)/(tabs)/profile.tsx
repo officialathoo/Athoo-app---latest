@@ -410,7 +410,7 @@ export default function ProviderProfileScreen() {
                 ]}
                 onPress={item.onPress}
               >
-                <View style={[styles.menuIcon, { backgroundColor: theme.colors.surfaceAlt }]}>
+                <View style={styles.menuIcon}>
                   <Icon name={item.icon as any} size={18} color={theme.colors.primary} />
                 </View>
                 <Text style={styles.menuLabel}>{item.label}</Text>
@@ -429,7 +429,7 @@ export default function ProviderProfileScreen() {
       />
 
       <View style={styles.menuSection}>
-        <Text style={styles.sectionTitle}>Security</Text>
+        <Text style={styles.sectionTitle}>{t.security}</Text>
         <View style={styles.menuCard}>
           <BiometricLoginSetting />
         </View>
@@ -485,7 +485,7 @@ export default function ProviderProfileScreen() {
 
 const createStyles = (theme: AthooTheme) => StyleSheet.create({
   container: { flex: 1, backgroundColor: theme.colors.background },
-  content: { paddingBottom: 120 },
+  content: { width: "100%", maxWidth: redesign.layout.maxContentWidth, alignSelf: "center", paddingBottom: 120 },
   headerGrad: {
     backgroundColor: theme.colors.surface,
     paddingHorizontal: redesign.layout.horizontalPadding,
@@ -497,7 +497,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     justifyContent: "space-between",
     marginBottom: redesign.layout.fieldGap,
   },
-  headerTitle: { ...theme.typography.h2, color: theme.colors.text },
+  headerTitle: { ...theme.typography.h1, color: theme.colors.text },
   editBtn: {
     width: redesign.control.iconButtonSize,
     height: redesign.control.iconButtonSize,
@@ -621,13 +621,12 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     marginTop: redesign.layout.cardGap,
     paddingHorizontal: redesign.layout.horizontalPadding,
   },
-  sectionTitle: { fontSize: 12, fontWeight: "700", color: theme.colors.textMuted, textTransform: "uppercase", letterSpacing: 0.3, marginBottom: 8, marginLeft: 4 },
+  sectionTitle: { ...theme.typography.h3, color: theme.colors.text, marginBottom: 6 },
   menuCard: {
     backgroundColor: theme.colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: redesign.visual.cardBorderWidth,
-    borderColor: theme.colors.border,
-    overflow: "hidden",
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.divider,
   },
   menuItem: {
     minHeight: redesign.control.largeHeight,
@@ -637,7 +636,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
   },
-  menuItemBorder: { borderBottomWidth: 1, borderBottomColor: theme.colors.border },
+  menuItemBorder: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider },
   menuPressed: { backgroundColor: theme.colors.surfaceAlt },
   menuIcon: {
     width: redesign.control.compactHeight,

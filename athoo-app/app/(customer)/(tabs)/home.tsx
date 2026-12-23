@@ -1,10 +1,8 @@
 import { Icon } from "@/components/ui/Icon";
-import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
 import React, { useCallback, useEffect, useRef, useState , useMemo} from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
-  Animated,
   Linking,
   Modal,
   Platform,
@@ -12,8 +10,8 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
-  Easing,
   RefreshControl,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -95,8 +93,6 @@ export default function HomeScreen() {
 
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
-  const scrollY = useRef(new Animated.Value(0)).current;
-  const pulseAnim = useRef(new Animated.Value(1)).current;
   const [topProviders, setTopProviders] = useState<Provider[]>([]);
   const [platformStats, setPlatformStats] = useState({ providerCount: 50, categoryCount: 12, avgRating: 4.8 });
   const [apiBanners, setApiBanners] = useState<ApiBanner[]>([]);
@@ -134,16 +130,7 @@ export default function HomeScreen() {
     } catch {}
   }, []);
 
-  useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, { toValue: 0.3, duration: 700, useNativeDriver: true, easing: Easing.inOut(Easing.ease) }),
-        Animated.timing(pulseAnim, { toValue: 1, duration: 700, useNativeDriver: true, easing: Easing.inOut(Easing.ease) }),
-      ])
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [pulseAnim]);
+
 
   useEffect(() => {
     api.getAnnouncements("customer")
@@ -291,7 +278,10 @@ export default function HomeScreen() {
     });
   }), [cacheHomePart]);
 
-  const firstName = user?.name?.split(" ")[0] || tr("there");
+  const { width, fontScale } = useWindowDimensions();
+  const serviceColumnWidth = width < 360 || fontScale > 1.2 ? "33.333%" : "25%";
+  const openRequest = activeBroadcasts[0];
+  const replyCount = openRequest?.responses?.filter((response: { status: string }) => response.status === "pending").length ?? 0;
   const displayBanners = apiBanners;
   const displayCategories = categories.slice(0, homeConfig.maxCategories);
   const displayProviders = topProviders.slice(0, homeConfig.maxProviders);
@@ -300,12 +290,12 @@ export default function HomeScreen() {
   return (
     <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
 
-      <Animated.View style={[styles.header, { paddingTop: topPad + 10, backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
+      <View style={[styles.header, { paddingTop: topPad + 10, backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
         <View style={styles.headerTop}>
-          <View>
-            <Text style={[styles.greeting, localizedText, { color: theme.colors.text }]}>{tr("Hello, {{name}} 👋", { name: firstName })}</Text>
+          <View style={styles.headerCopy}>
+            <Text accessibilityRole="header" style={[styles.greeting, localizedText]}>{t.findServices}</Text>
             <View style={styles.locationRow}>
-              <Icon name="map-pin" size={13} color={theme.colors.secondary} />
+              <Icon name="map-pin" size={14} color={theme.colors.primary} />
               <Text style={[styles.location, { color: theme.colors.textSecondary }]}>{locationLabel}</Text>
             </View>
           </View>
@@ -333,15 +323,13 @@ export default function HomeScreen() {
           style={[styles.searchBar, { backgroundColor: theme.colors.background, borderColor: theme.colors.border }]}
           onPress={() => router.push("/(customer)/(tabs)/search")}
         >
-          <View style={[styles.searchIconBg, { backgroundColor: theme.colors.surfaceAlt }]}>
-            <Icon name="search" size={16} color={theme.colors.primary} />
-          </View>
+          <Icon name="search" size={19} color={theme.colors.primary} />
           <Text style={[styles.searchPlaceholder, localizedText, { color: theme.colors.textMuted }]}>{t.searchPlaceholder}</Text>
           <Icon name="chevron-right" size={17} color={theme.colors.textSecondary} />
         </Pressable>
-      </Animated.View>
+      </View>
 
-      <Animated.ScrollView
+      <ScrollView
         style={styles.scroll}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 80 }]}
@@ -352,11 +340,7 @@ export default function HomeScreen() {
             tintColor={theme.colors.primary}
           />
         }
-        onScroll={Animated.event(
-          [{ nativeEvent: { contentOffset: { y: scrollY } } }],
-          { useNativeDriver: false }
-        )}
-        scrollEventThrottle={16}
+
       >
         {homeLoading ? (
           <View style={styles.initialSkeletonWrap}>
@@ -373,122 +357,24 @@ export default function HomeScreen() {
             </Pressable>
           </View>
         ) : null}
-        {displayBanners.length > 0 ? (
-        <AnimatedCard delay={80}>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            style={styles.bannerScroll}
+        {openRequest ? (
+          <Pressable
+            accessibilityRole="button"
+            style={styles.activeBroadcastCard}
+            onPress={() => router.push({ pathname: "/(customer)/broadcast-status", params: { requestId: openRequest.id } })}
           >
-            {displayBanners.map((b, i) => (
-              <Pressable
-                key={b.id || i}
-                onPress={() => {
-                  if (b.linkType === "category" && b.linkTarget) {
-                    router.push({
-                      pathname: "/(customer)/service-providers",
-                      params: { serviceId: b.linkTarget },
-                    });
-                  } else if (b.linkType === "booking") {
-                    router.push("/(customer)/book-service" as any);
-                  }
-                }}
-              >
-                <LinearGradient
-                  colors={[b.bgColorFrom, b.bgColorTo] as [string, string]}
-                  style={styles.banner}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                >
-                  <View style={styles.bannerContent}>
-                    <Text style={styles.bannerTitle}>{b.title}</Text>
-                    {b.subtitle ? (
-                      <Text style={styles.bannerSubtitle}>{b.subtitle}</Text>
-                    ) : null}
-                    <View style={styles.bannerBtn}>
-                      <Text style={styles.bannerBtnText}>{t.bookNow}</Text>
-                      <Icon name="arrow-right" size={12} color={theme.colors.onBrand} />
-                    </View>
-                  </View>
-                  <View style={styles.bannerIconCircle}>
-                    <Icon
-                      name={(b.iconName || "star") as any}
-                      size={50}
-                      color="rgba(255,255,255,0.25)"
-                    />
-                  </View>
-                </LinearGradient>
-              </Pressable>
-            ))}
-          </ScrollView>
-        </AnimatedCard>
-        ) : null}
-
-        {/* Active Broadcast Live Banner */}
-        {activeBroadcasts.length > 0 && (
-          <AnimatedCard delay={110}>
-            <Pressable
-              style={styles.activeBroadcastCard}
-              onPress={() =>
-                router.push({
-                  pathname: "/(customer)/broadcast-status",
-                  params: { requestId: activeBroadcasts[0].id },
-                } as any)
-              }
-            >
-              <LinearGradient
-                colors={[theme.colors.success, theme.colors.primaryPressed]}
-                style={styles.activeBroadcastGrad}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 0 }}
-              >
-                {/* Pulsing live dot */}
-                <View style={styles.liveDotWrap}>
-                  <Animated.View style={[styles.liveDotOuter, { opacity: pulseAnim }]} />
-                  <View style={styles.liveDotInner} />
-                </View>
-
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.activeBroadcastLabel}>LIVE BROADCAST</Text>
-                  <Text style={styles.activeBroadcastService} numberOfLines={1}>
-                    {activeBroadcasts[0].serviceLabel || tr("Broadcast Request")}
-                  </Text>
-                  <Text style={styles.activeBroadcastSub}>
-                    {activeBroadcasts[0].responses?.filter((r: any) => r.status === "pending").length > 0
-                      ? `${activeBroadcasts[0].responses.filter((r: any) => r.status === "pending").length} provider${activeBroadcasts[0].responses.filter((r: any) => r.status === "pending").length > 1 ? "s" : ""} responded`
-                      : tr("Waiting for providers to respond...")}
-                    {activeBroadcasts.length > 1 ? ` · +${activeBroadcasts.length - 1} more` : ""}
-                  </Text>
-                </View>
-
-                <View style={styles.activeBroadcastBtn}>
-                  <Text style={styles.activeBroadcastBtnText}>View</Text>
-                  <Icon name="arrow-right" size={13} color={theme.colors.onBrand} />
-                </View>
-              </LinearGradient>
-            </Pressable>
-          </AnimatedCard>
-        )}
-
-        {homeConfig.showBroadcastCta ? (
-          <AnimatedCard delay={120}>
-            <Pressable
-              accessibilityRole="button"
-              style={styles.broadcastCTA}
-              onPress={() => router.push("/(customer)/book-service")}
-            >
-              <View style={styles.broadcastContent}>
-                <Icon name="send" size={20} color={theme.colors.primary} />
-                <View style={styles.shortcutCopy}>
-                  <Text style={[styles.broadcastCTATitle, localizedText]}>{tr("Broadcast a Job")}</Text>
-                  <Text style={[styles.broadcastCTASub, localizedText]}>
-                    {tr("Describe your problem, set your price, and get offers.")}
-                  </Text>
-                </View>
-                <Icon name="chevron-right" size={18} color={theme.colors.textSecondary} />
-              </View>
-            </Pressable>
-          </AnimatedCard>
+            <View style={styles.activeDot} />
+            <View style={styles.shortcutCopy}>
+              <Text style={[styles.activeBroadcastService, localizedText]}>{openRequest.serviceLabel || tr("Broadcast Request")}</Text>
+              <Text style={[styles.activeBroadcastSub, localizedText]}>
+                {replyCount === 1 ? tr("One provider responded") : replyCount > 1
+                  ? tr("{{count}} providers responded", { count: replyCount })
+                  : tr("Waiting for providers to respond...")}
+                {activeBroadcasts.length > 1 ? ` · +${activeBroadcasts.length - 1}` : ""}
+              </Text>
+            </View>
+            <Icon name="chevron-right" size={18} color={theme.colors.primary} />
+          </Pressable>
         ) : null}
 
         <AnimatedCard delay={150}>
@@ -503,57 +389,22 @@ export default function HomeScreen() {
                 </Text>
               </Pressable>
             </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <View style={styles.servicesRow}>
-                {displayCategories.map((s) => (
+            <View style={styles.servicesRow}>
+              {displayCategories.map((service) => (
+                <View key={service.id} style={{ width: serviceColumnWidth }}>
                   <ServiceCard
-                    key={s.id}
-                    service={s}
-                    onPress={() =>
-                      router.push({
-                        pathname: "/(customer)/service-providers",
-                        params: { serviceId: s.slug || s.id },
-                      })
-                    }
+                    service={service}
+                    layout="directory"
+                    onPress={() => router.push({
+                      pathname: "/(customer)/service-providers",
+                      params: { serviceId: service.slug || service.id },
+                    })}
                   />
-                ))}
-              </View>
-            </ScrollView>
-          </View>
-        </AnimatedCard>
-
-        {homeConfig.showPlatformStats ? (
-        <AnimatedCard delay={220}>
-          <View style={styles.section}>
-            <View style={styles.statsRow}>
-              <View style={styles.statCard}>
-                <Text style={styles.statValue}>
-                  {platformStats.providerCount.toLocaleString()}
-                </Text>
-                <Text style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
-                  {t.workers}
-                </Text>
-              </View>
-              <View style={styles.statCard}>
-                <Text style={styles.statValue}>
-                  {platformStats.categoryCount}
-                </Text>
-                <Text style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
-                  {t.services}
-                </Text>
-              </View>
-              <View style={styles.statCard}>
-                <Text style={styles.statValue}>
-                  {platformStats.avgRating}★
-                </Text>
-                <Text style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
-                  {t.avgRating}
-                </Text>
-              </View>
+                </View>
+              ))}
             </View>
           </View>
         </AnimatedCard>
-        ) : null}
 
         {homeConfig.showTopProviders && displayProviders.length > 0 ? (
         <AnimatedCard delay={290}>
@@ -593,6 +444,27 @@ export default function HomeScreen() {
         </AnimatedCard>
         ) : null}
 
+        {homeConfig.showBroadcastCta ? (
+          <AnimatedCard delay={120}>
+            <Pressable
+              accessibilityRole="button"
+              style={styles.broadcastCTA}
+              onPress={() => router.push("/(customer)/book-service")}
+            >
+              <View style={styles.broadcastContent}>
+                <Icon name="send" size={20} color={theme.colors.primary} />
+                <View style={styles.shortcutCopy}>
+                  <Text style={[styles.broadcastCTATitle, localizedText]}>{tr("Broadcast a Job")}</Text>
+                  <Text style={[styles.broadcastCTASub, localizedText]}>
+                    {tr("Describe your problem, set your price, and get offers.")}
+                  </Text>
+                </View>
+                <Icon name="chevron-right" size={18} color={theme.colors.textSecondary} />
+              </View>
+            </Pressable>
+          </AnimatedCard>
+        ) : null}
+
         <AnimatedCard delay={500}>
           <Pressable
             accessibilityRole="button"
@@ -614,6 +486,63 @@ export default function HomeScreen() {
             </View>
           </Pressable>
         </AnimatedCard>
+
+        {displayBanners.length > 0 ? (
+          <View style={styles.section}>
+            {displayBanners.map((banner, index) => {
+              const serviceId = banner.linkTarget;
+              const openBanner = banner.linkType === "category" && serviceId
+                ? () => router.push({ pathname: "/(customer)/service-providers", params: { serviceId } })
+                : banner.linkType === "booking" ? () => router.push("/(customer)/book-service") : undefined;
+              return (
+                <Pressable key={banner.id || index} onPress={openBanner} disabled={!openBanner}
+                  accessibilityRole={openBanner ? "button" : undefined} style={styles.promotionRow}>
+                  <View style={styles.promotionIcon}>
+                    <Icon name={banner.iconName || "star"} size={20} color={theme.colors.primary} />
+                  </View>
+                  <View style={styles.shortcutCopy}>
+                    <Text style={[styles.broadcastCTATitle, localizedText]}>{banner.title}</Text>
+                    {banner.subtitle ? <Text style={[styles.broadcastCTASub, localizedText]}>{banner.subtitle}</Text> : null}
+                  </View>
+                  {openBanner ? <Icon name="chevron-right" size={18} color={theme.colors.primary} /> : null}
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
+
+        {homeConfig.showPlatformStats ? (
+        <AnimatedCard delay={220}>
+          <View style={styles.section}>
+            <View style={styles.statsRow}>
+              <View style={styles.statCard}>
+                <Text style={styles.statValue}>
+                  {platformStats.providerCount.toLocaleString()}
+                </Text>
+                <Text style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
+                  {t.workers}
+                </Text>
+              </View>
+              <View style={styles.statCard}>
+                <Text style={styles.statValue}>
+                  {platformStats.categoryCount}
+                </Text>
+                <Text style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
+                  {t.services}
+                </Text>
+              </View>
+              <View style={styles.statCard}>
+                <Text style={styles.statValue}>
+                  {platformStats.avgRating}★
+                </Text>
+                <Text style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
+                  {t.avgRating}
+                </Text>
+              </View>
+            </View>
+          </View>
+        </AnimatedCard>
+        ) : null}
 
         {homeConfig.showEmergencyContacts ? emergencyContacts.map((ec, idx) => (
           <AnimatedCard key={ec.id} delay={560 + idx * 60}>
@@ -647,7 +576,7 @@ export default function HomeScreen() {
         )) : null}
           </>
         )}
-      </Animated.ScrollView>
+      </ScrollView>
 
       {/* Announcement Popup Modal */}
       <Modal
@@ -703,6 +632,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     alignItems: "flex-start",
     marginBottom: 10,
   },
+  headerCopy: { flex: 1, minWidth: 0 },
   greeting: { ...theme.typography.h2, color: theme.colors.text, letterSpacing: -0.35 },
   locationRow: {
     flexDirection: "row",
@@ -747,46 +677,14 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderWidth: redesign.visual.inputBorderWidth,
     borderColor: theme.colors.border,
   },
-  searchIconBg: {
-    width: 30,
-    height: 30,
-    borderRadius: 9,
-    backgroundColor: theme.colors.surfaceAlt,
-    alignItems: "center",
-    justifyContent: "center",
-  },
   searchPlaceholder: { flex: 1, ...theme.typography.body, color: theme.colors.textMuted },
   scroll: { flex: 1 },
-  scrollContent: { paddingBottom: 100 },
-  bannerScroll: { paddingHorizontal: redesign.layout.horizontalPadding, paddingTop: 16 },
-  banner: {
-    width: 286,
-    minHeight: 138,
-    borderRadius: theme.radius.xl,
-    marginRight: 12,
-    padding: 18,
-    flexDirection: "row",
-    overflow: "hidden",
+  scrollContent: { width: "100%", maxWidth: redesign.layout.maxContentWidth, alignSelf: "center", paddingBottom: 100 },
+  promotionRow: {
+    minHeight: 64, flexDirection: "row", alignItems: "center", gap: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border, paddingVertical: 10,
   },
-  bannerContent: { flex: 1, justifyContent: "space-between" },
-  bannerTitle: { ...theme.typography.h2, color: theme.colors.onBrand, letterSpacing: -0.3 },
-  bannerSubtitle: {
-    fontSize: 12,
-    color: "rgba(255,255,255,0.8)",
-    lineHeight: 17,
-  },
-  bannerBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    alignSelf: "flex-start",
-    backgroundColor: "rgba(255,255,255,0.25)",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-  },
-  bannerBtnText: { color: theme.colors.onBrand, fontSize: 12, fontWeight: "700" },
-  bannerIconCircle: { position: "absolute", right: 14, bottom: 12 },
+  promotionIcon: { width: 44, height: 44, borderRadius: theme.radius.sm, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.infoSoft },
   section: { paddingHorizontal: redesign.layout.horizontalPadding, paddingTop: redesign.layout.sectionGap, gap: 12 },
   sectionHeader: {
     flexDirection: "row",
@@ -796,7 +694,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
   sectionTitle: { ...theme.typography.h3, color: theme.colors.text },
   seeAll: { ...theme.typography.label, color: theme.colors.primary },
-  servicesRow: { flexDirection: "row", gap: 8, paddingRight: 16, paddingTop: 2 },
+  servicesRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", rowGap: 4 },
   statsRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -870,69 +768,13 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   activeBroadcastCard: {
-    marginHorizontal: redesign.layout.horizontalPadding,
-    marginTop: 10,
-    borderRadius: theme.radius.xl,
-    overflow: "hidden",
-    ...theme.shadows.sm,
+    marginHorizontal: redesign.layout.horizontalPadding, marginTop: 12, flexDirection: "row",
+    padding: 12, alignItems: "center", minHeight: 56, gap: 10, borderRadius: theme.radius.sm,
+    backgroundColor: theme.colors.infoSoft,
   },
-  activeBroadcastGrad: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingVertical: 14,
-    paddingHorizontal: 16,
-    gap: 12,
-  },
-  liveDotWrap: {
-    width: 20,
-    height: 20,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  liveDotOuter: {
-    position: "absolute",
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: theme.colors.successSoft,
-  },
-  liveDotInner: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: theme.colors.surface,
-  },
-  activeBroadcastLabel: {
-    fontSize: 9,
-    fontWeight: "800",
-    color: "rgba(255,255,255,0.7)",
-    letterSpacing: 1.2,
-    marginBottom: 2,
-  },
-  activeBroadcastService: {
-    fontSize: 15,
-    fontWeight: "800",
-    color: theme.colors.onBrand,
-  },
-  activeBroadcastSub: {
-    fontSize: 11,
-    color: "rgba(255,255,255,0.8)",
-    marginTop: 2,
-  },
-  activeBroadcastBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    backgroundColor: "rgba(255,255,255,0.2)",
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 20,
-  },
-  activeBroadcastBtnText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: theme.colors.onBrand,
-  },
+  activeDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: theme.colors.success },
+  activeBroadcastService: { ...theme.typography.bodyStrong, color: theme.colors.text },
+  activeBroadcastSub: { ...theme.typography.caption, color: theme.colors.textSecondary },
 
   broadcastCTA: {
     marginHorizontal: redesign.layout.horizontalPadding,

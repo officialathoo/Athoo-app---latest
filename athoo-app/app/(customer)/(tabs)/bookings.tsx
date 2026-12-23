@@ -192,6 +192,8 @@ export default function BookingsScreen() {
       <View style={[styles.mainTabRow, { backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
         <Pressable
           style={[styles.mainTab, mainTab === "bookings" && styles.mainTabActive]}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: mainTab === "bookings" }}
           onPress={() => setMainTab("bookings")}
         >
           <Icon name="calendar" size={14} color={mainTab === "bookings" ? theme.colors.primary : theme.colors.textMuted} />
@@ -201,12 +203,14 @@ export default function BookingsScreen() {
           </View>}
         </Pressable>
         <Pressable
-          style={[styles.mainTab, mainTab === "offers" && styles.mainTabActiveOrange]}
+          style={[styles.mainTab, mainTab === "offers" && styles.mainTabActive]}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: mainTab === "offers" }}
           onPress={() => setMainTab("offers")}
         >
-          <Icon name="dollar-sign" size={14} color={mainTab === "offers" ? theme.colors.secondary : theme.colors.textMuted} />
-          <Text style={[styles.mainTabText, mainTab === "offers" && { color: theme.colors.secondary }, isUrdu && styles.urduText]}>{t.myOffers}</Text>
-          {activeNegotiations.length > 0 && <View style={[styles.tabBadge, mainTab === "offers" && { backgroundColor: theme.colors.secondary }]}>
+          <Icon name="dollar-sign" size={14} color={mainTab === "offers" ? theme.colors.primary : theme.colors.textMuted} />
+          <Text style={[styles.mainTabText, mainTab === "offers" && styles.mainTabTextActive, isUrdu && styles.urduText]}>{t.myOffers}</Text>
+          {activeNegotiations.length > 0 && <View style={[styles.tabBadge, mainTab === "offers" && { backgroundColor: theme.colors.primary }]}>
             <Text style={[styles.tabBadgeText, mainTab === "offers" && { color: theme.colors.onBrand }]}>{activeNegotiations.length}</Text>
           </View>}
         </Pressable>
@@ -329,26 +333,7 @@ export default function BookingsScreen() {
         </ScrollView>
       ) : (
         <>
-      <AnimatedCard delay={60}>
-        <View style={styles.summaryStrip}>
-          <View style={styles.stripItem}>
-            <Text style={[styles.stripVal, { color: theme.colors.primary }]}>{allBookings.length}</Text>
-            <Text style={styles.stripLabel}>Total</Text>
-          </View>
-          <View style={styles.stripDiv} />
-          <View style={styles.stripItem}>
-            <Text style={[styles.stripVal, { color: theme.colors.info }]}>{activeCount}</Text>
-            <Text style={styles.stripLabel}>Active</Text>
-          </View>
-          <View style={styles.stripDiv} />
-          <View style={styles.stripItem}>
-            <Text style={[styles.stripVal, { color: theme.colors.success }]}>
-              Rs.{totalSpent.toLocaleString()}
-            </Text>
-            <Text style={styles.stripLabel}>Spent</Text>
-          </View>
-        </View>
-      </AnimatedCard>
+
 
       <ScrollView
         horizontal
@@ -383,6 +368,26 @@ export default function BookingsScreen() {
         contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 80 }]}
         showsVerticalScrollIndicator={false}
       >
+      <View>
+        <View style={styles.summaryStrip}>
+          <View style={styles.stripItem}>
+            <Text style={styles.stripVal}>{allBookings.length}</Text>
+            <Text style={styles.stripLabel}>{tr("Total")}</Text>
+          </View>
+          <View style={styles.stripDiv} />
+          <View style={styles.stripItem}>
+            <Text style={styles.stripVal}>{activeCount}</Text>
+            <Text style={styles.stripLabel}>{t.active}</Text>
+          </View>
+          <View style={styles.stripDiv} />
+          <View style={styles.stripItem}>
+            <Text style={styles.stripVal}>
+              Rs.{totalSpent.toLocaleString()}
+            </Text>
+            <Text style={styles.stripLabel}>{t.spent}</Text>
+          </View>
+        </View>
+      </View>
         {filtered.length === 0 ? (
           <AnimatedCard>
             <View style={styles.empty}>
@@ -536,8 +541,8 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderBottomWidth: redesign.visual.cardBorderWidth,
     borderBottomColor: theme.colors.border,
   },
-  stripItem: { flex: 1, alignItems: "center", gap: 2 },
-  stripVal: { ...theme.typography.h3 },
+  stripItem: { flex: 1, minWidth: 0, alignItems: "center", gap: 2, paddingHorizontal: 4 },
+  stripVal: { ...theme.typography.bodyStrong, textAlign: "center", color: theme.colors.text },
   stripLabel: { ...theme.typography.caption, color: theme.colors.textSecondary, fontFamily: theme.typography.label.fontFamily },
   stripDiv: { width: 1, height: 30, backgroundColor: theme.colors.border },
   filterScroll: {
@@ -643,7 +648,6 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderBottomColor: "transparent",
   },
   mainTabActive: { borderBottomColor: theme.colors.primary },
-  mainTabActiveOrange: { borderBottomColor: theme.colors.secondary },
   mainTabText: { ...theme.typography.label, color: theme.colors.textMuted },
   mainTabTextActive: { color: theme.colors.primary },
   tabBadge: {

@@ -211,6 +211,12 @@ const UR = {
 
 
 const UR_MESSAGES: Record<string, string> = {
+  "One provider responded": "ایک کاریگر نے جواب دیا",
+  "{{count}} providers responded": "{{count}} کاریگروں نے جواب دیا",
+  "Filters": "فلٹرز",
+  "Close filters": "فلٹرز بند کریں",
+  "Show results": "نتائج دیکھیں",
+  "Area": "علاقہ",
   "One open request nearby": "قریب ایک درخواست موجود ہے",
   "{{count}} open requests nearby": "قریب {{count}} درخواستیں موجود ہیں",
   "Voice call": "وائس کال",

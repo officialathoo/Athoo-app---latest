@@ -276,9 +276,6 @@ export default function ProfileScreen() {
             )}
           </Pressable>
         </View>
-      </View>
-
-      <AnimatedCard delay={60}>
         <View style={styles.statsCard}>
           <Pressable
             style={styles.statItem}
@@ -310,7 +307,7 @@ export default function ProfileScreen() {
             <Text style={styles.statLbl}>{t.spent}</Text>
           </Pressable>
         </View>
-      </AnimatedCard>
+      </View>
 
       {menuSections.map((section, si) => (
         <AnimatedCard key={si} delay={100 + si * 60}>
@@ -327,7 +324,7 @@ export default function ProfileScreen() {
                   ]}
                   onPress={() => handleMenuPress(item.route)}
                 >
-                  <View style={[styles.menuIconBox, { backgroundColor: theme.colors.surfaceAlt }]}>
+                  <View style={styles.menuIconBox}>
                     <Icon name={item.icon as any} size={17} color={theme.colors.primary} />
                   </View>
                   <View style={styles.menuTextCol}>
@@ -450,9 +447,9 @@ export default function ProfileScreen() {
 
 const createStyles = (theme: AthooTheme) => StyleSheet.create({
   container: { flex: 1, backgroundColor: theme.colors.background },
-  content: { paddingBottom: 120 },
+  content: { width: "100%", maxWidth: redesign.layout.maxContentWidth, alignSelf: "center", paddingBottom: 120 },
 
-  profileHeader: { backgroundColor: theme.colors.surface, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border },
+  profileHeader: { backgroundColor: theme.colors.surface, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border, marginBottom: 20 },
   headerGrad: {
     paddingHorizontal: redesign.layout.horizontalPadding,
     paddingBottom: 26,
@@ -466,7 +463,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     marginBottom: 20,
   },
 
-  headerTitle: { ...theme.typography.h2, color: theme.colors.text, letterSpacing: -0.3 },
+  headerTitle: { ...theme.typography.h1, color: theme.colors.text, letterSpacing: -0.3 },
 
   logoutTopBtn: {
     width: redesign.control.iconButtonSize,
@@ -551,16 +548,8 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   statsCard: {
-    flexDirection: "row",
-    backgroundColor: theme.colors.surface,
-    marginHorizontal: redesign.layout.horizontalPadding,
-    marginTop: 12,
-    borderRadius: theme.radius.xl,
-    padding: 16,
-    borderWidth: redesign.visual.cardBorderWidth,
-    borderColor: theme.colors.border,
-    alignItems: "center",
-    marginBottom: redesign.layout.sectionGap,
+    flexDirection: "row", alignItems: "center", marginTop: 18, paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border,
   },
 
   statItem: { flex: 1, minWidth: 0, paddingHorizontal: 4, alignItems: "center", gap: 3, paddingVertical: 4 },
@@ -570,18 +559,13 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
 
   menuSection: { marginHorizontal: redesign.layout.horizontalPadding, marginBottom: 16, gap: 8 },
 
-  sectionTitle: {
-    ...theme.typography.label,
-    color: theme.colors.textSecondary,
-    paddingLeft: 4,
-  },
+  sectionTitle: { ...theme.typography.h3, color: theme.colors.text },
 
   menuCard: {
     backgroundColor: theme.colors.surface,
-    borderRadius: theme.radius.xl,
-    overflow: "hidden",
-    borderWidth: redesign.visual.cardBorderWidth,
-    borderColor: theme.colors.border,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.divider,
   },
 
   menuItem: {

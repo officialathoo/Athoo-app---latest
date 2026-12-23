@@ -29,8 +29,9 @@ test("customer home and provider cards use the active theme", async () => {
   assert.match(provider, /theme\.colors\.border/);
 });
 
-test("active broadcast gradient has one style property", async () => {
+test("active broadcast has a single row that opens live request status", async () => {
   const source = await readFile(homePath, "utf8");
-  const matches = source.match(/style=\{styles\.activeBroadcastGrad\}/g) ?? [];
+  const matches = source.match(/style=\{styles\.activeBroadcastCard\}/g) ?? [];
   assert.equal(matches.length, 1);
+  assert.match(source, /broadcast-status[\s\S]{0,75}requestId: openRequest.id/);
 });

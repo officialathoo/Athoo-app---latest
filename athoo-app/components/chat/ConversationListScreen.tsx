@@ -172,25 +172,9 @@ export function ConversationListScreen({
           <Text style={[styles.title, localizedText]}>
             {tr("Messages")}
           </Text>
-          <View
-            style={[
-              styles.headerMeta,
-              isUrdu && styles.headerMetaRtl,
-            ]}
-          >
-            <Icon name="shield" size={13} color={accent} />
-            <Text
-              style={[
-                styles.headerMetaText,
-                localizedText,
-                { color: accent },
-              ]}
-            >
-              {unreadTotal > 0
-                ? `${unreadTotal} ${tr("unread")} - ${myChats.length} ${tr("conversations")}`
-                : `${myChats.length} ${tr("secure conversations")}`}
-            </Text>
-          </View>
+          {unreadTotal > 0 ? (
+            <Text style={[styles.headerMetaText, localizedText]}>{unreadTotal} {tr("unread")}</Text>
+          ) : null}
         </View>
 
         <View style={styles.headerActions}>
@@ -231,24 +215,7 @@ export function ConversationListScreen({
             >
               <Icon name="edit" size={18} color={accent} />
             </Pressable>
-          ) : (
-            <View
-              style={[
-                styles.secureBadge,
-                { backgroundColor: accentSoft },
-              ]}
-            >
-              <Icon name="lock" size={13} color={accent} />
-              <Text
-                style={[
-                  styles.secureBadgeText,
-                  { color: accent },
-                ]}
-              >
-                {tr("Secure")}
-              </Text>
-            </View>
-          )}
+          ) : null}
         </View>
       </View>
 
@@ -610,46 +577,9 @@ export function ConversationListScreen({
                       ) : null}
                     </View>
 
-                    <View
-                      style={[
-                        styles.contextRow,
-                        isUrdu && styles.rowReverse,
-                      ]}
-                    >
-                      <View
-                        style={[
-                          styles.servicePill,
-                          { backgroundColor: accentSoft },
-                        ]}
-                      >
-                        <Icon
-                          name="briefcase"
-                          size={11}
-                          color={accent}
-                        />
-                        <Text
-                          style={[
-                            styles.serviceText,
-                            { color: accent },
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {chat.service ||
-                            tr("Athoo conversation")}
-                        </Text>
-                      </View>
-
-                      <View style={styles.securityMini}>
-                        <Icon
-                          name="lock"
-                          size={10}
-                          color={theme.colors.textMuted}
-                        />
-                        <Text style={styles.securityMiniText}>
-                          {tr("Secure")}
-                        </Text>
-                      </View>
-                    </View>
+                    {chat.service ? (
+                      <Text style={[styles.serviceText, localizedText]} numberOfLines={1}>{chat.service}</Text>
+                    ) : null}
                   </View>
                 </Pressable>
               </AnimatedCard>
@@ -685,57 +615,35 @@ function createStyles(theme: AthooTheme) {
       minWidth: 0,
     },
     title: {
-      ...theme.typography.h2,
+      ...theme.typography.h1,
       color: theme.colors.text,
       letterSpacing: -0.4,
     },
-    headerMeta: {
-      marginTop: 3,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 5,
-    },
-    headerMetaRtl: {
-      flexDirection: "row-reverse",
-      alignSelf: "flex-end",
-    },
-    headerMetaText: {
-      ...theme.typography.caption,
-      fontFamily: theme.typography.label.fontFamily,
-    },
+    headerMetaText: { ...theme.typography.caption, color: theme.colors.textSecondary },
     headerActions: {
       flexDirection: "row",
       alignItems: "center",
       gap: 8,
     },
     composeButton: {
-      width: 40,
-      height: 40,
-      borderRadius: theme.radius.md,
+      width: redesign.control.iconButtonSize,
+      height: redesign.control.iconButtonSize,
+      borderRadius: theme.radius.sm,
       alignItems: "center",
       justifyContent: "center",
       borderWidth: redesign.visual.cardBorderWidth,
-    },
-    secureBadge: {
-      minHeight: 32,
-      paddingHorizontal: 10,
-      borderRadius: 16,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 5,
-    },
-    secureBadgeText: {
-      fontSize: 10.5,
-      fontWeight: "800",
     },
     scroll: {
       flex: 1,
     },
     scrollContent: {
       flexGrow: 1,
+      width: "100%",
+      maxWidth: redesign.layout.maxContentWidth,
+      alignSelf: "center",
       paddingHorizontal: redesign.layout.compactHorizontalPadding,
-      paddingTop: 10,
-      gap: 10,
+      paddingTop: 8,
+      gap: 4,
     },
     searchBox: {
       minHeight: 40,
@@ -787,9 +695,10 @@ function createStyles(theme: AthooTheme) {
       flexDirection: "row",
       alignItems: "center",
       gap: 12,
-      paddingVertical: 11,
-      paddingHorizontal: 10,
-      backgroundColor: theme.colors.surface,
+      minHeight: 68,
+      paddingVertical: 10,
+      paddingHorizontal: 2,
+      backgroundColor: theme.colors.background,
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: theme.colors.border,
     },
@@ -885,36 +794,7 @@ function createStyles(theme: AthooTheme) {
       fontSize: 9.5,
       fontWeight: "900",
     },
-    contextRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      marginTop: 2,
-    },
-    servicePill: {
-      maxWidth: "70%",
-      minHeight: 20,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 4,
-      paddingHorizontal: 8,
-      borderRadius: theme.radius.pill,
-    },
-    serviceText: {
-      flexShrink: 1,
-      fontSize: 10,
-      fontWeight: "800",
-    },
-    securityMini: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 3,
-    },
-    securityMiniText: {
-      fontSize: 9,
-      fontWeight: "700",
-      color: theme.colors.textMuted,
-    },
+    serviceText: { ...theme.typography.caption, color: theme.colors.textSecondary, marginTop: 2 },
     skeletonCard: {
       flexDirection: "row",
       alignItems: "center",
