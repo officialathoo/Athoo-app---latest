@@ -96,7 +96,14 @@ export default function LoginScreen() {
     checkBiometric();
   }, [tr]);
 
+  const changeOtpTarget = (channel: typeof otpChannel) => {
+    setOtpChannel(channel);
+    setOtpStep("phone");
+    setOtpResendIn(0);
+  };
+
   const handleSendOtp = async () => {
+    if (loading || otpResendIn > 0) return;
     if (otpChannel === "phone") {
       const cleaned = phone.trim().replace(/\D/g, "");
       if (cleaned.length < 10) {
@@ -158,6 +165,7 @@ export default function LoginScreen() {
     }
 
     if (otpChannel === "phone") phoneRef.current = phone.trim();
+    setOtp("");
     setOtpHint(__DEV__ ? (res.code || "") : "");
     setOtpDeliveryMessage(res.message || tr("Verification code sent."));
     setOtpExpiresIn(res.expiresInSeconds || 600);
@@ -293,9 +301,10 @@ export default function LoginScreen() {
             <Pressable
               style={[styles.tab, tab === "password" && styles.tabActive]}
               testID="login-password-tab"
+              disabled={loading}
               onPress={() => setTab("password")}
               accessibilityRole="tab"
-              accessibilityState={{ selected: tab === "password" }}
+              accessibilityState={{ selected: tab === "password", disabled: loading }}
             >
               <Icon name="lock" size={15} color={tab === "password" ? theme.colors.primary : theme.colors.textMuted} />
               <Text style={[styles.tabLabel, localizedText, tab === "password" && styles.tabLabelActive]}>
@@ -305,9 +314,10 @@ export default function LoginScreen() {
             <Pressable
               style={[styles.tab, tab === "otp" && styles.tabActive]}
               testID="login-otp-tab"
+              disabled={loading}
               onPress={() => setTab("otp")}
               accessibilityRole="tab"
-              accessibilityState={{ selected: tab === "otp" }}
+              accessibilityState={{ selected: tab === "otp", disabled: loading }}
             >
               <Icon name="smartphone" size={15} color={tab === "otp" ? theme.colors.primary : theme.colors.textMuted} />
               <Text style={[styles.tabLabel, localizedText, tab === "otp" && styles.tabLabelActive]}>
@@ -453,9 +463,10 @@ export default function LoginScreen() {
                 <Pressable
                   style={[styles.otpChannelTab, otpChannel === "phone" && styles.otpChannelTabActive]}
                   testID="login-otp-channel-phone"
-                  onPress={() => { setOtpChannel("phone"); setOtpStep("phone"); }}
+                  disabled={loading || otpChannel === "phone"}
+                  onPress={() => changeOtpTarget("phone")}
                   accessibilityRole="tab"
-                  accessibilityState={{ selected: otpChannel === "phone" }}
+                  accessibilityState={{ selected: otpChannel === "phone", disabled: loading || otpChannel === "phone" }}
                 >
                   <Icon name="smartphone" size={14} color={otpChannel === "phone" ? theme.colors.primary : theme.colors.textMuted} />
                   <Text style={[styles.otpChannelText, localizedText, otpChannel === "phone" && styles.otpChannelTextActive]}>
@@ -465,9 +476,10 @@ export default function LoginScreen() {
                 <Pressable
                   style={[styles.otpChannelTab, otpChannel === "email" && styles.otpChannelTabActive]}
                   testID="login-otp-channel-email"
-                  onPress={() => { setOtpChannel("email"); setOtpStep("phone"); }}
+                  disabled={loading || otpChannel === "email"}
+                  onPress={() => changeOtpTarget("email")}
                   accessibilityRole="tab"
-                  accessibilityState={{ selected: otpChannel === "email" }}
+                  accessibilityState={{ selected: otpChannel === "email", disabled: loading || otpChannel === "email" }}
                 >
                   <Icon name="mail" size={14} color={otpChannel === "email" ? theme.colors.primary : theme.colors.textMuted} />
                   <Text style={[styles.otpChannelText, localizedText, otpChannel === "email" && styles.otpChannelTextActive]}>
@@ -486,6 +498,7 @@ export default function LoginScreen() {
                         <TextInput
                           style={[styles.input, localizedText]}
                           testID="login-otp-phone"
+                          editable={!loading}
                           value={phone}
                           onChangeText={setPhone}
                           placeholder="03XX-XXXXXXX"
@@ -503,6 +516,7 @@ export default function LoginScreen() {
                         <TextInput
                           style={[styles.input, localizedText]}
                           testID="login-otp-email"
+                          editable={!loading}
                           value={email}
                           onChangeText={setEmail}
                           placeholder="email@example.com"
@@ -616,8 +630,10 @@ export default function LoginScreen() {
 
                   <Pressable
                     style={styles.changePhoneBtn}
-                    onPress={() => setOtpStep("phone")}
+                    onPress={() => changeOtpTarget(otpChannel)}
+                    disabled={loading}
                     accessibilityRole="button"
+                    accessibilityState={{ disabled: loading }}
                   >
                     <Text style={[styles.changePhoneText, localizedText]}>
                       {otpChannel === "phone" ? tr("Use a different number") : tr("Use a different email")}
