@@ -105,6 +105,28 @@ export function buildHttpHeaders(options: {
   return headers;
 }
 
+export function classifyHttpAuthRejection(body: string): "ip_not_authorized" | "credential_rejected" | "permission_denied" | "unknown" {
+  let response: unknown;
+  try {
+    response = JSON.parse(body.slice(0, 4096));
+  } catch {
+    return "unknown";
+  }
+  const detail = [readPath(response, "code"), readPath(response, "message")]
+    .filter((value): value is string => typeof value === "string")
+    .join(" ");
+  if (/\b(?:ip|ip address)\b/i.test(detail) && /unauthori[sz]ed|not authori[sz]ed|not allowed|unrecogni[sz]ed|not whitelisted|blocked/i.test(detail)) {
+    return "ip_not_authorized";
+  }
+  if (/access denied for resource|insufficient permissions|required permission/i.test(detail)) {
+    return "permission_denied";
+  }
+  if (/(?:api[ -]?key|\bkey\b).{0,50}(?:not found|missing|invalid|expired|disabled|inactive|not enabled)|invalid credentials/i.test(detail)) {
+    return "credential_rejected";
+  }
+  return "unknown";
+}
+
 export async function fetchWithTimeout(
   url: string,
   init: RequestInit,

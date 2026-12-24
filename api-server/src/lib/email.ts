@@ -4,6 +4,7 @@ import SMTPTransport from "nodemailer/lib/smtp-transport";
 import { getRuntimeCommunicationOverrides, runtimeProviderValue } from "./communicationRuntime";
 import {
   buildHttpHeaders,
+  classifyHttpAuthRejection,
   envInteger,
   envValue,
   fetchWithTimeout,
@@ -259,7 +260,17 @@ async function sendHttpJsonEmail(args: SendEmailArgs): Promise<SendEmailResult> 
     }, config.timeoutMs);
     const text = await response.text();
     if (!response.ok) {
-      logger.warn({ status: response.status, provider: "http_json", to: args.to }, "HTTP email provider rejected delivery");
+      const authRejected = response.status === 401 || response.status === 403;
+      logger.warn({
+        status: response.status,
+        provider: "http_json",
+        ...(authRejected ? {
+          authRejection: classifyHttpAuthRejection(text),
+          authHeaderPresent: Object.keys(headers).some((key) =>
+            key.toLowerCase() === envValue("EMAIL_HTTP_AUTH_HEADER").toLowerCase()),
+          authPrefixConfigured: Boolean(envValue("EMAIL_HTTP_AUTH_PREFIX")),
+        } : {}),
+      }, "HTTP email provider rejected delivery");
       return { ok: false, channel: "http_json", provider: configuredProviderName("http_json"), errorCode: `EMAIL_HTTP_${response.status}` };
     }
     let parsed: unknown = null;
