@@ -278,17 +278,17 @@ async function sendHttpJsonEmail(args: SendEmailArgs): Promise<SendEmailResult> 
   }
 }
 
-export async function verifyEmailTransport(): Promise<{ ok: boolean; configured: boolean; provider: EmailProviderKind; error?: string }> {
+export async function verifyEmailTransport(): Promise<{ ok: boolean; configured: boolean; provider: EmailProviderKind; verified?: false; error?: string }> {
   const runtime = await getRuntimeCommunicationOverrides();
   const providerOverride = runtimeProviderValue(runtime.enabled, runtime.emailProvider);
   const provider = resolveEmailProvider(providerOverride);
   if (provider === "disabled") return { ok: false, configured: false, provider, error: "Email delivery is disabled" };
-  if (provider === "console") return { ok: true, configured: true, provider };
+  if (provider === "console") return { ok: true, configured: true, provider, verified: false };
   if (provider === "http_json") {
     const status = getEmailConfigurationStatus(providerOverride);
     if (!status.configured) return { ok: false, configured: false, provider, error: "HTTP email adapter is not configured" };
     const config = getHttpEmailConfig();
-    if (!config.healthcheckUrl) return { ok: true, configured: true, provider };
+    if (!config.healthcheckUrl) return { ok: true, configured: true, provider, verified: false };
     try {
       const response = await fetchWithTimeout(config.healthcheckUrl, {
         method: "GET",

@@ -92,9 +92,15 @@ export function buildHttpHeaders(options: {
 
   const authHeader = options.authHeaderEnv ? envValue(options.authHeaderEnv) : "";
   const authValue = options.authValueEnv ? envValue(options.authValueEnv) : "";
-  const authPrefix = options.authPrefixEnv ? envValue(options.authPrefixEnv) : "";
+  const authPrefix = options.authPrefixEnv ? (process.env[options.authPrefixEnv] ?? "").trimStart() : "";
   if (authHeader && authValue && /^[A-Za-z0-9-]{1,100}$/.test(authHeader)) {
-    headers[authHeader] = authPrefix ? `${authPrefix}${authValue}` : authValue;
+    const scheme = authPrefix.trimEnd();
+    const prefix = authHeader.toLowerCase() === "authorization" && /^(bearer|basic)$/i.test(scheme)
+      ? `${scheme} `
+      : authPrefix;
+    const existingHeader = Object.keys(headers).find(key => key.toLowerCase() === authHeader.toLowerCase());
+    if (existingHeader) delete headers[existingHeader];
+    headers[authHeader] = `${prefix}${authValue}`;
   }
   return headers;
 }

@@ -21,13 +21,14 @@ import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/usePermissions";
 
 type EmailConfiguration = {
-  provider: "smtp" | "console" | "disabled";
+  provider: "smtp" | "http_json" | "console" | "disabled";
   configuredProvider?: string;
   configured: boolean;
   hostConfigured: boolean;
   userConfigured: boolean;
   passwordConfigured: boolean;
   fromConfigured: boolean;
+  endpointConfigured?: boolean;
   port: number;
   secure: boolean;
   requireTls: boolean;
@@ -169,24 +170,28 @@ export function EmailCenterPage() {
   };
 
   const verifyMutation = useMutation({
-    mutationFn: () => api<{ ok: boolean; provider: string; error?: string }>("/api/admin/email/verify-transport", { method: "POST" }),
+    mutationFn: () => api<{ ok: boolean; provider: string; verified?: boolean }>("/api/admin/email/verify-transport", { method: "POST" }),
     onSuccess: (result) => {
-      toast({ title: "Email transport verified", description: `Provider adapter: ${readable(result.provider)}` });
+      if (result.verified === false) {
+        toast({ title: "Email settings loaded", description: "Send a test email to check whether your provider accepts delivery." });
+      } else {
+        toast({ title: "Email transport verified", description: `Provider adapter: ${readable(result.provider)}` });
+      }
       refreshAll();
     },
     onError: (error: Error) => toast({ title: "Transport verification failed", description: error.message, variant: "destructive" }),
   });
 
   const testMutation = useMutation({
-    mutationFn: () => api<{ ok: boolean; deliveryId: string; errorCode?: string }>("/api/admin/email/test", {
+    mutationFn: (recipient: string) => api<{ ok: boolean; deliveryId: string; errorCode?: string }>("/api/admin/email/test", {
       method: "POST",
-      body: { to: testRecipient.trim() },
+      body: { to: recipient },
     }),
-    onSuccess: () => {
-      toast({ title: "Test email sent", description: `Delivery was submitted to ${testRecipient.trim()}.` });
-      refreshAll();
+    onSuccess: (_result, recipient) => {
+      toast({ title: "Test email accepted", description: `The email provider accepted delivery to ${recipient}.` });
     },
     onError: (error: Error) => toast({ title: "Test email failed", description: error.message, variant: "destructive" }),
+    onSettled: refreshAll,
   });
 
   const createCampaignMutation = useMutation({
@@ -229,6 +234,8 @@ export function EmailCenterPage() {
   });
 
   const status = statusQuery.data;
+  const smtpConfigured = status?.config.provider === "smtp";
+  const httpConfigured = status?.config.provider === "http_json";
   const deliveries = deliveriesQuery.data?.deliveries || [];
   const deliveryPagination = deliveriesQuery.data?.pagination;
   const campaigns = campaignsQuery.data?.campaigns || [];
@@ -270,17 +277,24 @@ export function EmailCenterPage() {
             <div className="flex h-32 items-center justify-center"><Loader2 className="animate-spin text-blue-600" /></div>
           ) : status?.config ? (
             <>
-              <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <ConfigItem label="SMTP host" ok={status.config.hostConfigured} />
-                <ConfigItem label="SMTP user" ok={status.config.userConfigured} />
-                <ConfigItem label="SMTP password" ok={status.config.passwordConfigured} />
-                <ConfigItem label="Sender address" ok={status.config.fromConfigured} />
-              </div>
+              {(smtpConfigured || httpConfigured) && (
+                <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  {smtpConfigured && <>
+                    <ConfigItem label="SMTP host" ok={status.config.hostConfigured} />
+                    <ConfigItem label="SMTP user" ok={status.config.userConfigured} />
+                    <ConfigItem label="SMTP password" ok={status.config.passwordConfigured} />
+                  </>}
+                  {httpConfigured && <ConfigItem label="Email API endpoint" ok={status.config.endpointConfigured === true} />}
+                  <ConfigItem label="Sender address" ok={status.config.fromConfigured} />
+                </div>
+              )}
               <div className="grid gap-3 rounded-lg bg-slate-50 p-3 text-xs text-slate-600 sm:grid-cols-4">
                 <div><span className="block text-slate-400">Adapter</span><strong>{readable(status.config.provider)}</strong></div>
                 <div><span className="block text-slate-400">Configured label</span><strong>{readable(status.config.configuredProvider || status.config.provider)}</strong></div>
-                <div><span className="block text-slate-400">Port / security</span><strong>{status.config.port} · {status.config.secure ? "TLS" : status.config.requireTls ? "STARTTLS" : "Provider policy"}</strong></div>
-                <div><span className="block text-slate-400">Connection pool</span><strong>{status.config.pooled ? "Enabled" : "Disabled"}</strong></div>
+                {smtpConfigured && <>
+                  <div><span className="block text-slate-400">Port / security</span><strong>{status.config.port} · {status.config.secure ? "TLS" : status.config.requireTls ? "STARTTLS" : "Provider policy"}</strong></div>
+                  <div><span className="block text-slate-400">Connection pool</span><strong>{status.config.pooled ? "Enabled" : "Disabled"}</strong></div>
+                </>}
               </div>
             </>
           ) : null}
@@ -293,7 +307,7 @@ export function EmailCenterPage() {
                 <span className="mb-1 block text-xs font-medium text-slate-600">Test recipient</span>
                 <input type="email" value={testRecipient} onChange={(event) => setTestRecipient(event.target.value)} placeholder="you@yourdomain.com" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500" />
               </label>
-              <button onClick={() => testMutation.mutate()} disabled={testMutation.isPending || !/^\S+@\S+\.\S+$/.test(testRecipient.trim())} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">
+              <button onClick={() => testMutation.mutate(testRecipient.trim())} disabled={testMutation.isPending || !/^\S+@\S+\.\S+$/.test(testRecipient.trim())} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">
                 {testMutation.isPending ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />} Send test
               </button>
             </div>
@@ -303,14 +317,14 @@ export function EmailCenterPage() {
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex items-center gap-3"><div className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600"><Mail size={20} /></div><div><h2 className="font-semibold text-slate-900">Delivery summary</h2><p className="text-xs text-slate-500">All recorded email attempts</p></div></div>
           <div className="mt-4 grid grid-cols-2 gap-3">
-            <div className="rounded-lg bg-slate-50 p-3"><p className="text-xs text-slate-500">Total</p><p className="text-2xl font-bold text-slate-900">{totalDeliveries}</p></div>
-            <div className="rounded-lg bg-emerald-50 p-3"><p className="text-xs text-emerald-700">Sent</p><p className="text-2xl font-bold text-emerald-700">{status?.deliveryCounts?.sent || 0}</p></div>
-            <div className="rounded-lg bg-blue-50 p-3"><p className="text-xs text-blue-700">Queued</p><p className="text-2xl font-bold text-blue-700">{(status?.deliveryCounts?.queued || 0) + (status?.deliveryCounts?.retrying || 0)}</p></div>
-            <div className="rounded-lg bg-red-50 p-3"><p className="text-xs text-red-700">Failed</p><p className="text-2xl font-bold text-red-700">{status?.deliveryCounts?.failed || 0}</p></div>
+            <div className="rounded-lg bg-slate-50 p-3"><p className="text-xs text-slate-500">Total</p><p className="text-2xl font-bold text-slate-900">{status ? totalDeliveries : "—"}</p></div>
+            <div className="rounded-lg bg-emerald-50 p-3"><p className="text-xs text-emerald-700">Sent</p><p className="text-2xl font-bold text-emerald-700">{status ? status.deliveryCounts.sent ?? 0 : "—"}</p></div>
+            <div className="rounded-lg bg-blue-50 p-3"><p className="text-xs text-blue-700">Queued</p><p className="text-2xl font-bold text-blue-700">{status ? (status.deliveryCounts.queued ?? 0) + (status.deliveryCounts.retrying ?? 0) : "—"}</p></div>
+            <div className="rounded-lg bg-red-50 p-3"><p className="text-xs text-red-700">Failed</p><p className="text-2xl font-bold text-red-700">{status ? status.deliveryCounts.failed ?? 0 : "—"}</p></div>
           </div>
           <div className="mt-4 rounded-lg border border-slate-100 p-3 text-xs text-slate-600">
-            <div className="flex justify-between"><span>Campaign delivery</span><strong>{status?.marketingEnabled ? "Enabled" : "Disabled"}</strong></div>
-            <div className="mt-2 flex justify-between"><span>Recipient safety cap</span><strong>{status?.marketingMaxRecipients || 0}</strong></div>
+            <div className="flex justify-between"><span>Campaign delivery</span><strong>{status ? (status.marketingEnabled ? "Enabled" : "Disabled") : "—"}</strong></div>
+            <div className="mt-2 flex justify-between"><span>Recipient safety cap</span><strong>{status?.marketingMaxRecipients ?? "—"}</strong></div>
           </div>
         </section>
       </div>
