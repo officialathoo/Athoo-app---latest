@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { buildHttpHeaders } from "../src/integrations/httpJsonAdapter.ts";
+import { buildHttpHeaders, classifyHttpAuthRejection } from "../src/integrations/httpJsonAdapter.ts";
 
 const read = (relativePath: string) =>
   fs.readFileSync(new URL(`../../${relativePath}`, import.meta.url), "utf8");
@@ -106,6 +106,14 @@ test("HTTP providers send one correctly separated Authorization credential", (t)
   process.env.ATHOO_TEST_AUTH_HEADER = "X-API-Key";
   process.env.ATHOO_TEST_AUTH_PREFIX = "account:";
   assert.equal(new Headers(buildHttpHeaders(options)).get("X-API-Key"), "account:test-token");
+});
+
+test("HTTP email authentication diagnostics return fixed categories without provider text", () => {
+  assert.equal(classifyHttpAuthRejection('{"code":"unauthorized","message":"Key not found"}'), "credential_rejected");
+  assert.equal(classifyHttpAuthRejection('{"code":"unauthorized","message":"Your IP address 192.0.2.1 is not authorized"}'), "ip_not_authorized");
+  assert.equal(classifyHttpAuthRejection('{"message":"Access denied for resource account"}'), "permission_denied");
+  assert.equal(classifyHttpAuthRejection('{"message":"Private provider text and request data"}'), "unknown");
+  assert.equal(classifyHttpAuthRejection("<html>Unauthorized</html>"), "unknown");
 });
 
 test("email challenges use HMAC hashes, cooldown, expiry, and bounded attempts", () => {
