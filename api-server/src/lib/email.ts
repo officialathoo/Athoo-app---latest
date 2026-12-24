@@ -4,7 +4,7 @@ import SMTPTransport from "nodemailer/lib/smtp-transport";
 import { getRuntimeCommunicationOverrides, runtimeProviderValue } from "./communicationRuntime";
 import {
   buildHttpHeaders,
-  classifyHttpAuthRejection,
+  getHttpAuthRejection,
   envInteger,
   envValue,
   fetchWithTimeout,
@@ -260,12 +260,15 @@ async function sendHttpJsonEmail(args: SendEmailArgs): Promise<SendEmailResult> 
     }, config.timeoutMs);
     const text = await response.text();
     if (!response.ok) {
-      const authRejected = response.status === 401 || response.status === 403;
+      const authRejection = response.status === 401 || response.status === 403
+        ? getHttpAuthRejection(text)
+        : undefined;
       logger.warn({
         status: response.status,
         provider: "http_json",
-        ...(authRejected ? {
-          authRejection: classifyHttpAuthRejection(text),
+        ...(authRejection ? {
+          authRejection: authRejection.reason,
+          rejectedIp: authRejection.rejectedIp,
           authHeaderPresent: Object.keys(headers).some((key) =>
             key.toLowerCase() === envValue("EMAIL_HTTP_AUTH_HEADER").toLowerCase()),
           authPrefixConfigured: Boolean(envValue("EMAIL_HTTP_AUTH_PREFIX")),
