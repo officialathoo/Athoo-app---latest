@@ -30,6 +30,7 @@ const PAGE_TITLES: Record<string, [string, string]> = {
   "/categories": ["Service Categories", "Configure available service types and categories"],
   "/plans": ["Premium Plans", "Define subscription plans for customers and providers"],
   "/emergency-contacts": ["Emergency Contacts", "Manage emergency contact numbers shown in the app"],
+  "/push-notifications": ["Push Notifications", "Send notifications and review recent sends"],
   "/notification-templates": ["Notification Templates", "Edit automated push, SMS, and email message templates"],
   "/email-center": ["Email Delivery Center", "Configure, test, audit, and manage portable email delivery"],
   "/reports": ["Reports & Analytics", "Platform-wide performance metrics and CSV exports"],
@@ -68,28 +69,27 @@ export function Header({ pathname }: HeaderProps) {
   const [results, setResults] = useState<SearchResults>(EMPTY_RESULTS);
   const [loading, setLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Debounced search
   useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
     if (query.trim().length < 2) {
       setResults(EMPTY_RESULTS);
       setLoading(false);
       return;
     }
     setLoading(true);
-    debounceRef.current = setTimeout(async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
       try {
-        const data = await api<{ results: SearchResults }>(`/api/admin/search`, { params: { q: query.trim() } });
-        setResults(data.results || EMPTY_RESULTS);
+        const data = await api<{ results: SearchResults }>(`/api/admin/search`, { params: { q: query.trim() }, signal: controller.signal });
+        if (!controller.signal.aborted) setResults(data.results || EMPTY_RESULTS);
       } catch {
-        setResults(EMPTY_RESULTS);
+        if (!controller.signal.aborted) setResults(EMPTY_RESULTS);
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     }, 250);
-    return () => { if (debounceRef.current) clearTimeout(debounceRef.current); };
+    return () => { clearTimeout(timer); controller.abort(); };
   }, [query]);
 
   // Keyboard shortcut: Ctrl/Cmd+K
@@ -193,27 +193,27 @@ export function Header({ pathname }: HeaderProps) {
                     </button>
                   )} />
                   <ResultGroup icon={<MessageSquare size={14} />} label="Offers / Negotiations" items={results.negotiations} render={(n: any) => (
-                    <div key={n.id} className="px-4 py-2.5 hover:bg-slate-50">
+                    <button key={n.id} onClick={() => go(`/negotiations?focus=${encodeURIComponent(n.id)}`)} className="w-full text-left px-4 py-2.5 hover:bg-slate-50">
                       <p className="text-sm font-medium text-slate-800 truncate">{n.service || "(no service)"} · {n.status}</p>
                       <p className="text-xs text-slate-500 truncate">Customer offer: Rs. {n.customerOffer ?? "—"} · Provider counter: Rs. {n.providerCounter ?? "—"}</p>
                       <p className="text-[10px] text-slate-400 font-mono mt-0.5">{n.id}</p>
-                    </div>
+                    </button>
                   )} />
                   <ResultGroup icon={<Receipt size={14} />} label="Invoices" items={results.invoices} render={(i: any) => (
-                    <div key={i.id} className="px-4 py-2.5 hover:bg-slate-50">
+                    <button key={i.id} onClick={() => go(`/invoices?q=${encodeURIComponent(i.invoiceNumber)}`)} className="w-full text-left px-4 py-2.5 hover:bg-slate-50">
                       <p className="text-sm font-medium text-slate-800">Rs. {i.totalAmount ?? "—"} · {i.status}</p>
                       <p className="text-[10px] text-slate-400 font-mono mt-0.5">{i.id}</p>
-                    </div>
+                    </button>
                   )} />
                   <ResultGroup icon={<Bell size={14} />} label="Notifications" items={results.notifications} render={(n: any) => (
-                    <div key={n.id} className="px-4 py-2.5 hover:bg-slate-50">
+                    <button key={n.id} onClick={() => go(`/users/${encodeURIComponent(n.userId)}/activity?notification=${encodeURIComponent(n.id)}`)} className="w-full text-left px-4 py-2.5 hover:bg-slate-50">
                       <p className="text-sm font-medium text-slate-800 truncate">{n.title}</p>
                       <p className="text-xs text-slate-500 truncate">{n.body}</p>
                       <p className="text-[10px] text-slate-400 font-mono mt-0.5">{n.id} · {n.type}</p>
-                    </div>
+                    </button>
                   )} />
                   <ResultGroup icon={<FileText size={14} />} label="Complaints / Tickets" items={results.complaints} render={(c: any) => (
-                    <button key={c.id} onClick={() => go(`/complaints`)} className="w-full text-left px-4 py-2.5 hover:bg-slate-50">
+                    <button key={c.id} onClick={() => go(`/complaints?focus=${encodeURIComponent(c.id)}`)} className="w-full text-left px-4 py-2.5 hover:bg-slate-50">
                       <p className="text-sm font-medium text-slate-800 truncate">{c.subject || "(no subject)"}</p>
                       <p className="text-xs text-slate-500 truncate">{c.message}</p>
                       <p className="text-[10px] text-slate-400 font-mono mt-0.5">{c.id} · {c.status}</p>

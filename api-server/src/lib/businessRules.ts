@@ -1,13 +1,26 @@
-import { and, eq, inArray, ne, or } from "drizzle-orm";
+import { providerCommissionLimit } from "../domain/commissionDeadline";
+import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { db } from "@workspace/db";
-import { bookingsTable, broadcastRequestsTable, negotiationsTable } from "@workspace/db/schema";
+import { bookingsTable, broadcastRequestsTable, negotiationsTable, usersTable } from "@workspace/db/schema";
+
+import { bookingBlocksTime, parseScheduledDateTime, type BookingSlot } from "../domain/booking-schedule";
+import { getPlatformSettings, type PlatformSettings } from "./admin";
+import { getProviderSchedules, providerScheduleAllows, scheduleAllowsSlot } from "./providerAvailability";
+
+export const CONFIRMED_BOOKING_STATUSES = ["accepted", "on_the_way", "arrived", "started", "in_progress"] as const;
+
+export async function lockActiveWorkSubjects(tx: Pick<typeof db, "execute">, ...subjectIds: string[]) {
+  for (const id of [...new Set(subjectIds)].sort()) {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`active-work:${id}`}, 0))`);
+  }
+}
 
 export const ACTIVE_BOOKING_STATUSES = ["pending", "accepted", "on_the_way", "arrived", "started", "in_progress"] as const;
 export const ACTIVE_NEGOTIATION_STATUSES = ["customer_offer", "provider_counter"] as const;
 
 export type ActiveWorkBlock = {
   blocked: boolean;
-  code?: "ACTIVE_BOOKING" | "ACTIVE_BROADCAST" | "ACTIVE_NEGOTIATION";
+  code?: "ACTIVE_BOOKING" | "ACTIVE_BROADCAST" | "ACTIVE_NEGOTIATION" | "OUTSIDE_WORKING_HOURS" | "COMMISSION_PAYMENT_REQUIRED";
   message?: string;
   entityId?: string;
 };
@@ -30,9 +43,12 @@ function activeNegotiationStatusWhere() {
   );
 }
 
-export async function getCustomerActiveWorkBlock(customerId: string): Promise<ActiveWorkBlock> {
-  const activeBooking = await db.query.bookingsTable.findFirst({
-    where: and(eq(bookingsTable.customerId, customerId), activeBookingStatusWhere()),
+type ActiveWorkReader = Pick<typeof db, "query">;
+
+export async function getCustomerActiveWorkBlock(customerId: string, reader: ActiveWorkReader = db, excludeBookingId?: string): Promise<ActiveWorkBlock> {
+  const activeBooking = await reader.query.bookingsTable.findFirst({
+    where: and(eq(bookingsTable.customerId, customerId), activeBookingStatusWhere(),
+      excludeBookingId ? ne(bookingsTable.id, excludeBookingId) : undefined),
   });
   if (activeBooking) {
     return {
@@ -43,7 +59,7 @@ export async function getCustomerActiveWorkBlock(customerId: string): Promise<Ac
     };
   }
 
-  const activeBroadcast = await db.query.broadcastRequestsTable.findFirst({
+  const activeBroadcast = await reader.query.broadcastRequestsTable.findFirst({
     where: and(eq(broadcastRequestsTable.customerId, customerId), eq(broadcastRequestsTable.status, "open")),
   });
   if (activeBroadcast) {
@@ -55,7 +71,7 @@ export async function getCustomerActiveWorkBlock(customerId: string): Promise<Ac
     };
   }
 
-  const activeNegotiation = await db.query.negotiationsTable.findFirst({
+  const activeNegotiation = await reader.query.negotiationsTable.findFirst({
     where: and(eq(negotiationsTable.customerId, customerId), activeNegotiationStatusWhere()),
   });
   if (activeNegotiation) {
@@ -70,26 +86,45 @@ export async function getCustomerActiveWorkBlock(customerId: string): Promise<Ac
   return { blocked: false };
 }
 
-export async function getProviderActiveWorkBlock(providerId: string, opts: { excludeBookingId?: string } = {}): Promise<ActiveWorkBlock> {
-  const bookingWhere = opts.excludeBookingId
-    ? and(
-        eq(bookingsTable.providerId, providerId),
-        ne(bookingsTable.id, opts.excludeBookingId),
-        activeBookingStatusWhere(),
-      )
-    : and(eq(bookingsTable.providerId, providerId), activeBookingStatusWhere());
-
-  const activeBooking = await db.query.bookingsTable.findFirst({ where: bookingWhere });
+export async function getProviderActiveWorkBlock(
+  providerId: string,
+  opts: { excludeBookingId?: string; slot?: BookingSlot } = {},
+  reader: ActiveWorkReader = db,
+): Promise<ActiveWorkBlock> {
+  const now = Date.now();
+  const requestedAt = opts.slot
+    ? parseScheduledDateTime(opts.slot.scheduledDate, opts.slot.scheduledTime)?.getTime() : now;
+  if (requestedAt === undefined || (opts.slot &&
+      !await providerScheduleAllows(providerId, opts.slot.scheduledDate, opts.slot.scheduledTime, reader))) {
+    return { blocked: true, code: "OUTSIDE_WORKING_HOURS", message: "This time is outside the provider’s working hours." };
+  }
+  const policy = await getPlatformSettings({ fresh: true, reader });
+  const provider = await reader.query.usersTable.findFirst({
+    columns: { pendingCommission: true, commissionLimit: true },
+    where: eq(usersTable.id, providerId),
+  });
+  if (provider && Number(provider.pendingCommission) >= providerCommissionLimit(provider, policy, now)) {
+    return { blocked: true, code: "COMMISSION_PAYMENT_REQUIRED", message: "Pay your outstanding commission before accepting more jobs." };
+  }
+  const confirmed = await reader.query.bookingsTable.findMany({
+    columns: { id: true, publicId: true, scheduledDate: true, scheduledTime: true, status: true },
+    where: and(
+      eq(bookingsTable.providerId, providerId),
+      inArray(bookingsTable.status, [...CONFIRMED_BOOKING_STATUSES]),
+      opts.excludeBookingId ? ne(bookingsTable.id, opts.excludeBookingId) : undefined,
+    ),
+  });
+  const activeBooking = confirmed.find(booking => bookingBlocksTime(booking, requestedAt, policy, now));
   if (activeBooking) {
     return {
       blocked: true,
       code: "ACTIVE_BOOKING",
       entityId: activeBooking.id,
-      message: `You are currently busy on job #${String(activeBooking.publicId || activeBooking.id).slice(-10)}. Complete this job before accepting new work.`,
+      message: `You are currently busy on job #${String(activeBooking.publicId || activeBooking.id).slice(-10)}. Choose a time outside this booking’s availability window.`,
     };
   }
 
-  const activeNegotiation = await db.query.negotiationsTable.findFirst({
+  const activeNegotiation = await reader.query.negotiationsTable.findFirst({
     where: and(eq(negotiationsTable.providerId, providerId), activeNegotiationStatusWhere()),
   });
   if (activeNegotiation) {
@@ -104,24 +139,58 @@ export async function getProviderActiveWorkBlock(providerId: string, opts: { exc
   return { blocked: false };
 }
 
-export async function getBusyProviderIds(providerIds: string[]): Promise<Set<string>> {
+/** Upper bound for one IN(...) clause so arbitrary id lists never produce unbounded queries. */
+const BUSY_CHECK_CHUNK_SIZE = 500;
+
+export async function getBusyProviderIds(
+  providerIds: string[],
+  slot?: BookingSlot,
+  settings?: PlatformSettings,
+): Promise<Set<string>> {
   const uniqueProviderIds = [...new Set(providerIds.filter(Boolean))];
   if (uniqueProviderIds.length === 0) return new Set();
 
-  const [activeBookings, activeNegotiations] = await Promise.all([
-    db
-      .select({ providerId: bookingsTable.providerId })
-      .from(bookingsTable)
-      .where(and(inArray(bookingsTable.providerId, uniqueProviderIds), activeBookingStatusWhere())),
-    db
-      .select({ providerId: negotiationsTable.providerId })
-      .from(negotiationsTable)
-      .where(and(inArray(negotiationsTable.providerId, uniqueProviderIds), activeNegotiationStatusWhere())),
+  const chunks: string[][] = [];
+  for (let index = 0; index < uniqueProviderIds.length; index += BUSY_CHECK_CHUNK_SIZE) {
+    chunks.push(uniqueProviderIds.slice(index, index + BUSY_CHECK_CHUNK_SIZE));
+  }
+
+  const now = Date.now();
+  const requestedAt = slot ? parseScheduledDateTime(slot.scheduledDate, slot.scheduledTime)?.getTime() : now;
+  if (requestedAt === undefined) return new Set(uniqueProviderIds);
+  const [activeBookingChunks, activeNegotiationChunks, policy, schedules, providerBalances] = await Promise.all([
+    Promise.all(
+      chunks.map((chunk) =>
+        db
+          .select({ providerId: bookingsTable.providerId, scheduledDate: bookingsTable.scheduledDate, scheduledTime: bookingsTable.scheduledTime, status: bookingsTable.status })
+          .from(bookingsTable)
+          .where(and(inArray(bookingsTable.providerId, chunk), inArray(bookingsTable.status, [...CONFIRMED_BOOKING_STATUSES]))),
+      ),
+    ),
+    Promise.all(
+      chunks.map((chunk) =>
+        db
+          .select({ providerId: negotiationsTable.providerId })
+          .from(negotiationsTable)
+          .where(and(inArray(negotiationsTable.providerId, chunk), activeNegotiationStatusWhere())),
+      ),
+    ),
+    settings ?? getPlatformSettings({ fresh: true }),
+    slot ? Promise.all(chunks.map(getProviderSchedules)) : [],
+    Promise.all(chunks.map(chunk => db.select({
+      id: usersTable.id, pendingCommission: usersTable.pendingCommission, commissionLimit: usersTable.commissionLimit,
+    }).from(usersTable).where(inArray(usersTable.id, chunk)))),
   ]);
 
+  const outsideWorkingHours = slot ? schedules.flatMap(scheduleMap => [...scheduleMap.entries()]
+    .filter(([, schedule]) => !scheduleAllowsSlot(schedule, slot.scheduledDate, slot.scheduledTime))
+    .map(([providerId]) => providerId)) : [];
   return new Set([
-    ...activeBookings.map((row) => row.providerId),
-    ...activeNegotiations.map((row) => row.providerId),
+    ...outsideWorkingHours,
+    ...providerBalances.flat().filter(provider => Number(provider.pendingCommission) >= providerCommissionLimit(provider, policy, now))
+      .map(provider => provider.id),
+    ...activeBookingChunks.flat().filter(row => bookingBlocksTime(row, requestedAt, policy, now)).map(row => row.providerId),
+    ...activeNegotiationChunks.flat().map((row) => row.providerId),
   ]);
 }
 

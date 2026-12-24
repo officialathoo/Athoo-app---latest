@@ -21,6 +21,7 @@ import { useFocusEffect } from "expo-router";
 import { AnimatedCard } from "@/components/ui/AnimatedCard";
 import { ProviderCard } from "@/components/ui/ProviderCard";
 import { ServiceCard } from "@/components/ui/ServiceCard";
+import { PrivateImage } from "@/services/storage";
 import { useAuth } from "@/context/AuthContext";
 import { useLang } from "@/context/LanguageContext";
 import { useNotifications } from "@/context/NotificationContext";
@@ -29,14 +30,16 @@ import { Provider } from "@/data/services";
 import { useCategories } from "@/context/CategoriesContext";
 import { api, realtime } from "@/services/api";
 import { openSafeActionLink } from "@/services/safeLinks";
-import { AppText, CustomerHomeSkeleton } from "@/components/design";
+import { CustomerHomeSkeleton } from "@/components/design";
 import { useTheme } from "@/context/ThemeContext";
 import type { AthooTheme } from "@/design/theme";
+import { redesign } from "@/design/redesign";
 
 type ApiBanner = {
   id: string;
   title: string;
   subtitle?: string | null;
+  imageUrl?: string | null;
   bgColorFrom: string;
   bgColorTo: string;
   iconName: string;
@@ -77,8 +80,11 @@ const SHOWN_ANNOUNCEMENTS_KEY = "shown_announcements";
 let customerHomeLoadedThisSession = false;
 let customerHomeLastLoadedAt = 0;
 const HOME_BACKGROUND_REFRESH_MS = 60_000;
+// Matches the maximum Top Rated provider count accepted by Admin Home settings.
+const HOME_PROVIDER_FETCH_LIMIT = 12;
 
 const HOME_CONTENT_CACHE_KEY = "athoo.admin.home.content.cache.v2";
+let homeContentWrite = Promise.resolve();
 
 
 export default function HomeScreen() {
@@ -93,10 +99,9 @@ export default function HomeScreen() {
 
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
-  const scrollY = useRef(new Animated.Value(0)).current;
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const [topProviders, setTopProviders] = useState<Provider[]>([]);
-  const [platformStats, setPlatformStats] = useState({ providerCount: 50, categoryCount: 12, avgRating: 4.8 });
+  const [platformStats, setPlatformStats] = useState<{ providerCount: number; categoryCount: number; avgRating: number } | null>(null);
   const [apiBanners, setApiBanners] = useState<ApiBanner[]>([]);
   const [announcement, setAnnouncement] = useState<AppAnnouncement | null>(null);
   const [showAnnouncement, setShowAnnouncement] = useState(false);
@@ -106,7 +111,6 @@ export default function HomeScreen() {
   const homeRequestInFlightRef = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   const [homeError, setHomeError] = useState<string | null>(null);
-  const [bannersStatus, setBannersStatus] = useState<"idle" | "success" | "error">("idle");
   const [homeConfig, setHomeConfig] = useState<HomeConfig>(DEFAULT_HOME_CONFIG);
   const [emergencyContacts, setEmergencyContacts] = useState<Array<{ id: string; name: string; number: string; description?: string | null; icon: string; sortOrder: number }>>([]);
 
@@ -116,32 +120,37 @@ export default function HomeScreen() {
       if (!active || !raw) return;
       const cached = JSON.parse(raw);
       if (cached.homeConfig) setHomeConfig({ ...DEFAULT_HOME_CONFIG, ...cached.homeConfig });
-      if (Array.isArray(cached.banners)) { setApiBanners(cached.banners); setBannersStatus("success"); }
-      if (Array.isArray(cached.providers)) setTopProviders(cached.providers);
+      if (Array.isArray(cached.banners)) setApiBanners(cached.banners);
+      if (Array.isArray(cached.providers)) {
+        setTopProviders(cached.providers);
+        setHomeLoading(false);
+      }
       if (cached.platformStats) setPlatformStats(cached.platformStats);
       if (Array.isArray(cached.emergencyContacts)) setEmergencyContacts(cached.emergencyContacts);
     }).catch(() => {});
     return () => { active = false; };
   }, []);
 
-  const cacheHomePart = useCallback(async (part: Record<string, unknown>) => {
-    try {
+  const cacheHomePart = useCallback((part: Record<string, unknown>) => {
+    homeContentWrite = homeContentWrite.then(async () => {
       const currentRaw = await AsyncStorage.getItem(HOME_CONTENT_CACHE_KEY);
       const current = currentRaw ? JSON.parse(currentRaw) : {};
       await AsyncStorage.setItem(HOME_CONTENT_CACHE_KEY, JSON.stringify({ ...current, ...part, cachedAt: Date.now() }));
-    } catch {}
+    }).catch(() => undefined);
   }, []);
 
-  useEffect(() => {
+  const hasActiveBroadcast = activeBroadcasts.length > 0;
+  useFocusEffect(useCallback(() => {
+    if (!hasActiveBroadcast) return;
     const loop = Animated.loop(
       Animated.sequence([
-        Animated.timing(pulseAnim, { toValue: 0.3, duration: 700, useNativeDriver: true, easing: Easing.inOut(Easing.ease) }),
-        Animated.timing(pulseAnim, { toValue: 1, duration: 700, useNativeDriver: true, easing: Easing.inOut(Easing.ease) }),
+        Animated.timing(pulseAnim, { toValue: 0.3, duration: 700, useNativeDriver: true, isInteraction: false, easing: Easing.inOut(Easing.ease) }),
+        Animated.timing(pulseAnim, { toValue: 1, duration: 700, useNativeDriver: true, isInteraction: false, easing: Easing.inOut(Easing.ease) }),
       ])
     );
     loop.start();
     return () => loop.stop();
-  }, [pulseAnim]);
+  }, [hasActiveBroadcast, pulseAnim]));
 
   useEffect(() => {
     api.getAnnouncements("customer")
@@ -207,33 +216,35 @@ export default function HomeScreen() {
     if (mode !== "background") setHomeError(null);
 
     try {
+      const cacheUpdate: Record<string, unknown> = {};
       const results = await Promise.allSettled([
-      api.getCustomerHomeConfig().then((res) => { const next = { ...DEFAULT_HOME_CONFIG, ...res.config }; setHomeConfig(next); void cacheHomePart({ homeConfig: next }); }),
-      api.getMarketingBanners("customer").then((res) => {
-        const next = Array.isArray(res.banners) ? res.banners : [];
-        setApiBanners(next);
-        setBannersStatus("success");
-        void cacheHomePart({ banners: next });
-      }).catch((error) => {
-        setBannersStatus("error");
-        throw error;
-      }),
-      api.getProviders().then((res) => { const next = res.providers as Provider[]; setTopProviders(next); void cacheHomePart({ providers: next }); }),
-      api.getPlatformStats().then((data) => {
-        const next = { providerCount: data.providerCount || 0, categoryCount: data.categoryCount || 0, avgRating: data.avgRating || 0 };
-        setPlatformStats(next);
-        void cacheHomePart({ platformStats: next });
-      }),
-      api.getEmergencyContacts().then((res) => {
-        const next = Array.isArray(res.contacts) ? res.contacts : [];
-        setEmergencyContacts(next);
-        void cacheHomePart({ emergencyContacts: next });
-      }),
-      api.getBroadcastRequests({ status: "open" }).then((res) =>
-        setActiveBroadcasts((res.requests || []).filter((request: any) => request.status === "open"))
-      ),
-    ]);
+        api.getCustomerHomeConfig().then((res) => { const next = { ...DEFAULT_HOME_CONFIG, ...res.config }; setHomeConfig(next); cacheUpdate.homeConfig = next; }),
+        api.getMarketingBanners("customer").then((res) => {
+          const next = Array.isArray(res.banners) ? res.banners : [];
+          setApiBanners(next);
+          cacheUpdate.banners = next;
+        }),
+        api.getProviders(undefined, { limit: HOME_PROVIDER_FETCH_LIMIT, sort: "top" }).then((res) => {
+          const next = res.providers as Provider[];
+          setTopProviders(next);
+          cacheUpdate.providers = next;
+        }).finally(() => setHomeLoading(false)),
+        api.getPlatformStats().then((data) => {
+          const next = { providerCount: data.providerCount || 0, categoryCount: data.categoryCount || 0, avgRating: data.avgRating || 0 };
+          setPlatformStats(next);
+          cacheUpdate.platformStats = next;
+        }),
+        api.getEmergencyContacts().then((res) => {
+          const next = Array.isArray(res.contacts) ? res.contacts : [];
+          setEmergencyContacts(next);
+          cacheUpdate.emergencyContacts = next;
+        }),
+        api.getBroadcastRequests({ status: "open" }).then((res) =>
+          setActiveBroadcasts((res.requests || []).filter((request: any) => request.status === "open"))
+        ),
+      ]);
 
+      if (Object.keys(cacheUpdate).length > 0) void cacheHomePart(cacheUpdate);
       const failures = results.filter((result) => result.status === "rejected").length;
       if (failures >= 3 && mode !== "background") {
         setHomeError("Some home content could not be refreshed. Pull down or tap retry.");
@@ -283,13 +294,13 @@ export default function HomeScreen() {
   return (
     <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
 
-      <Animated.View style={[styles.header, { paddingTop: topPad + 10, backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
+      <View style={[styles.header, { paddingTop: topPad + 10, backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
         <View style={styles.headerTop}>
-          <View>
-            <Text style={[styles.greeting, localizedText, { color: theme.colors.text }]}>{tr("Hello, {{name}} 👋", { name: firstName })}</Text>
+          <View style={styles.headerIdentity}>
+            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={[styles.greeting, localizedText, { color: theme.colors.text }]}>{tr("Hello, {{name}} 👋", { name: firstName })}</Text>
             <View style={styles.locationRow}>
               <Icon name="map-pin" size={13} color={theme.colors.secondary} />
-              <Text style={[styles.location, { color: theme.colors.textSecondary }]}>{locationLabel}</Text>
+              <Text numberOfLines={1} style={[styles.location, { color: theme.colors.textSecondary }]}>{locationLabel}</Text>
             </View>
           </View>
 
@@ -320,9 +331,9 @@ export default function HomeScreen() {
             <Icon name="sliders" size={15} color={theme.colors.primary} />
           </View>
         </Pressable>
-      </Animated.View>
+      </View>
 
-      <Animated.ScrollView
+      <ScrollView
         style={styles.scroll}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 80 }]}
@@ -333,11 +344,7 @@ export default function HomeScreen() {
             tintColor={theme.colors.primary}
           />
         }
-        onScroll={Animated.event(
-          [{ nativeEvent: { contentOffset: { y: scrollY } } }],
-          { useNativeDriver: false }
-        )}
-        scrollEventThrottle={16}
+
       >
         {homeLoading ? (
           <View style={styles.initialSkeletonWrap}>
@@ -355,7 +362,7 @@ export default function HomeScreen() {
           </View>
         ) : null}
         {displayBanners.length > 0 ? (
-        <AnimatedCard delay={80}>
+        <View>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -391,18 +398,18 @@ export default function HomeScreen() {
                       <Icon name="arrow-right" size={12} color={theme.colors.onBrand} />
                     </View>
                   </View>
-                  <View style={styles.bannerIconCircle}>
-                    <Icon
-                      name={(b.iconName || "star") as any}
-                      size={50}
-                      color="rgba(255,255,255,0.25)"
+                  <View style={styles.bannerMedia}>
+                    <PrivateImage
+                      objectPath={b.imageUrl}
+                      style={styles.bannerImage}
+                      fallback={<Icon name={(b.iconName || "star") as any} size={38} color={theme.colors.onBrand} />}
                     />
                   </View>
                 </LinearGradient>
               </Pressable>
             ))}
           </ScrollView>
-        </AnimatedCard>
+        </View>
         ) : null}
 
         {/* Active Broadcast Live Banner */}
@@ -453,7 +460,7 @@ export default function HomeScreen() {
 
         {/* InDrive-style Broadcast Banner */}
         {homeConfig.showBroadcastCta ? (
-        <AnimatedCard delay={120}>
+        <View>
           <Pressable
             style={styles.broadcastCTA}
             onPress={() => router.push("/(customer)/book-service" as any)}
@@ -475,10 +482,10 @@ export default function HomeScreen() {
               </View>
             </LinearGradient>
           </Pressable>
-        </AnimatedCard>
+        </View>
         ) : null}
 
-        <AnimatedCard delay={150}>
+        <View>
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
               <Text style={[styles.sectionTitle, { color: theme.colors.text }, isUrdu && styles.urduText]}>
@@ -490,8 +497,7 @@ export default function HomeScreen() {
                 </Text>
               </Pressable>
             </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <View style={styles.servicesRow}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.servicesRow}>
                 {displayCategories.map((s) => (
                   <ServiceCard
                     key={s.id}
@@ -504,20 +510,19 @@ export default function HomeScreen() {
                     }
                   />
                 ))}
-              </View>
             </ScrollView>
           </View>
-        </AnimatedCard>
+        </View>
 
-        {homeConfig.showPlatformStats ? (
-        <AnimatedCard delay={220}>
+        {homeConfig.showPlatformStats && platformStats ? (
+        <View>
           <View style={styles.section}>
             <View style={styles.statsRow}>
               <View style={[styles.statCard, { backgroundColor: theme.colors.surfaceAlt }]}>
                 <Text style={[styles.statValue, { color: theme.colors.primary }]}>
                   {platformStats.providerCount}+
                 </Text>
-                <Text style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
+                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
                   {t.workers}
                 </Text>
               </View>
@@ -525,7 +530,7 @@ export default function HomeScreen() {
                 <Text style={[styles.statValue, { color: theme.colors.secondary }]}>
                   {platformStats.categoryCount}
                 </Text>
-                <Text style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
+                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
                   {t.services}
                 </Text>
               </View>
@@ -533,17 +538,17 @@ export default function HomeScreen() {
                 <Text style={[styles.statValue, { color: theme.colors.success }]}>
                   {platformStats.avgRating}★
                 </Text>
-                <Text style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
+                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={[styles.statLabel, { color: theme.colors.textSecondary }, isUrdu && styles.urduText]}>
                   {t.avgRating}
                 </Text>
               </View>
             </View>
           </View>
-        </AnimatedCard>
+        </View>
         ) : null}
 
         {homeConfig.showTopProviders && displayProviders.length > 0 ? (
-        <AnimatedCard delay={290}>
+        <View>
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
               <Text style={[styles.sectionTitle, { color: theme.colors.text }, isUrdu && styles.urduText]}>
@@ -562,9 +567,10 @@ export default function HomeScreen() {
                 </Text>
               </Pressable>
             </View>
-            {displayProviders.map((p, i) => (
-              <AnimatedCard key={p.id} delay={310 + i * 60}>
+            <View style={styles.providerList}>
+              {displayProviders.map((p) => (
                 <ProviderCard
+                  key={p.id}
                   provider={p}
                   onPress={() =>
                     router.push({
@@ -573,13 +579,13 @@ export default function HomeScreen() {
                     })
                   }
                 />
-              </AnimatedCard>
-            ))}
+              ))}
+            </View>
           </View>
-        </AnimatedCard>
+        </View>
         ) : null}
 
-        <AnimatedCard delay={500}>
+        <View>
           <Pressable
             style={styles.negotiateCard}
             onPress={() =>
@@ -620,7 +626,7 @@ export default function HomeScreen() {
               />
             </LinearGradient>
           </Pressable>
-        </AnimatedCard>
+        </View>
 
         {homeConfig.showEmergencyContacts ? emergencyContacts.map((ec, idx) => (
           <AnimatedCard key={ec.id} delay={560 + idx * 60}>
@@ -654,7 +660,7 @@ export default function HomeScreen() {
         )) : null}
           </>
         )}
-      </Animated.ScrollView>
+      </ScrollView>
 
       {/* Announcement Popup Modal */}
       <Modal
@@ -697,33 +703,32 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   container: { flex: 1, backgroundColor: theme.colors.background },
   header: {
     backgroundColor: theme.colors.surface,
-    paddingHorizontal: 20,
-    paddingBottom: 16,
-    shadowColor: theme.colors.text,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 12,
-    elevation: 4,
+    paddingHorizontal: redesign.layout.horizontalPadding,
+    paddingBottom: 14,
+    borderBottomWidth: redesign.visual.cardBorderWidth,
+    borderBottomColor: theme.colors.border,
+    ...theme.shadows.sm,
     zIndex: 10,
   },
   headerTop: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "flex-start",
-    marginBottom: 14,
+    marginBottom: 10,
   },
-  greeting: { fontSize: 20, fontWeight: "800", color: theme.colors.text },
+  headerIdentity: { flex: 1, minWidth: 0 },
+  greeting: { ...theme.typography.h2, color: theme.colors.text, letterSpacing: -0.35 },
   locationRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
     marginTop: 3,
   },
-  location: { fontSize: 12, color: theme.colors.textSecondary, fontWeight: "500" },
+  location: { ...theme.typography.caption, color: theme.colors.textSecondary, fontFamily: theme.typography.label.fontFamily },
   notifBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
+    width: redesign.control.iconButtonSize,
+    height: redesign.control.iconButtonSize,
+    borderRadius: theme.radius.md,
     backgroundColor: theme.colors.surfaceAlt,
     alignItems: "center",
     justifyContent: "center",
@@ -748,12 +753,12 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   searchBar: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: theme.colors.background,
-    borderRadius: 16,
+    backgroundColor: theme.colors.input,
+    borderRadius: theme.radius.md,
     paddingHorizontal: 12,
-    paddingVertical: 11,
+    minHeight: redesign.control.standardHeight,
     gap: 10,
-    borderWidth: 1.5,
+    borderWidth: redesign.visual.inputBorderWidth,
     borderColor: theme.colors.border,
   },
   searchIconBg: {
@@ -764,7 +769,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  searchPlaceholder: { flex: 1, fontSize: 14, color: theme.colors.textMuted },
+  searchPlaceholder: { flex: 1, ...theme.typography.body, color: theme.colors.textMuted },
   filterBtn: {
     width: 34,
     height: 34,
@@ -775,18 +780,19 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
   scroll: { flex: 1 },
   scrollContent: { paddingBottom: 100 },
-  bannerScroll: { paddingHorizontal: 20, paddingTop: 18 },
+  bannerScroll: { paddingHorizontal: redesign.layout.horizontalPadding, paddingTop: 16 },
   banner: {
-    width: 290,
-    height: 150,
-    borderRadius: 22,
-    marginRight: 14,
-    padding: 22,
+    width: 286,
+    minHeight: 138,
+    borderRadius: theme.radius.xl,
+    marginRight: 12,
+    padding: 18,
     flexDirection: "row",
+    gap: 12,
     overflow: "hidden",
   },
   bannerContent: { flex: 1, justifyContent: "space-between" },
-  bannerTitle: { fontSize: 19, fontWeight: "800", color: theme.colors.onBrand },
+  bannerTitle: { ...theme.typography.h2, color: theme.colors.onBrand, letterSpacing: -0.3 },
   bannerSubtitle: {
     fontSize: 12,
     color: "rgba(255,255,255,0.8)",
@@ -803,38 +809,43 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderRadius: 20,
   },
   bannerBtnText: { color: theme.colors.onBrand, fontSize: 12, fontWeight: "700" },
-  bannerIconCircle: { position: "absolute", right: 14, bottom: 12 },
-  section: { paddingHorizontal: 20, paddingTop: 22 },
+  bannerMedia: { width: 60, height: 60, borderRadius: theme.radius.md, overflow: "hidden", alignItems: "center", justifyContent: "center", alignSelf: "center", backgroundColor: "rgba(255,255,255,0.12)" },
+  bannerImage: { width: 60, height: 60 },
+  section: { paddingHorizontal: redesign.layout.horizontalPadding, paddingTop: redesign.layout.sectionGap, gap: 12 },
   sectionHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 14,
+    marginBottom: 10,
   },
-  sectionTitle: { fontSize: 18, fontWeight: "800", color: theme.colors.text },
-  seeAll: { fontSize: 13, fontWeight: "600", color: theme.colors.primary },
-  servicesRow: { flexDirection: "row", gap: 10, paddingRight: 20 },
-  statsRow: { flexDirection: "row", gap: 10 },
+  sectionTitle: { ...theme.typography.h3, color: theme.colors.text },
+  seeAll: { ...theme.typography.label, color: theme.colors.primary },
+  servicesRow: { flexDirection: "row", gap: 8, paddingEnd: 16, paddingVertical: 4 },
+  statsRow: { flexDirection: "row", gap: 8 },
   statCard: {
     flex: 1,
-    borderRadius: 16,
+    borderRadius: theme.radius.md,
     padding: 14,
     alignItems: "center",
     gap: 4,
+    borderWidth: redesign.visual.cardBorderWidth,
+    borderColor: theme.colors.border,
   },
-  statValue: { fontSize: 20, fontWeight: "800" },
-  statLabel: { fontSize: 11, fontWeight: "600", color: theme.colors.textSecondary },
+  statValue: { ...theme.typography.h3 },
+  statLabel: { ...theme.typography.caption, fontFamily: theme.typography.label.fontFamily, color: theme.colors.textSecondary },
+  providerList: { gap: 8 },
   negotiateCard: {
-    marginHorizontal: 20,
-    marginTop: 20,
-    borderRadius: 22,
+    marginHorizontal: redesign.layout.horizontalPadding,
+    marginTop: redesign.layout.sectionGap,
+    borderRadius: theme.radius.xl,
     overflow: "hidden",
+    ...theme.shadows.sm,
   },
   negotiateGrad: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    padding: 20,
+    padding: 16,
   },
   negotiateLeft: { flex: 1, gap: 6 },
   negotiateTitle: { fontSize: 17, fontWeight: "800", color: theme.colors.onBrand },
@@ -856,9 +867,10 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
   negotiateBtnText: { color: theme.colors.onBrand, fontSize: 12, fontWeight: "700" },
   emergencyCard: {
-    margin: 20,
-    backgroundColor: theme.colors.danger + "10",
-    borderRadius: 20,
+    marginHorizontal: redesign.layout.horizontalPadding,
+    marginTop: 14,
+    backgroundColor: theme.colors.dangerSoft,
+    borderRadius: theme.radius.xl,
     padding: 18,
     flexDirection: "row",
     alignItems: "center",
@@ -889,10 +901,10 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
   emergencyCallText: { fontSize: 13, fontWeight: "700", color: theme.colors.onBrand },
   homeErrorCard: {
-    marginHorizontal: 20,
-    marginTop: 12,
+    marginHorizontal: redesign.layout.horizontalPadding,
+    marginTop: 10,
     padding: 14,
-    borderRadius: 14,
+    borderRadius: theme.radius.md,
     borderWidth: 1,
     borderColor: theme.colors.danger + "35",
     backgroundColor: theme.colors.danger + "0D",
@@ -914,15 +926,11 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   activeBroadcastCard: {
-    marginHorizontal: 20,
-    marginTop: 8,
-    borderRadius: 18,
+    marginHorizontal: redesign.layout.horizontalPadding,
+    marginTop: 10,
+    borderRadius: theme.radius.xl,
     overflow: "hidden",
-    shadowColor: theme.colors.success,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 10,
-    elevation: 6,
+    ...theme.shadows.sm,
   },
   activeBroadcastGrad: {
     flexDirection: "row",
@@ -983,10 +991,11 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   broadcastCTA: {
-    marginHorizontal: 20,
-    marginTop: 8,
-    borderRadius: 20,
+    marginHorizontal: redesign.layout.horizontalPadding,
+    marginTop: 10,
+    borderRadius: theme.radius.xl,
     overflow: "hidden",
+    ...theme.shadows.sm,
   },
   broadcastGrad: {
     flexDirection: "row",
@@ -994,7 +1003,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     padding: 18,
     gap: 12,
   },
-  broadcastCTATitle: { fontSize: 17, fontWeight: "800", color: theme.colors.onBrand },
+  broadcastCTATitle: { fontSize: 16, fontWeight: "700", color: theme.colors.onBrand },
   broadcastCTASub: {
     fontSize: 12,
     color: "rgba(255,255,255,0.85)",
@@ -1002,8 +1011,8 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     marginTop: 4,
   },
   broadcastCTAArrow: {
-    width: 48,
-    height: 48,
+    width: 42,
+    height: 42,
     borderRadius: 14,
     backgroundColor: "rgba(255,255,255,0.2)",
     alignItems: "center",
@@ -1012,22 +1021,20 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
 
   announcementOverlay: {
     flex: 1,
-    backgroundColor: "rgba(0,0,0,0.55)",
+    backgroundColor: theme.colors.overlay,
     alignItems: "center",
     justifyContent: "center",
-    padding: 28,
+    padding: 20,
   },
   announcementCard: {
-    backgroundColor: theme.colors.surface,
-    borderRadius: 24,
-    padding: 24,
+    backgroundColor: theme.colors.elevated,
+    borderRadius: theme.radius.xl,
+    padding: 20,
     width: "100%",
-    maxWidth: 380,
-    shadowColor: theme.colors.text,
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.18,
-    shadowRadius: 24,
-    elevation: 12,
+    maxWidth: 400,
+    borderWidth: redesign.visual.cardBorderWidth,
+    borderColor: theme.colors.border,
+    ...theme.shadows.md,
     gap: 12,
   },
   announcementHeader: {
@@ -1052,20 +1059,20 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     justifyContent: "center",
   },
   announcementTitle: {
-    fontSize: 17,
-    fontWeight: "800",
+    ...theme.typography.h3,
     color: theme.colors.text,
   },
   announcementMessage: {
-    fontSize: 14,
+    ...theme.typography.body,
     color: theme.colors.textSecondary,
-    lineHeight: 22,
   },
   announcementBtn: {
     backgroundColor: theme.colors.primary,
-    borderRadius: 14,
-    paddingVertical: 13,
+    borderRadius: theme.radius.md,
+    minHeight: redesign.control.standardHeight,
+    paddingHorizontal: 16,
     alignItems: "center",
+    justifyContent: "center",
     marginTop: 4,
   },
   announcementBtnText: {
@@ -1075,7 +1082,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
 
   initialSkeletonWrap: {
-    paddingHorizontal: 20,
+    paddingHorizontal: redesign.layout.horizontalPadding,
     paddingTop: 18,
     paddingBottom: 8,
   },

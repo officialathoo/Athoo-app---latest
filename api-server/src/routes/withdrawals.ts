@@ -1,9 +1,12 @@
+import { parsePlainText } from "../lib/contentSecurity";
+import { boundedWholeAmount } from "../domain/bookingAmounts";
+import { bookingPromoReimbursementsTable } from "@workspace/db/schema";
 import crypto from "crypto";
 import { logger } from "../lib/logger";
 import { Router, type Response } from "express";
 import { db } from "@workspace/db";
 import { withdrawalRequestsTable, usersTable, bookingsTable, auditLogTable, financeLedgerTable } from "@workspace/db/schema";
-import { and, eq, desc, inArray, sql } from "drizzle-orm";
+import { and, eq, desc, ilike, inArray, or, sql } from "drizzle-orm";
 import { requireAuth, requireAdmin, requirePermission, type AuthRequest } from "../middlewares/auth";
 import { emitToUser, emitToRole } from "../lib/eventBus";
 import { notifyUser } from "../lib/notifications";
@@ -33,16 +36,16 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       return;
     }
     const userId = req.user!.userId;
-    const amount = Number(req.body?.amount);
-    const accountTitle = String(req.body?.accountTitle || "").trim();
-    const accountNumber = String(req.body?.accountNumber || "").trim();
-    const bankName = String(req.body?.bankName || "").trim() || null;
-    const iban = String(req.body?.iban || "").trim() || null;
-    const note = String(req.body?.note || "").trim() || null;
-    const clientRequestId = String(req.body?.clientRequestId || "").trim();
+    const amount = boundedWholeAmount(req.body?.amount, { min: 500, max: 2_147_483_647 });
+    const accountTitle = parsePlainText(req.body?.accountTitle, { min: 1, max: 120 });
+    const accountNumber = parsePlainText(req.body?.accountNumber, { min: 1, max: 80 });
+    const bankName = parsePlainText(req.body?.bankName ?? "", { min: 0, max: 120 });
+    const iban = parsePlainText(req.body?.iban ?? "", { min: 0, max: 64 });
+    const note = parsePlainText(req.body?.note ?? "", { min: 0, max: 500, multiline: true });
+    const clientRequestId = parsePlainText(req.body?.clientRequestId, { min: 1, max: 120 });
 
-    if (!Number.isFinite(amount) || amount < 500) {
-      res.status(400).json({ error: "Minimum withdrawal amount is Rs. 500" });
+    if (amount === null) {
+      res.status(400).json({ error: "Enter a whole-rupee withdrawal amount of at least Rs. 500" });
       return;
     }
     if (!accountTitle || !accountNumber) {
@@ -53,8 +56,8 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       res.status(400).json({ error: "A valid client request ID is required" });
       return;
     }
-    if (accountTitle.length > 120 || accountNumber.length > 80 || (note && note.length > 500)) {
-      res.status(400).json({ error: "Withdrawal details are too long" });
+    if (bankName === null || iban === null || note === null) {
+      res.status(400).json({ error: "Enter valid withdrawal details" });
       return;
     }
 
@@ -74,19 +77,19 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     // concurrent requests that each see the same balance and slip past the
     // "one pending request" guard before the other has been written.
     //
-    // Available balance = Σ providerAmount on completed+received bookings
-    //                   − Σ amount on prior pending/approved/paid withdrawals.
+    // Promo reimbursements have their own settlement queue, so only the
+    // remaining earnings contribute to the general withdrawal balance.
     // (Pending is subtracted as defense-in-depth — even if the duplicate-pending
     //  check is ever relaxed, balance arithmetic still holds.)
     const row = {
       id: crypto.randomUUID(),
       providerId: userId,
-      amount: Math.round(amount),
+      amount,
       accountTitle,
       accountNumber,
-      bankName,
-      iban,
-      note,
+      bankName: bankName || null,
+      iban: iban || null,
+      note: note || null,
       clientRequestId,
       status: "pending" as const,
     };
@@ -106,8 +109,9 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       if (pending) return { ok: false as const, code: 409, error: "You already have a pending withdrawal request" };
 
       const [earnedRow] = await tx
-        .select({ total: sql<number>`COALESCE(SUM(${bookingsTable.providerAmount}), 0)` })
+        .select({ total: sql<number>`COALESCE(SUM(greatest(0, coalesce(${bookingsTable.providerAmount}, 0) - coalesce(${bookingPromoReimbursementsTable.amount}, 0))), 0)` })
         .from(bookingsTable)
+        .leftJoin(bookingPromoReimbursementsTable, eq(bookingPromoReimbursementsTable.bookingId, bookingsTable.id))
         .where(
           and(
             eq(bookingsTable.providerId, userId),
@@ -148,7 +152,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     }
 
     if (!result.existing) {
-      emitToRole("admin", "notification:new", { type: "withdrawal", providerId: userId, amount: row.amount });
+      emitToRole("admin", "notification:new", { type: "withdrawal" });
     }
 
     res.status(result.existing ? 200 : 201).json({ withdrawal: result.existing || row, duplicate: Boolean(result.existing) });
@@ -160,17 +164,86 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
 export const withdrawalsAdminRouter = Router();
 
-withdrawalsAdminRouter.get("/", requireAuth, requireAdmin, requirePermission("finance.read"), async (_req, res) => {
+withdrawalsAdminRouter.get("/", requireAuth, requireAdmin, requirePermission("finance.read"), async (req, res) => {
   try {
-    const rows = await db
+    const focus = String(req.query.focus || "").trim();
+    const search = String(req.query.search || "").trim().slice(0, 120);
+    const status = String(req.query.status || "all").trim();
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
+    const offset = (page - 1) * limit;
+    const conditions = [];
+
+    if (focus) {
+      conditions.push(eq(withdrawalRequestsTable.id, focus));
+    } else {
+      if (["pending", "approved", "rejected", "paid"].includes(status)) {
+        conditions.push(eq(withdrawalRequestsTable.status, status as "pending" | "approved" | "rejected" | "paid"));
+      }
+      if (search) {
+        const like = `%${search}%`;
+        conditions.push(or(
+          ilike(usersTable.name, like),
+          ilike(usersTable.phone, like),
+          ilike(withdrawalRequestsTable.accountTitle, like),
+          ilike(withdrawalRequestsTable.accountNumber, like),
+          ilike(withdrawalRequestsTable.bankName, like),
+          ilike(withdrawalRequestsTable.iban, like),
+        ));
+      }
+    }
+
+    const whereClause =
+      conditions.length === 0
+        ? undefined
+        : conditions.length === 1
+          ? conditions[0]
+          : and(...conditions);
+
+    const listQuery = db
       .select({
         w: withdrawalRequestsTable,
         provider: { id: usersTable.id, name: usersTable.name, phone: usersTable.phone },
       })
       .from(withdrawalRequestsTable)
       .innerJoin(usersTable, eq(usersTable.id, withdrawalRequestsTable.providerId))
-      .orderBy(desc(withdrawalRequestsTable.createdAt));
-    res.json({ withdrawals: rows.map((r) => ({ ...r.w, provider: r.provider })) });
+      .$dynamic();
+    if (whereClause) listQuery.where(whereClause);
+
+    const totalQuery = db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(withdrawalRequestsTable)
+      .innerJoin(usersTable, eq(usersTable.id, withdrawalRequestsTable.providerId))
+      .$dynamic();
+    if (whereClause) totalQuery.where(whereClause);
+
+    const [rows, totalRows, statsRows] = await Promise.all([
+      listQuery
+        .orderBy(desc(withdrawalRequestsTable.createdAt))
+        .limit(focus ? 1 : limit)
+        .offset(focus ? 0 : offset),
+      totalQuery,
+      db.select({
+        pending: sql<number>`count(*) filter (where ${withdrawalRequestsTable.status} = 'pending')::int`,
+        approved: sql<number>`count(*) filter (where ${withdrawalRequestsTable.status} = 'approved')::int`,
+        totalPaid: sql<number>`coalesce(sum(${withdrawalRequestsTable.amount}) filter (where ${withdrawalRequestsTable.status} = 'paid'), 0)::int`,
+      }).from(withdrawalRequestsTable),
+    ]);
+
+    const total = Number(totalRows[0]?.count || 0);
+    const stats = statsRows[0] || { pending: 0, approved: 0, totalPaid: 0 };
+
+    res.json({
+      withdrawals: rows.map((r) => ({ ...r.w, provider: r.provider })),
+      total,
+      page,
+      limit,
+      stats: {
+        pending: Number(stats.pending || 0),
+        approved: Number(stats.approved || 0),
+        totalPaid: Number(stats.totalPaid || 0),
+      },
+    });
   } catch (e) {
     logger.error({ err: e }, "admin withdrawals list error");
     res.status(500).json({ error: "Failed to load withdrawals" });

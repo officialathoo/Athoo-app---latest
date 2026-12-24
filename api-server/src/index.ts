@@ -2,11 +2,13 @@ import "dotenv/config";
 import http from "http";
 import app from "./app";
 import { logger } from "./lib/logger";
+import { startRateLimitStore, stopRateLimitStore } from "./lib/rateLimits";
 import { setupWebSocket } from "./ws";
 import { startBookingSweeper, stopBookingSweeper } from "./lib/bookingSweeper";
 import { shutdownQueue, startQueueWorker } from "./lib/queue";
 import { assertDatabaseMigrationsCurrent } from "./lib/databaseMigrations";
 import { startEmailMaintenance, stopEmailMaintenance } from "./lib/emailDelivery";
+import { startUploadSecurityMaintenance, stopUploadSecurityMaintenance } from "./lib/uploadSecurityMaintenance";
 
 const rawPort = process.env["PORT"] || "5000";
 
@@ -40,6 +42,7 @@ setupWebSocket(server);
 
 async function startServer(): Promise<void> {
   await assertDatabaseMigrationsCurrent();
+  await startRateLimitStore();
   server.listen(port, (err?: Error) => {
     if (err) {
       logger.error({ err }, "Error listening on port");
@@ -48,8 +51,9 @@ async function startServer(): Promise<void> {
     logger.info({ port }, "Server listening");
     startQueueWorker();
     startEmailMaintenance();
+    startUploadSecurityMaintenance();
     startBookingSweeper();
-    logger.info("bookingSweeper started (5-min no-show cancel, 1-min interval)");
+    logger.info("booking lifecycle sweeper started");
   });
 }
 
@@ -64,6 +68,7 @@ async function shutdown(signal: string): Promise<void> {
   logger.info({ signal }, "shutdown signal received");
   stopBookingSweeper();
   stopEmailMaintenance();
+  stopUploadSecurityMaintenance();
   const serverClosed = new Promise<void>((resolve) => {
     server.close((error?: Error) => {
       if (error) logger.error({ err: error }, "error while closing HTTP server");
@@ -74,6 +79,7 @@ async function shutdown(signal: string): Promise<void> {
   const queueDrained = await shutdownQueue(Math.max(1000, timeoutMs - 1000));
   if (!queueDrained) logger.warn("background queue did not fully drain before shutdown timeout");
   await serverClosed;
+  stopRateLimitStore();
   logger.info({ queueDrained }, "server closed cleanly");
   process.exit(queueDrained ? 0 : 1);
 }

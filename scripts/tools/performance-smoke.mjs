@@ -10,8 +10,22 @@ const routes = String(process.env.PERF_ROUTES || "/api/health,/api/categories,/a
   .split(",").map((value) => value.trim()).filter(Boolean);
 
 if (!routes.length) throw new Error("PERF_ROUTES must include at least one route");
+if (routes.some((route) => !route.startsWith("/") || route.startsWith("//") || route.includes("\\"))) {
+  throw new Error("PERF_ROUTES must contain API paths on the verified origin.");
+}
 if (!/^https:\/\//.test(baseUrl) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(baseUrl)) {
   throw new Error("Remote performance targets must use HTTPS");
+}
+
+const expectedEnvironment = String(process.env.PERF_EXPECTED_DEPLOYMENT_ENVIRONMENT || "").trim();
+if (expectedEnvironment) {
+  const response = await fetch(`${baseUrl}/api/healthz`, {
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok || (await response.json()).release?.environment !== expectedEnvironment) {
+    throw new Error("Performance target did not report the expected deployment environment.");
+  }
 }
 
 const headers = token ? { Authorization: `Bearer ${token}` } : {};
@@ -34,7 +48,7 @@ async function runRoute(path) {
       if (current >= requestsPerRoute) return;
       const requestStarted = performance.now();
       try {
-        const response = await fetch(`${baseUrl}${path}`, { headers, signal: AbortSignal.timeout(10_000) });
+        const response = await fetch(`${baseUrl}${path}`, { headers, redirect: "error", signal: AbortSignal.timeout(10_000) });
         await response.arrayBuffer();
         if (!response.ok) errors += 1;
       } catch {

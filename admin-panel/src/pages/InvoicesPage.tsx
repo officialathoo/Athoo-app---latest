@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState } from "react";
 import { api, currency, formatDate } from "@/lib/api";
 import { Search, RefreshCw, Download, ChevronLeft, ChevronRight, X, FileText, Printer, CheckCircle } from "lucide-react";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -35,6 +35,13 @@ interface Invoice {
   updatedAt: string;
 }
 
+type InvoicePrintSettings = {
+  platformName?: string;
+  supportEmail?: string;
+  supportPhone?: string;
+  invoiceBusiness?: Partial<Record<"name" | "address" | "website" | "instagram" | "facebook" | "x" | "whatsapp", string>>;
+};
+
 const STATUS_OPTIONS = [
   { value: "all", label: "All Statuses" },
   { value: "issued", label: "Issued" },
@@ -60,11 +67,16 @@ export function InvoicesPage() {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
+  const initialQuery = new URLSearchParams(window.location.search).get("q") || "";
+  const [search, setSearch] = useState(initialQuery);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialQuery);
   const [statusFilter, setStatusFilter] = useState("all");
   const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [stats, setStats] = useState({ totalInvoices: 0, issued: 0, totalRevenue: 0, totalCommission: 0 });
   const [selected, setSelected] = useState<Invoice | null>(null);
   const [adjusting, setAdjusting] = useState(false);
+  const [printing, setPrinting] = useState(false);
   const [adjustStatus, setAdjustStatus] = useState("");
   const [adjustReason, setAdjustReason] = useState("");
 
@@ -76,8 +88,8 @@ export function InvoicesPage() {
         method: "PATCH",
         body: { status: adjustStatus, reason: adjustReason },
       });
-      setInvoices(prev => prev.map(i => i.id === res.invoice.id ? res.invoice : i));
       setSelected(res.invoice);
+      await load();
       setAdjustStatus("");
       setAdjustReason("");
     } catch (e: any) {
@@ -91,8 +103,21 @@ export function InvoicesPage() {
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await api<{ invoices: Invoice[] }>("/api/admin/invoices");
+      const res = await api<{
+        invoices: Invoice[];
+        total: number;
+        stats: { totalInvoices: number; issued: number; totalRevenue: number; totalCommission: number };
+      }>("/api/admin/invoices", {
+        params: {
+          page,
+          limit: PAGE_SIZE,
+          status: statusFilter,
+          search: debouncedSearch || undefined,
+        },
+      });
       setInvoices(res.invoices || []);
+      setTotal(Number(res.total || 0));
+      setStats(res.stats || { totalInvoices: 0, issued: 0, totalRevenue: 0, totalCommission: 0 });
     } catch (e) {
       setLoadError((e as Error).message || "Failed to load invoices");
     } finally {
@@ -100,50 +125,53 @@ export function InvoicesPage() {
     }
   }
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
-  const filtered = useMemo(() => {
-    return invoices.filter((inv) => {
-      const q = search.toLowerCase();
-      const matchSearch = !q ||
-        inv.invoiceNumber.toLowerCase().includes(q) ||
-        inv.customerName.toLowerCase().includes(q) ||
-        inv.providerName.toLowerCase().includes(q) ||
-        inv.service.toLowerCase().includes(q) ||
-        inv.address?.toLowerCase().includes(q);
-      const matchStatus = statusFilter === "all" || inv.status === statusFilter;
-      return matchSearch && matchStatus;
-    });
-  }, [invoices, search, statusFilter]);
+  useEffect(() => { setPage(1); }, [debouncedSearch, statusFilter]);
+  useEffect(() => { load(); }, [page, statusFilter, debouncedSearch]);
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const paged = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const paged = invoices;
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
-  const totalRevenue = useMemo(() =>
-    filtered.reduce((s, inv) => s + (inv.totalAmount || 0), 0),
-    [filtered]);
-
-  const totalCommission = useMemo(() =>
-    filtered.reduce((s, inv) => s + (inv.commissionAmount || 0), 0),
-    [filtered]);
-
-  function buildInvoiceHtml(inv: Invoice) {
+  function buildInvoiceHtml(inv: Invoice, qrCodeDataUri: string, settings?: InvoicePrintSettings) {
     const serviceAmount = Number(inv.subtotal || 0);
     const visitCharge = Number(inv.visitCharge || 0);
     const jobNumber = inv.bookingPublicId || inv.bookingId;
     const rate = Number(inv.ratePerHour || 0);
     const duration = Number(inv.durationMinutes || 0);
+    const business = settings?.invoiceBusiness;
+    const brand = business?.name || settings?.platformName || "Athoo";
+    const contacts = [business?.website?.replace(/^https:\/\//i, ""), settings?.supportEmail, settings?.supportPhone]
+      .filter(Boolean).map(escapeHtml).join(" &middot; ");
+    const socials = [
+      ["Instagram", business?.instagram], ["Facebook", business?.facebook], ["X", business?.x], ["WhatsApp", business?.whatsapp],
+    ].filter(([, url]) => Boolean(url)).map(([label, url]) =>
+      `${escapeHtml(label)}: ${escapeHtml(url?.replace(/^https:\/\//i, ""))}`).join(" &middot; ");
     return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Invoice ${escapeHtml(inv.invoiceNumber)}</title>
 <style>
-  @page{size:A4;margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0;background:#e2e8f0;color:#0f172a;font-family:Arial,sans-serif}
-  .page{width:210mm;min-height:297mm;margin:0 auto;background:#fff;position:relative;padding-bottom:34mm;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-  .header{min-height:48mm;background:linear-gradient(135deg,#1A6EE0,#0D4BA0);color:#fff;padding:15mm 16mm 11mm;display:flex;justify-content:space-between;align-items:flex-start}
-  .brand{display:flex;gap:12px;align-items:center}.logo{width:52px;height:52px;border-radius:14px;background:#fff;object-fit:contain;padding:4px}.brand-name{font-size:28px;font-weight:900}.brand-sub{font-size:11px;opacity:.82;margin-top:3px}.meta{text-align:right}.title{font-size:12px;letter-spacing:2px;opacity:.78}.number{font-size:20px;font-weight:900;margin-top:4px}.status{display:inline-block;margin-top:8px;padding:5px 12px;border:1px solid rgba(255,255,255,.45);border-radius:999px;font-size:10px;font-weight:800;text-transform:uppercase}
-  .body{padding:12mm 16mm}.refs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:9mm}.ref,.party{border:1px solid #cbd5e1;border-radius:9px;padding:10px}.label{font-size:9px;color:#94a3b8;font-weight:800;text-transform:uppercase;letter-spacing:.7px}.value{font-size:12px;font-weight:700;margin-top:4px;word-break:break-word}.parties{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8mm}.party{background:#f8fafc}.party strong{display:block;font-size:15px;margin-top:5px}.detail{font-size:11px;color:#64748b;line-height:1.5;margin-top:4px}
-  table{width:100%;border-collapse:collapse}th{background:#f1f5f9;padding:10px 12px;text-align:left;font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.6px}td{padding:11px 12px;border-bottom:1px solid #cbd5e1;font-size:12px}.amount{text-align:right}.small{font-size:10px;color:#64748b;margin-top:4px}.total td{background:#0D4BA0;color:#fff;font-size:16px;font-weight:900;border:0}.finance{margin-top:8mm;display:grid;grid-template-columns:1fr 1fr;gap:8px}.finance .ref{background:#f8fafc}.footer{position:absolute;left:16mm;right:16mm;bottom:10mm;border-top:1px solid #cbd5e1;padding-top:7mm;display:flex;justify-content:space-between;font-size:9px;color:#64748b}
-  @media screen{.page{box-shadow:0 8px 30px rgba(15,23,42,.18)}}
+  @page{size:A4;margin:14mm}
+  *{box-sizing:border-box}
+  html,body{margin:0;background:#fff;color:#0f172a;font:10pt/1.45 Arial,sans-serif}
+  .page{min-height:265mm;width:100%;display:flex;flex-direction:column}
+  .header{display:flex;justify-content:space-between;align-items:flex-start;gap:5mm;border-bottom:2px solid #1a6ee0;padding-bottom:6mm}
+  .brand{display:flex;gap:3mm;align-items:center}.logo{width:11mm;height:11mm;object-fit:contain}.brand-name{font-size:19pt;font-weight:700;color:#0b2a5b}
+  .brand-sub,.status,.small,.detail,.label{font-size:9pt;color:#475569}.business-address{white-space:pre-line;overflow-wrap:anywhere;max-width:80mm}
+  .meta-group{display:flex;gap:5mm}.meta{text-align:right}.title{font-size:16pt;font-weight:700;color:#0b2a5b}.number{font-weight:700}
+  .qr{width:27mm;text-align:center;font-size:8pt;color:#475569}.qr img{width:27mm;height:27mm;display:block}
+  .refs,.parties,.finance{display:grid;grid-template-columns:repeat(2,1fr);gap:4mm 7mm;margin:6mm 0}
+  .value,.party,.detail{overflow-wrap:anywhere}.value{font-weight:700}
+  table{width:100%;border-collapse:collapse;break-inside:avoid}
+  th,td{padding:3.5mm 2.5mm;border-bottom:1px solid #cbd5e1;text-align:left}.amount{text-align:right;white-space:nowrap}
+  th{background:#f1f5f9;color:#0b2a5b;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .total td{border-top:2px solid #0b2a5b;color:#0b2a5b;font-size:12pt;font-weight:700}.footer{margin-top:auto;border-top:1px solid #cbd5e1;padding-top:5mm;font-size:9pt;color:#475569;overflow-wrap:anywhere}.footer div{margin-top:1mm}
+  .header,.refs,.parties,.finance,.footer{break-inside:avoid}
+  @media screen{.page{max-width:182mm;padding:6mm;margin:0 auto}}
+
 </style></head><body><main class="page">
-<header class="header"><div class="brand"><img class="logo" src="${escapeHtml(`${window.location.origin}/logo.png`)}" alt="Athoo logo"><div><div class="brand-name">ATHOO</div><div class="brand-sub">Home Services · Pakistan</div></div></div><div class="meta"><div class="title">OFFICIAL INVOICE</div><div class="number">${escapeHtml(inv.invoiceNumber)}</div><div class="status">${escapeHtml(inv.status)}</div></div></header>
+<header class="header"><div class="brand"><img class="logo" src="${escapeHtml(`${window.location.origin}/logo.png`)}" alt="Athoo logo"><div><div class="brand-name">${escapeHtml(brand)}</div><div class="brand-sub">Home Services · Pakistan</div>${business?.address ? `<div class="detail business-address">${escapeHtml(business.address)}</div>` : ""}</div></div><div class="meta-group"><div class="meta"><div class="title">INVOICE</div><div class="number">${escapeHtml(inv.invoiceNumber)}</div><div class="status">${escapeHtml(inv.status)}</div></div><div class="qr"><img src="${escapeHtml(qrCodeDataUri)}" alt="Invoice verification QR">Scan to verify</div></div></header>
 <section class="body">
 <div class="refs"><div class="ref"><div class="label">Job number</div><div class="value">${escapeHtml(jobNumber)}</div></div><div class="ref"><div class="label">Issued</div><div class="value">${escapeHtml(formatDate(inv.createdAt))}</div></div><div class="ref"><div class="label">Completed</div><div class="value">${escapeHtml(inv.jobCompletedAt ? formatDate(inv.jobCompletedAt) : `${inv.scheduledDate} ${inv.scheduledTime}`)}</div></div></div>
 <div class="parties"><div class="party"><div class="label">Customer</div><strong>${escapeHtml(inv.customerName)}</strong><div class="detail">${escapeHtml(inv.address || "—")}</div></div><div class="party"><div class="label">Provider</div><strong>${escapeHtml(inv.providerName)}</strong><div class="detail">${escapeHtml(inv.service.replace(/_/g, " "))}</div></div></div>
@@ -153,28 +181,42 @@ ${visitCharge > 0 ? `<tr><td>Visit / travelling charge</td><td class="amount">Rs
 ${inv.discountAmount > 0 ? `<tr><td>Discount</td><td class="amount">−Rs. ${inv.discountAmount.toLocaleString()}</td></tr>` : ""}
 <tr class="total"><td>TOTAL</td><td class="amount">Rs. ${Number(inv.totalAmount || 0).toLocaleString()}</td></tr></tbody></table>
 <div class="finance"><div class="ref"><div class="label">Athoo commission</div><div class="value">Rs. ${Number(inv.commissionAmount || 0).toLocaleString()}</div></div><div class="ref"><div class="label">Provider amount</div><div class="value">Rs. ${Number(inv.providerAmount || 0).toLocaleString()}</div></div></div>
-</section><footer class="footer"><div><strong>Athoo · Home Services Pakistan</strong><br>Support: official@athoo.pk · athoo.pk</div><div>Official marketplace invoice<br>Generated ${escapeHtml(new Date().toLocaleString("en-PK"))}</div></footer></main></body></html>`;
+</section><footer class="footer">Electronically issued.${contacts ? `<div>${contacts}</div>` : ""}${socials ? `<div>${socials}</div>` : ""}</footer></main></body></html>`;
   }
 
-  function printInvoice(inv: Invoice) {
-    const frame = document.createElement("iframe");
-    frame.setAttribute("aria-hidden", "true");
-    Object.assign(frame.style, {
-      position: "fixed", right: "0", bottom: "0", width: "0", height: "0", border: "0",
-    });
-    frame.srcdoc = buildInvoiceHtml(inv);
-    frame.onload = () => {
-      frame.contentWindow?.focus();
-      frame.contentWindow?.print();
-      window.setTimeout(() => frame.remove(), 1_500);
-    };
-    document.body.appendChild(frame);
+  async function printInvoice(inv: Invoice) {
+    setPrinting(true);
+    try {
+      const [{ verification }, publicSettings] = await Promise.all([
+        api<{ verification: { qrCodeDataUri: string } }>(`/api/admin/invoices/${encodeURIComponent(inv.id)}/verification`),
+        api<{ settings: InvoicePrintSettings }>("/api/settings/public").catch(() => undefined),
+      ]);
+      if (!/^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/.test(verification?.qrCodeDataUri ?? "")) {
+        throw new Error("The invoice verification QR is unavailable.");
+      }
+      const frame = document.createElement("iframe");
+      frame.setAttribute("aria-hidden", "true");
+      Object.assign(frame.style, {
+        position: "fixed", right: "0", bottom: "0", width: "0", height: "0", border: "0",
+      });
+      frame.srcdoc = buildInvoiceHtml(inv, verification.qrCodeDataUri, publicSettings?.settings);
+      frame.onload = () => {
+        frame.contentWindow?.focus();
+        frame.contentWindow?.print();
+        window.setTimeout(() => frame.remove(), 1_500);
+      };
+      document.body.appendChild(frame);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Unable to print the invoice.");
+    } finally {
+      setPrinting(false);
+    }
   }
 
   function exportCSV() {
     const rows = [
       ["Invoice No", "Customer", "Provider", "Service", "Date", "Total", "Commission", "Provider Amount", "Status", "Created"],
-      ...filtered.map(inv => [
+      ...invoices.map(inv => [
         inv.invoiceNumber, inv.customerName, inv.providerName, inv.service,
         inv.scheduledDate, inv.totalAmount, inv.commissionAmount, inv.providerAmount,
         inv.status, inv.createdAt,
@@ -193,10 +235,10 @@ ${inv.discountAmount > 0 ? `<tr><td>Discount</td><td class="amount">−Rs. ${inv
       {/* Summary cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {[
-          { label: "Total Invoices", value: invoices.length, color: "text-slate-700", bg: "bg-slate-100" },
-          { label: "Issued", value: invoices.filter(i => i.status === "issued").length, color: "text-amber-700", bg: "bg-amber-100" },
-          { label: "Total Revenue", value: currency(totalRevenue), color: "text-emerald-700", bg: "bg-emerald-100" },
-          { label: "Platform Commission", value: currency(totalCommission), color: "text-blue-700", bg: "bg-blue-100" },
+          { label: "Total Invoices", value: stats.totalInvoices, color: "text-slate-700", bg: "bg-slate-100" },
+          { label: "Issued", value: stats.issued, color: "text-amber-700", bg: "bg-amber-100" },
+          { label: "Total Revenue", value: currency(stats.totalRevenue), color: "text-emerald-700", bg: "bg-emerald-100" },
+          { label: "Platform Commission", value: currency(stats.totalCommission), color: "text-blue-700", bg: "bg-blue-100" },
         ].map(s => (
           <div key={s.label} className={`${s.bg} rounded-xl px-4 py-3`}>
             <p className={`text-2xl font-bold ${s.color}`}>{s.value}</p>
@@ -229,7 +271,7 @@ ${inv.discountAmount > 0 ? `<tr><td>Discount</td><td class="amount">−Rs. ${inv
               <RefreshCw size={16} />
             </button>
             <button onClick={exportCSV} className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-sm font-medium">
-              <Download size={15} /> Export CSV
+              <Download size={15} /> Export Current Page CSV
             </button>
           </div>
           {(search || statusFilter !== "all") && (
@@ -237,7 +279,7 @@ ${inv.discountAmount > 0 ? `<tr><td>Discount</td><td class="amount">−Rs. ${inv
               <button onClick={() => { setSearch(""); setStatusFilter("all"); setPage(1); }} className="flex items-center gap-1 text-xs text-slate-500 hover:text-slate-700">
                 <X size={12} /> Clear filters
               </button>
-              <span className="text-xs text-slate-400 ml-auto">{filtered.length} result{filtered.length !== 1 ? "s" : ""}</span>
+              <span className="text-xs text-slate-400 ml-auto">{total} result{total !== 1 ? "s" : ""}</span>
             </div>
           )}
         </div>
@@ -282,13 +324,13 @@ ${inv.discountAmount > 0 ? `<tr><td>Discount</td><td class="amount">−Rs. ${inv
                     </td>
                     <td className="px-4 py-3">
                       <p className="font-medium text-slate-800 capitalize">{inv.service.replace(/_/g, " ")}</p>
-                      <p className="text-xs text-slate-400 truncate max-w-[160px]">{inv.scheduledDate}</p>
+                      <p className="text-xs text-slate-400 break-words">{inv.scheduledDate}</p>
                     </td>
                     <td className="px-4 py-3 text-sm text-slate-700">{inv.customerName}</td>
                     <td className="px-4 py-3 text-sm text-slate-700">{inv.providerName}</td>
                     <td className="px-4 py-3 text-right font-semibold text-slate-800">{currency(inv.totalAmount)}</td>
                     <td className="px-4 py-3 text-right text-xs text-slate-500">{currency(inv.commissionAmount)}</td>
-                    <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">{formatDate(inv.createdAt)}</td>
+                      <td className="px-4 py-3 text-xs text-slate-500 whitespace-normal break-words">{formatDate(inv.createdAt)}</td>
                     <td className="px-4 py-3"><StatusBadge status={inv.status} /></td>
                     <td className="px-4 py-3 text-right">
                       <button className="text-xs text-blue-600 hover:text-blue-800 font-medium px-2 py-1 rounded hover:bg-blue-50" onClick={() => setSelected(inv)}>
@@ -305,7 +347,7 @@ ${inv.discountAmount > 0 ? `<tr><td>Discount</td><td class="amount">−Rs. ${inv
         {/* Pagination */}
         <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between">
           <p className="text-xs text-slate-400">
-            {filtered.length === 0 ? "0 invoices" : `${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, filtered.length)} of ${filtered.length} invoices`}
+            {total === 0 ? "0 invoices" : `${(page - 1) * PAGE_SIZE + 1}-${Math.min(page * PAGE_SIZE, total)} of ${total} invoices`}
           </p>
           {totalPages > 1 && (
             <div className="flex items-center gap-2">
@@ -379,7 +421,8 @@ ${inv.discountAmount > 0 ? `<tr><td>Discount</td><td class="amount">−Rs. ${inv
 
               <div className="flex gap-3 pt-1">
                 <button
-                  onClick={() => printInvoice(selected)}
+                  onClick={() => void printInvoice(selected)}
+                  disabled={printing}
                   className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors"
                 >
                   <Printer size={15} /> Print / Download PDF

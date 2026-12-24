@@ -57,9 +57,9 @@ function publicBanner<T extends { linkType?: string | null; linkTarget?: string 
   };
 }
 
-async function auditMarketing(req: AuthRequest, action: string, target: string, targetId: string, details: Record<string, unknown> = {}) {
-  const admin = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
-  await db.insert(auditLogTable).values({
+async function auditMarketing(req: AuthRequest, action: string, target: string, targetId: string, details: Record<string, unknown> = {}, database: Pick<typeof db, "query" | "insert"> = db) {
+  const admin = await database.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
+  await database.insert(auditLogTable).values({
     id: generateId(), adminId: req.user!.userId, adminName: admin?.name || "Admin",
     adminRole: admin?.adminRole || null, action, target, targetId, details, ip: req.ip ?? null,
   });
@@ -230,19 +230,14 @@ adminRouter.patch("/home-config", requirePermission("marketing.write"), async (r
       maxProviders,
       updatedAt: new Date(),
     };
-    const [config] = await db.insert(customerHomeSettingsTable).values(values).onConflictDoUpdate({
-      target: customerHomeSettingsTable.id,
-      set: values,
-    }).returning();
-    await db.insert(auditLogTable).values({
-      id: generateId(),
-      adminId: req.user!.userId,
-      action: "UPDATE_CUSTOMER_HOME_CONFIG",
-      entityType: "customer_home_settings",
-      entityId: "default",
-      details: values,
-      createdAt: new Date(),
-    } as any);
+    const config = await db.transaction(async (tx) => {
+      const [updated] = await tx.insert(customerHomeSettingsTable).values(values).onConflictDoUpdate({
+        target: customerHomeSettingsTable.id,
+        set: values,
+      }).returning();
+      await auditMarketing(req, "UPDATE_CUSTOMER_HOME_CONFIG", "customer_home_settings", "default", values, tx);
+      return updated;
+    });
     return res.json({ config });
   } catch (err) {
     logger.error({ err }, "admin update home config error");

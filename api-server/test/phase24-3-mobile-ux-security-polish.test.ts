@@ -27,16 +27,19 @@ test("customer and provider security settings always expose the biometric contro
   assert.match(provider, /<BiometricLoginSetting \/>/);
   assert.doesNotMatch(customer, /biometricAvail\s*&&/);
   assert.doesNotMatch(provider, /biometricAvail\s*&&/);
-  assert.match(setting, /Open Settings/);
+  assert.match(setting, /Open (Phone )?Settings/);
   assert.match(setting, /Current password/);
 });
 
-test("password changes invalidate biometric login on the server", () => {
+test("password changes and logout invalidate biometric login on the server", () => {
   const auth = readRepo("api-server/src/routes/auth.ts");
   const account = readRepo("api-server/src/routes/account.ts");
 
-  assert.ok((auth.match(/password: hashed, biometricEnabled: false/g) || []).length >= 2);
-  assert.ok((auth.match(/expoPushToken: null, biometricEnabled: false/g) || []).length >= 2);
+  const reset = readRepo("api-server/src/lib/passwordReset.ts");
+  assert.match(auth, /password: hashed, biometricEnabled: false/);
+  assert.match(reset, /password: grant\.passwordHash, biometricEnabled: false/);
+  const sessions = readRepo("api-server/src/lib/session.ts");
+  assert.match(sessions, /expoPushToken: remaining\?\.token \?\? null, biometricEnabled: false/);
   assert.match(account, /password: hashed, biometricEnabled: false/);
 });
 
@@ -58,7 +61,7 @@ test("bottom tabs reserve content height in addition to the device safe area", (
     assert.match(layout, /Math\.max\(insets\.bottom/);
     assert.match(layout, /64 \+ safeBottom/);
     assert.match(layout, /tabBarItemStyle/);
-    assert.match(layout, /minHeight: 54/);
+    assert.match(layout, /minHeight: redesign\.control\.standardHeight/);
   }
 });
 

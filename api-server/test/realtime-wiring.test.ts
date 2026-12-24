@@ -6,7 +6,7 @@ const ws = readFileSync(new URL("../src/ws.ts", import.meta.url), "utf8");
 const chat = readFileSync(new URL("../src/routes/chat.ts", import.meta.url), "utf8");
 
 test("websocket connections require an active database session", () => {
-  assert.match(ws, /isSessionActive\(decoded\.sessionId, decoded\.userId, decoded\.deviceId\)/);
+  assert.match(ws, /isSessionActive\(decoded\.sessionId, decoded\.userId, decoded\.deviceId, decoded\.role\)/);
   assert.match(ws, /invalid_or_revoked_session/);
 });
 

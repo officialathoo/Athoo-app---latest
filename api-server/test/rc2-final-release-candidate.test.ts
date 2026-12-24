@@ -15,7 +15,7 @@ test("production OTP success requires a real portable delivery channel", () => {
   assert.match(source, /OTP_DELIVERY_UNAVAILABLE/);
   assert.match(source, /function hashOtp/);
   assert.match(source, /createHmac\("sha256"/);
-  assert.match(source, /code: hashOtp\(normalizedPhone, code, purpose\)/);
+  assert.match(source, /codeHash: hashOtp\(normalizedPhone, code, purpose\)/);
   assert.match(source, /invalidatedReason: "delivery_failed"/);
   assert.match(source, /otpsTable\.phone, phone[\s\S]*otpsTable\.purpose, purpose/);
   assert.match(delivery, /OTP_DELIVERY_CHANNELS/);

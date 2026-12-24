@@ -89,6 +89,7 @@ const NAV_SECTIONS: NavSection[] = [
       { to: "/service-areas", label: "Service Areas (Cities)", icon: MapPin, perm: "settings.read" },
       { to: "/plans?tab=plans", label: "Premium Plans", icon: Crown, perm: "settings.read" },
       { to: "/emergency-contacts", label: "Emergency Contacts", icon: Phone, perm: "settings.read" },
+      { to: "/push-notifications", label: "Push Notifications", icon: Bell, perm: "notifications.read" },
       { to: "/notification-templates", label: "Notification Templates", icon: Bell, perm: "settings.read" },
       { to: "/email-center", label: "Email Center", icon: Mail, perm: "notifications.read" },
       { to: "/policies", label: "Policy Center", icon: BookOpenCheck, perm: "settings.read" },
@@ -229,7 +230,7 @@ export function Sidebar({ admin, onLogout }: SidebarProps) {
         <span className="truncate flex-1">{label}</span>
         {count > 0 && (
           <span className={`shrink-0 text-xs font-bold px-1.5 py-0.5 rounded-full min-w-[20px] text-center ${
-            active ? "bg-white/25 text-white" : "bg-orange-500 text-white"
+            active ? "bg-blue-100 text-blue-950" : "bg-amber-100 text-amber-950"
           }`}>
             {count > 99 ? "99+" : count}
           </span>

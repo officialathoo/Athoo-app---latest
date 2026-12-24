@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { Phone, Plus, Trash2, Pencil, Loader2, Save } from "lucide-react";
-import { useState } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import { useToast } from "@/hooks/use-toast";
 
 type EmergencyContact = {
@@ -21,6 +21,65 @@ const SEED_CONTACTS = [
   { name: "Rescue Ambulance", number: "1122", description: "Ambulance Service", icon: "activity" },
   { name: "Child Protection", number: "1099", description: "Child helpline", icon: "users" },
 ];
+
+type ContactFormValues = { name: string; number: string; description: string; icon: string; sortOrder: string; isActive: boolean };
+
+function ContactForm({ form, setForm, onSubmit, onCancel, loading }: {
+  form: ContactFormValues;
+  setForm: Dispatch<SetStateAction<ContactFormValues>>;
+  onSubmit: (values: ContactFormValues) => void;
+  onCancel: () => void;
+  loading: boolean;
+}) {
+  return (
+    <div className="bg-slate-50 rounded-xl p-4 border border-slate-200 space-y-3">
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Name *</label>
+          <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
+            className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            placeholder="e.g. Rescue 1122" />
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Phone Number *</label>
+          <input value={form.number} onChange={e => setForm(f => ({ ...f, number: e.target.value }))}
+            className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            placeholder="e.g. 1122" />
+        </div>
+      </div>
+      <div>
+        <label className="block text-xs font-medium text-slate-600 mb-1">Description</label>
+        <input value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
+          className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          placeholder="Short description" />
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Icon (Lucide name)</label>
+          <input value={form.icon} onChange={e => setForm(f => ({ ...f, icon: e.target.value }))}
+            className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            placeholder="phone-call" />
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Sort Order</label>
+          <input type="number" value={form.sortOrder} onChange={e => setForm(f => ({ ...f, sortOrder: e.target.value }))}
+            className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <input type="checkbox" id="ec-active" checked={form.isActive} onChange={e => setForm(f => ({ ...f, isActive: e.target.checked }))} />
+        <label htmlFor="ec-active" className="text-sm text-slate-700">Active (visible in app)</label>
+      </div>
+      <div className="flex justify-end gap-2 pt-1">
+        <button onClick={onCancel} className="px-4 py-2 text-sm text-slate-600 hover:text-slate-800">Cancel</button>
+        <button onClick={() => onSubmit(form)} disabled={loading}
+          className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-60 flex items-center gap-1.5">
+          <Save size={14} /> {loading ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export function EmergencyContactsPage() {
   const { toast } = useToast();
@@ -82,56 +141,6 @@ export function EmergencyContactsPage() {
 
   const contacts = data?.contacts ?? [];
 
-  function ContactForm({ onSubmit, onCancel, loading }: { onSubmit: (f: any) => void; onCancel: () => void; loading: boolean }) {
-    return (
-      <div className="bg-slate-50 rounded-xl p-4 border border-slate-200 space-y-3">
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Name *</label>
-            <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-              placeholder="e.g. Rescue 1122" />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Phone Number *</label>
-            <input value={form.number} onChange={e => setForm(f => ({ ...f, number: e.target.value }))}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-              placeholder="e.g. 1122" />
-          </div>
-        </div>
-        <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Description</label>
-          <input value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
-            className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-            placeholder="Short description" />
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Icon (Lucide name)</label>
-            <input value={form.icon} onChange={e => setForm(f => ({ ...f, icon: e.target.value }))}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-              placeholder="phone-call" />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Sort Order</label>
-            <input type="number" value={form.sortOrder} onChange={e => setForm(f => ({ ...f, sortOrder: e.target.value }))}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <input type="checkbox" id="ec-active" checked={form.isActive} onChange={e => setForm(f => ({ ...f, isActive: e.target.checked }))} />
-          <label htmlFor="ec-active" className="text-sm text-slate-700">Active (visible in app)</label>
-        </div>
-        <div className="flex justify-end gap-2 pt-1">
-          <button onClick={onCancel} className="px-4 py-2 text-sm text-slate-600 hover:text-slate-800">Cancel</button>
-          <button onClick={() => onSubmit(form)} disabled={loading}
-            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-60 flex items-center gap-1.5">
-            <Save size={14} /> {loading ? "Saving…" : "Save"}
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="space-y-5">
@@ -161,6 +170,8 @@ export function EmergencyContactsPage() {
 
       {showAdd && (
         <ContactForm
+          form={form}
+          setForm={setForm}
           onSubmit={f => createMutation.mutate(f)}
           onCancel={() => setShowAdd(false)}
           loading={createMutation.isPending}
@@ -183,6 +194,8 @@ export function EmergencyContactsPage() {
             <div key={c.id}>
               {editing?.id === c.id ? (
                 <ContactForm
+                  form={form}
+                  setForm={setForm}
                   onSubmit={f => updateMutation.mutate({ id: c.id, ...f })}
                   onCancel={() => setEditing(null)}
                   loading={updateMutation.isPending}

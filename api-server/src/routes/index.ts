@@ -1,3 +1,4 @@
+import { currentCommissionLimit } from "../domain/commissionDeadline";
 import { Router, type IRouter } from "express";
 import { getPlatformSettings } from "../lib/admin";
 import { logger } from "../lib/logger";
@@ -5,6 +6,7 @@ import { getMapConfigurationStatus } from "../lib/mapConfiguration";
 import { mapRuntimeOverridesFromSettings } from "../lib/mapRuntime";
 import healthRouter from "./health";
 import storageRouter from "./storage";
+import authSelectedRecoveryRouter from "./authSelectedRecovery";
 import authRouter from "./auth";
 import providersRouter, { ratingsRouter } from "./providers";
 import bookingsRouter from "./bookings";
@@ -42,6 +44,8 @@ const router: IRouter = Router();
 
 router.use(healthRouter);
 router.use(storageRouter);
+// Selected password-recovery delivery must win before the legacy auth router.
+router.use("/auth", authSelectedRecoveryRouter);
 router.use("/auth", authRouter);
 router.use("/email", emailPublicRouter);
 router.use("/me/email", emailUserRouter);
@@ -117,9 +121,13 @@ router.get("/settings/public", async (_req, res) => {
         platformName: s.platformName,
         supportPhone: s.supportPhone,
         supportEmail: s.supportEmail,
+        invoiceBusiness: s.invoiceBusiness,
         maintenanceMode: s.maintenanceMode,
         defaultVisitCharge: s.defaultVisitCharge,
-        defaultCommissionLimit: s.defaultCommissionLimit,
+        defaultCommissionLimit: currentCommissionLimit(s),
+        minBookingNoticeHours: s.minBookingNoticeHours,
+        bookingMaxAdvanceDays: s.bookingMaxAdvanceDays,
+        bookingSameDayEnabled: s.bookingSameDayEnabled,
         defaultServiceRadiusKm: s.defaultServiceRadiusKm,
         broadcastTTLMinutes: s.broadcastTTLMinutes,
         maxNegotiationRounds: s.maxNegotiationRounds,

@@ -6,6 +6,7 @@ const DEVICE_ID_KEY = "athoo_admin_device_id";
 const inflight = new Map<string, Promise<unknown>>();
 const cache = new Map<string, { expiresAt: number; data: unknown }>();
 let cacheGeneration = 0;
+let sessionGeneration = 0;
 
 function invalidateClientCache(): void {
   cacheGeneration += 1;
@@ -15,10 +16,14 @@ function invalidateClientCache(): void {
 export function getAdminDeviceId(): string {
   const existing = typeof localStorage !== "undefined" ? localStorage.getItem(DEVICE_ID_KEY) : null;
   if (existing && /^[a-z0-9][a-z0-9._:-]{15,127}$/i.test(existing)) return existing.toLowerCase();
-  const generated = (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`
-  ).toLowerCase();
+  if (typeof globalThis.crypto?.getRandomValues !== "function") {
+    throw new Error("Secure device setup is unavailable in this browser.");
+  }
+  const generated = typeof globalThis.crypto.randomUUID === "function"
+    ? globalThis.crypto.randomUUID()
+    : Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
   if (typeof localStorage !== "undefined") localStorage.setItem(DEVICE_ID_KEY, generated);
   return generated;
 }
@@ -86,6 +91,7 @@ export function setApiBase(url: string): void {
  * Save token
  */
 export function saveToken(token: string): void {
+  sessionGeneration += 1;
   const previous = sessionStorage.getItem(TOKEN_KEY) || "";
   sessionStorage.setItem(TOKEN_KEY, token);
   if (token !== previous) invalidateClientCache();
@@ -96,6 +102,11 @@ export function getRefreshToken(): string {
 }
 
 export function saveSessionTokens(token: string, refreshToken: string): void {
+  sessionGeneration += 1;
+  writeSessionTokens(token, refreshToken);
+}
+
+function writeSessionTokens(token: string, refreshToken: string): void {
   const previousToken = sessionStorage.getItem(TOKEN_KEY) || "";
   sessionStorage.setItem(TOKEN_KEY, token);
   sessionStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
@@ -104,6 +115,7 @@ export function saveSessionTokens(token: string, refreshToken: string): void {
 
 /** Clear the complete admin session. */
 export function clearToken(): void {
+  sessionGeneration += 1;
   sessionStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem(REFRESH_TOKEN_KEY);
   localStorage.removeItem(TOKEN_KEY);
@@ -111,50 +123,103 @@ export function clearToken(): void {
   invalidateClientCache();
 }
 
+export function resolveFileDestination(pathOrUrl: string, apiBase: string): { url: string; authenticated: boolean } {
+  const base = new URL(apiBase);
+  const path = pathOrUrl.startsWith("/objects/") ? `/api/storage${pathOrUrl}` : pathOrUrl;
+  const apiPath = base.pathname.replace(/\/+$/, "");
+  const url = path.startsWith("/api/storage/objects/")
+    ? new URL(`${base.origin}${apiPath}${path}`)
+    : new URL(path);
+  if (url.username || url.password) throw new Error("Invalid file URL");
+  const authenticated = url.origin === base.origin && url.pathname.startsWith(`${apiPath}/api/storage/objects/`);
+  if (!authenticated && url.protocol !== "https:") throw new Error("Invalid file URL");
+  return { url: url.toString(), authenticated };
+}
+
 export async function openAuthenticatedFile(pathOrUrl: string): Promise<void> {
-  const normalizedPath = pathOrUrl.startsWith("/objects/")
-    ? `/api/storage${pathOrUrl}`
-    : pathOrUrl;
-  const url = /^https?:\/\//i.test(normalizedPath)
-    ? normalizedPath
-    : `${getApiBase()}${normalizedPath.startsWith("/") ? normalizedPath : `/${normalizedPath}`}`;
-  const response = await fetchWithTimeout(url, {
+  const { url, authenticated } = resolveFileDestination(pathOrUrl, getApiBase());
+  if (!authenticated) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  const generation = sessionGeneration;
+  const token = getToken();
+  const fetchFile = (fileToken: string) => fetchWithTimeout(url, {
     method: "GET",
+    redirect: "error",
     headers: {
-      ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+      ...(fileToken ? { Authorization: `Bearer ${fileToken}` } : {}),
       "X-Athoo-Device-Id": getAdminDeviceId(),
     },
   });
+  let response = await fetchFile(token);
+  if (response.status === 401 && token && await recoverUnauthorized(token, generation, true)) {
+    if (generation === sessionGeneration) response = await fetchFile(getToken());
+  }
+  if (generation !== sessionGeneration) throw new Error("The admin session changed.");
   if (!response.ok) throw new Error(`Unable to open protected file (${response.status})`);
-  const blobUrl = URL.createObjectURL(await response.blob());
-  window.open(blobUrl, "_blank", "noopener,noreferrer");
+  const file = await response.blob();
+  const inline = /^(?:image\/(?:jpeg|png|webp|gif|avif)|video\/(?:mp4|quicktime|webm))$/.test(file.type);
+  const blobUrl = URL.createObjectURL(inline ? file : new Blob([file], { type: "application/octet-stream" }));
+  if (inline) {
+    window.open(blobUrl, "_blank", "noopener,noreferrer");
+  } else {
+    const download = document.createElement("a");
+    download.href = blobUrl;
+    download.download = new URL(url).pathname.split("/").pop() || "athoo-file";
+    download.click();
+  }
   window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
 }
 
 
-let refreshPromise: Promise<boolean> | null = null;
+type RefreshOutcome = "renewed" | "expired" | "unavailable";
+let activeRefresh: { generation: number; promise: Promise<RefreshOutcome> } | undefined;
 
-async function refreshAdminSession(): Promise<boolean> {
-  if (refreshPromise) return refreshPromise;
-  refreshPromise = (async () => {
-    const refreshToken = getRefreshToken();
-    if (!refreshToken) return false;
+function refreshAdminSession(generation: number): Promise<RefreshOutcome> {
+  if (activeRefresh?.generation === generation) return activeRefresh.promise;
+  const refreshToken = getRefreshToken();
+  if (!refreshToken) return Promise.resolve("expired");
+
+  const promise = (async (): Promise<RefreshOutcome> => {
     try {
-      const res = await fetchWithTimeout(`${getApiBase()}/api/auth/refresh`, {
+      const response = await fetchWithTimeout(`${getApiBase()}/api/auth/refresh`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Athoo-Device-Id": getAdminDeviceId() },
         body: JSON.stringify({ refreshToken }),
-      });
-      if (!res.ok) return false;
-      const data = await res.json() as { token?: string; refreshToken?: string; user?: { role?: string } };
-      if (!data.token || !data.refreshToken || data.user?.role !== "admin") return false;
-      saveSessionTokens(data.token, data.refreshToken);
-      return true;
+      }, 60_000);
+      if (generation !== sessionGeneration) return "unavailable";
+      if (response.status === 401 || response.status === 403) return "expired";
+      if (!response.ok) return "unavailable";
+      const data = await response.json() as { token?: string; refreshToken?: string; user?: { role?: string } };
+      if (generation !== sessionGeneration) return "unavailable";
+      if (!data.token || !data.refreshToken) return "unavailable";
+      if (data.user?.role !== "admin") return "expired";
+      writeSessionTokens(data.token, data.refreshToken);
+      return "renewed";
     } catch {
-      return false;
+      return "unavailable";
     }
-  })().finally(() => { refreshPromise = null; });
-  return refreshPromise;
+  })().finally(() => {
+    if (activeRefresh?.promise === promise) activeRefresh = undefined;
+  });
+  activeRefresh = { generation, promise };
+  return promise;
+}
+
+async function recoverUnauthorized(token: string, generation: number, retryAllowed: boolean): Promise<boolean> {
+  if (generation !== sessionGeneration) return false;
+  const refreshed = getToken() !== token
+    ? "renewed"
+    : retryAllowed ? await refreshAdminSession(generation) : "expired";
+  if (generation !== sessionGeneration) return false;
+  if (refreshed === "renewed") return retryAllowed;
+  if (refreshed === "unavailable") {
+    throw Object.assign(new Error("Connection interrupted. Please try again."), { code: "ADMIN_SESSION_RECONNECT" });
+  }
+  clearToken();
+  window.location.reload();
+  return false;
 }
 
 function cacheTtl(path: string, method: string): number {
@@ -249,6 +314,7 @@ export async function api<T = unknown>(
   const method = String(fetchOptions.method || "GET").toUpperCase();
   const sessionKey = token ? token.slice(-24) : "anonymous";
   const requestGeneration = cacheGeneration;
+  const generation = sessionGeneration;
   const key = `${requestGeneration}:${sessionKey}:${method}:${url}`;
   const ttl = cacheTtl(normalizedPath, method);
   const cached = ttl ? cache.get(key) : undefined;
@@ -281,16 +347,19 @@ export async function api<T = unknown>(
     }
 
     if (!res.ok) {
-      if (res.status === 401 && token && !_retriedAfterRefresh && normalizedPath !== "/api/auth/refresh") {
-        const refreshed = await refreshAdminSession();
-        if (refreshed) {
+      if (res.status === 401 && token && normalizedPath !== "/api/auth/refresh" && normalizedPath !== "/api/auth/admin-login") {
+        const retry = await recoverUnauthorized(token, generation, !_retriedAfterRefresh);
+        if (retry && generation === sessionGeneration && !fetchOptions.signal?.aborted) {
           return api<T>(path, { ...options, _retriedAfterRefresh: true });
         }
-        clearToken();
-        window.location.reload();
       }
-      throw new Error(data.error || data.message || `Request failed (${res.status})`);
+      throw Object.assign(new Error(data.error || data.message || `Request failed (${res.status})`), {
+        status: res.status,
+        code: typeof data.code === "string" ? data.code : undefined,
+      });
     }
+
+    if (token && generation !== sessionGeneration) throw new Error("The admin session changed.");
 
     // A mutation, API-base change, logout or token rotation advances the
     // generation. A slow GET that started beforehand must never repopulate the

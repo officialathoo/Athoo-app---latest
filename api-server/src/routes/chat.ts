@@ -1,14 +1,17 @@
+import { parsePlainText } from "../lib/contentSecurity";
 import crypto from "crypto";
 import { Router } from "express";
 import type { Response } from "express";
-import { and, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { bookingsTable, chatsTable, messagesTable, usersTable } from "@workspace/db/schema";
 import { logger } from "../lib/logger";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
-import { emitToUser } from "../lib/eventBus";
+import { emitToUser, isUserViewingChat } from "../lib/eventBus";
 import { notifyUser } from "../lib/notifications";
 import { chatPairKey } from "../lib/publicIds";
+import { normalizeStoredObjectPath, safeUploadName } from "../lib/storageSecurity";
+import { getUploadSecurityRecord, isCleanOwnedUploadObjectPath } from "../lib/verifiedUploads";
 
 const router = Router();
 const generateId = () => crypto.randomUUID();
@@ -169,7 +172,10 @@ router.get("/:chatId/messages", requireAuth, async (req: AuthRequest, res: Respo
       if (Number.isNaN(sinceDate.getTime())) return res.status(400).json({ error: "Invalid since timestamp" });
       whereCondition = and(whereCondition, sql`${messagesTable.createdAt} > ${sinceDate}`);
     }
-    const messages = await db.select().from(messagesTable).where(whereCondition).orderBy(messagesTable.createdAt).limit(limitNum);
+    const order = req.query.since ? asc : desc;
+    const messages = await db.select().from(messagesTable).where(whereCondition)
+      .orderBy(order(messagesTable.createdAt), order(messagesTable.id)).limit(limitNum);
+    if (!req.query.since) messages.reverse();
     return res.json({ messages, chatLocked: chat.isLocked, lockedReason: chat.lockedReason || null });
   } catch (error) {
     logger.error({ err: error }, "messages list error");
@@ -181,14 +187,22 @@ router.post("/:chatId/messages", requireAuth, async (req: AuthRequest, res: Resp
   try {
     const userId = req.user!.userId;
     const chatId = String(req.params.chatId);
-    const normalizedText = typeof req.body?.text === "string" ? req.body.text.trim() : "";
-    const mediaUrl = typeof req.body?.mediaUrl === "string" ? req.body.mediaUrl.trim() : "";
+    const normalizedText = parsePlainText(req.body?.text ?? "", { max: 4000, multiline: true });
+    const rawMediaUrl = parsePlainText(req.body?.mediaUrl ?? "", { max: 500 });
+    const requestedName = parsePlainText(req.body?.fileName ?? "", { max: 255 });
+    if (normalizedText === null || rawMediaUrl === null || requestedName === null) {
+      return res.status(400).json({ error: "Invalid message text or attachment" });
+    }
+    const mediaUrl = normalizeStoredObjectPath(rawMediaUrl);
     const clientMessageId = typeof req.body?.clientMessageId === "string" ? req.body.clientMessageId.trim() : "";
     if (!normalizedText && !mediaUrl) return res.status(400).json({ error: "Message text or attachment is required" });
-    if (normalizedText.length > 4000) return res.status(400).json({ error: "Message is too long" });
     if (!clientMessageId || clientMessageId.length > 120 || !/^[A-Za-z0-9._:-]+$/.test(clientMessageId)) {
       return res.status(400).json({ error: "A valid clientMessageId is required" });
     }
+    if (rawMediaUrl && (!mediaUrl || mediaUrl.length > 500 || !(await isCleanOwnedUploadObjectPath(mediaUrl, userId, ["shared"])))) {
+      return res.status(400).json({ error: "Chat attachments must pass Athoo security scanning before use" });
+    }
+    const mediaRecord = mediaUrl ? await getUploadSecurityRecord(mediaUrl) : null;
 
     const chat = await db.query.chatsTable.findFirst({ where: eq(chatsTable.id, chatId) });
     if (!chat) return res.status(404).json({ error: "Chat not found" });
@@ -213,32 +227,49 @@ router.post("/:chatId/messages", requireAuth, async (req: AuthRequest, res: Resp
       id: generateId(), chatId, senderId: userId,
       senderName,
       text: normalizedText || "Attachment", mediaUrl: mediaUrl || null,
-      mediaType: req.body?.mediaType || null, fileName: req.body?.fileName || null,
+      mediaType: mediaRecord?.detectedContentType || null,
+      fileName: mediaUrl ? safeUploadName(requestedName || mediaUrl.split("/").pop() || "attachment") : null,
       deliveryStatus: "sent", clientMessageId,
     };
-    const inserted = await db.insert(messagesTable).values(message).onConflictDoNothing().returning();
-    if (!inserted.length) {
-      const duplicate = await db.query.messagesTable.findFirst({ where: and(
-        eq(messagesTable.chatId, chatId), eq(messagesTable.senderId, userId), eq(messagesTable.clientMessageId, clientMessageId),
-      ) });
-      if (duplicate) return res.json({ message: duplicate, duplicate: true });
-      return res.status(409).json({ error: "Message could not be committed" });
-    }
-
     const recipientId = chat.participant1Id === userId ? chat.participant2Id : chat.participant1Id;
-    await db.update(chatsTable).set({
+    const result = await db.transaction(async (tx) => {
+      await tx.execute(sql`select id from chats where id = ${chatId} for update`);
+      const current = await tx.query.chatsTable.findFirst({ where: eq(chatsTable.id, chatId) });
+      if (!current || !isParticipant(current, userId)) return { kind: "unavailable" as const };
+      if (current.isLocked) return { kind: "locked" as const, reason: current.lockedReason };
+      const inserted = await tx.insert(messagesTable).values(message).onConflictDoNothing().returning();
+      if (!inserted.length) {
+        const duplicate = await tx.query.messagesTable.findFirst({ where: and(
+          eq(messagesTable.chatId, chatId), eq(messagesTable.senderId, userId), eq(messagesTable.clientMessageId, clientMessageId),
+        ) });
+        return { kind: "duplicate" as const, duplicate };
+      }
+      await tx.update(chatsTable).set({
       lastMessage: normalizedText || "Attachment", lastMessageAt: new Date(), updatedAt: new Date(),
       ...(chat.participant1Id === recipientId ? { participant1HiddenAt: null } : { participant2HiddenAt: null }),
       ...(chat.participant1Id === userId
         ? { participant1HiddenAt: null, participant1Name: senderName }
         : { participant2HiddenAt: null, participant2Name: senderName }),
     }).where(eq(chatsTable.id, chatId));
+      return { kind: "inserted" as const };
+    });
+    if (result.kind === "unavailable") return res.status(403).json({ error: "Chat unavailable" });
+    if (result.kind === "locked") return res.status(423).json({ error: result.reason || "This conversation is locked by Athoo support" });
+    if (result.kind === "duplicate") {
+      if (result.duplicate) return res.json({ message: result.duplicate, duplicate: true });
+      return res.status(409).json({ error: "Message could not be committed" });
+    }
 
     const liveRecipientConnections = emitToUser(recipientId, "chat:message", { message, chatId });
     if (liveRecipientConnections > 0) {
-      message.deliveryStatus = "delivered";
-      await db.update(messagesTable).set({ deliveryStatus: "delivered" }).where(eq(messagesTable.id, message.id));
-      emitToUser(userId, "chat:delivered", { chatId, messageId: message.id, clientMessageId });
+      const [delivered] = await db.update(messagesTable).set({ deliveryStatus: "delivered" }).where(and(eq(messagesTable.id, message.id), eq(messagesTable.deliveryStatus, "sent"))).returning({ deliveryStatus: messagesTable.deliveryStatus });
+      if (delivered) {
+        message.deliveryStatus = delivered.deliveryStatus;
+        emitToUser(userId, "chat:delivered", { chatId, messageId: message.id, clientMessageId });
+      } else {
+        const current = await db.query.messagesTable.findFirst({ where: eq(messagesTable.id, message.id), columns: { deliveryStatus: true } });
+        if (current) message.deliveryStatus = current.deliveryStatus;
+      }
     }
     emitToUser(userId, "chat:message", { message, chatId });
     notifyUser({
@@ -247,6 +278,7 @@ router.post("/:chatId/messages", requireAuth, async (req: AuthRequest, res: Resp
       body: normalizedText ? normalizedText.slice(0, 120) : "Sent an attachment",
       type: "chat", link: `/chat/${chat.id}`,
       data: { chatId: chat.id, senderId: userId, senderName: message.senderName },
+      suppressNativeAlert: isUserViewingChat(recipientId, chat.id),
     }).catch(() => undefined);
 
     return res.status(201).json({ message, duplicate: false });

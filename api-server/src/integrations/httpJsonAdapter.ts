@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+
 export type JsonRecord = Record<string, unknown>;
 
 export function envValue(name: string, fallback = ""): string {
@@ -92,11 +94,43 @@ export function buildHttpHeaders(options: {
 
   const authHeader = options.authHeaderEnv ? envValue(options.authHeaderEnv) : "";
   const authValue = options.authValueEnv ? envValue(options.authValueEnv) : "";
-  const authPrefix = options.authPrefixEnv ? envValue(options.authPrefixEnv) : "";
+  const authPrefix = options.authPrefixEnv ? (process.env[options.authPrefixEnv] ?? "").trimStart() : "";
   if (authHeader && authValue && /^[A-Za-z0-9-]{1,100}$/.test(authHeader)) {
-    headers[authHeader] = authPrefix ? `${authPrefix}${authValue}` : authValue;
+    const scheme = authPrefix.trimEnd();
+    const prefix = authHeader.toLowerCase() === "authorization" && /^(bearer|basic)$/i.test(scheme)
+      ? `${scheme} `
+      : authPrefix;
+    const existingHeader = Object.keys(headers).find(key => key.toLowerCase() === authHeader.toLowerCase());
+    if (existingHeader) delete headers[existingHeader];
+    headers[authHeader] = `${prefix}${authValue}`;
   }
   return headers;
+}
+
+export function getHttpAuthRejection(body: string): {
+  reason: "ip_not_authorized" | "credential_rejected" | "permission_denied" | "unknown";
+  rejectedIp?: string;
+} {
+  let response: unknown;
+  try {
+    response = JSON.parse(body.slice(0, 4096));
+  } catch {
+    return { reason: "unknown" };
+  }
+  const detail = [readPath(response, "code"), readPath(response, "message")]
+    .filter((value): value is string => typeof value === "string")
+    .join(" ");
+  if (/\b(?:ip|ip address)\b/i.test(detail) && /unauthori[sz]ed|not authori[sz]ed|not allowed|unrecogni[sz]ed|not whitelisted|blocked/i.test(detail)) {
+    const candidate = detail.match(/\bIP(?:\s+address)?\s*(?:[:=]\s*)?["'(\[]?([a-f0-9:.]+)/i)?.[1]?.replace(/\.$/, "");
+    return { reason: "ip_not_authorized", ...(candidate && isIP(candidate) ? { rejectedIp: candidate } : {}) };
+  }
+  if (/access denied for resource|insufficient permissions|required permission/i.test(detail)) {
+    return { reason: "permission_denied" };
+  }
+  if (/(?:api[ -]?key|\bkey\b).{0,50}(?:not found|missing|invalid|expired|disabled|inactive|not enabled)|invalid credentials/i.test(detail)) {
+    return { reason: "credential_rejected" };
+  }
+  return { reason: "unknown" };
 }
 
 export async function fetchWithTimeout(

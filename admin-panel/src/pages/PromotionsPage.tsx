@@ -1,6 +1,8 @@
+import { CommissionIncentivesSection } from "./CommissionIncentivesSection";
 import { useState } from "react";
 import { api } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
+import { usePermissions } from "@/hooks/usePermissions";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Tag, Plus, Pencil, Trash2, X, Check, Loader2, Copy, ToggleLeft, ToggleRight } from "lucide-react";
 
@@ -11,12 +13,15 @@ interface Promotion {
   discountType: "percentage" | "fixed";
   discountValue: number;
   minBookingValue?: number | null;
+  maxDiscountAmount?: number | null;
   maxUses?: number | null;
   usedCount: number;
   validFrom?: string | null;
   validUntil?: string | null;
   serviceTypes?: string[] | null;
   isActive: boolean;
+  audience: "customer" | "provider" | "both";
+  oneUsePerUser: boolean;
   createdAt: string;
 }
 
@@ -26,16 +31,19 @@ interface FormData {
   discountType: "percentage" | "fixed";
   discountValue: string;
   minBookingValue: string;
+  maxDiscountAmount: string;
   maxUses: string;
   validFrom: string;
   validUntil: string;
   isActive: boolean;
+  audience: "customer" | "provider" | "both";
+  oneUsePerUser: boolean;
 }
 
 const EMPTY: FormData = {
   code: "", description: "", discountType: "percentage",
-  discountValue: "", minBookingValue: "", maxUses: "",
-  validFrom: "", validUntil: "", isActive: true,
+  discountValue: "", minBookingValue: "", maxDiscountAmount: "", maxUses: "",
+  validFrom: "", validUntil: "", isActive: true, audience: "customer", oneUsePerUser: true,
 };
 
 function toForm(p: Promotion): FormData {
@@ -45,10 +53,13 @@ function toForm(p: Promotion): FormData {
     discountType: p.discountType,
     discountValue: String(p.discountValue),
     minBookingValue: p.minBookingValue != null ? String(p.minBookingValue) : "",
+    maxDiscountAmount: p.maxDiscountAmount != null ? String(p.maxDiscountAmount) : "",
     maxUses: p.maxUses != null ? String(p.maxUses) : "",
     validFrom: p.validFrom ? p.validFrom.split("T")[0] : "",
     validUntil: p.validUntil ? p.validUntil.split("T")[0] : "",
     isActive: p.isActive,
+    audience: p.audience || "both",
+    oneUsePerUser: p.oneUsePerUser === true,
   };
 }
 
@@ -150,6 +161,14 @@ function PromotionModal({ mode, initial, onClose, onSave, saving }: {
             </div>
           </div>
 
+          <label className="block text-sm font-medium text-slate-700">
+            Maximum discount (Rs.)
+            <input type="number" min="1" step="1"
+              className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2"
+              placeholder="Leave blank for no cap"
+              value={form.maxDiscountAmount} onChange={e => set("maxDiscountAmount", e.target.value)} />
+          </label>
+
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="text-xs font-medium text-slate-700 mb-1 block">Valid From</label>
@@ -169,10 +188,29 @@ function PromotionModal({ mode, initial, onClose, onSave, saving }: {
             </div>
           </div>
 
+          <label className="block text-sm font-medium text-slate-700">
+            Eligible accounts
+            <select className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2"
+              value={form.audience} onChange={e => set("audience", e.target.value)}>
+              <option value="both">Customers and providers</option>
+              <option value="customer">Customers only</option>
+              <option value="provider">Providers only</option>
+            </select>
+            {form.audience === "provider" && (
+              <span className="mt-1 block text-xs font-normal text-slate-500">
+                Provider-only codes cannot be redeemed in customer booking checkout.
+              </span>
+            )}
+          </label>
+          <label className="flex items-center gap-2 text-sm text-slate-700">
+            <input type="checkbox" checked={form.oneUsePerUser} onChange={e => set("oneUsePerUser", e.target.checked)} />
+            One redemption per account
+          </label>
+
           <div className="flex items-center justify-between bg-slate-50 rounded-xl px-4 py-3">
             <div>
               <p className="text-sm font-medium text-slate-700">Active Status</p>
-              <p className="text-xs text-slate-500">Customers can use this code when active</p>
+              <p className="text-xs text-slate-500">Eligible accounts can use this code until its limit is reached</p>
             </div>
             <button onClick={() => set("isActive", !form.isActive)} className="text-blue-600">
               {form.isActive ? <ToggleRight size={28} /> : <ToggleLeft size={28} className="text-slate-400" />}
@@ -199,38 +237,62 @@ function PromotionModal({ mode, initial, onClose, onSave, saving }: {
 export function PromotionsPage() {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const { hasPermission } = usePermissions();
+  const canWrite = hasPermission("promotions.write");
   const [modal, setModal] = useState<{ mode: "create" | "edit"; promo?: Promotion } | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  const [activeOnly, setActiveOnly] = useState(new URLSearchParams(window.location.search).get("status") === "active");
   const { data, isLoading } = useQuery({
-    queryKey: ["promotions"],
-    queryFn: () => api<{ promotions: Promotion[] }>("/api/admin/promotions"),
+    queryKey: ["promotions", activeOnly],
+    queryFn: () => api<{ promotions: Promotion[] }>("/api/admin/promotions", {
+      params: { status: activeOnly ? "active" : undefined },
+    }),
   });
 
   const createMut = useMutation({
-    mutationFn: (d: FormData) => api("/api/admin/promotions", { method: "POST", body: JSON.stringify({ ...d, discountValue: Number(d.discountValue), minBookingValue: d.minBookingValue ? Number(d.minBookingValue) : undefined, maxUses: d.maxUses ? Number(d.maxUses) : undefined }) }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["promotions"] }); setModal(null); setError(""); },
+    mutationFn: (d: FormData) => api("/api/admin/promotions", { method: "POST", body: JSON.stringify({ ...d, discountValue: Number(d.discountValue), minBookingValue: d.minBookingValue ? Number(d.minBookingValue) : null, maxDiscountAmount: d.maxDiscountAmount ? Number(d.maxDiscountAmount) : null, maxUses: d.maxUses ? Number(d.maxUses) : null }) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["promotions"] });
+      setModal(null);
+      setError("");
+      toast({ title: "Promotion created" });
+    },
     onError: (e: Error) => setError(e.message),
   });
 
   const updateMut = useMutation({
     mutationFn: ({ id, d }: { id: string; d: FormData }) =>
-      api(`/api/admin/promotions/${id}`, { method: "PATCH", body: JSON.stringify({ ...d, discountValue: Number(d.discountValue), minBookingValue: d.minBookingValue ? Number(d.minBookingValue) : undefined, maxUses: d.maxUses ? Number(d.maxUses) : undefined }) }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["promotions"] }); setModal(null); setError(""); },
+      api(`/api/admin/promotions/${id}`, { method: "PATCH", body: JSON.stringify({ ...d, discountValue: Number(d.discountValue), minBookingValue: d.minBookingValue ? Number(d.minBookingValue) : null, maxDiscountAmount: d.maxDiscountAmount ? Number(d.maxDiscountAmount) : null, maxUses: d.maxUses ? Number(d.maxUses) : null }) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["promotions"] });
+      setModal(null);
+      setError("");
+      toast({ title: "Promotion updated" });
+    },
     onError: (e: Error) => setError(e.message),
   });
 
   const toggleMut = useMutation({
     mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) =>
       api(`/api/admin/promotions/${id}`, { method: "PATCH", body: JSON.stringify({ isActive }) }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["promotions"] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["promotions"] });
+      toast({ title: "Promotion status updated" });
+    },
+    onError: (e: Error) => toast({ title: "Could not update promotion", description: e.message, variant: "destructive" }),
   });
 
   const deleteMut = useMutation({
     mutationFn: (id: string) => api(`/api/admin/promotions/${id}`, { method: "DELETE" }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["promotions"] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["promotions"] });
+      setConfirmDeleteId(null);
+      toast({ title: "Promotion deleted" });
+    },
+    onError: (e: Error) => toast({ title: "Could not delete promotion", description: e.message, variant: "destructive" }),
   });
 
   function copyCode(code: string) {
@@ -253,20 +315,30 @@ export function PromotionsPage() {
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">Promotions & Promo Codes</h2>
-          <p className="text-sm text-slate-500 mt-0.5">Create and manage discount codes for customers</p>
+          <p className="text-sm text-slate-500 mt-0.5">Manage final booking discounts and provider commission incentives</p>
         </div>
-        <button
-          onClick={() => { setError(""); setModal({ mode: "create" }); }}
-          className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-xl hover:bg-blue-700 transition-colors shadow-sm"
-        >
-          <Plus size={16} /> New Promotion
-        </button>
+        {canWrite ? (
+          <button
+            onClick={() => { setError(""); setModal({ mode: "create" }); }}
+            className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-xl hover:bg-blue-700 transition-colors shadow-sm"
+          >
+            <Plus size={16} /> New Promotion
+          </button>
+        ) : (
+          <span className="text-xs text-slate-400">Read only</span>
+        )}
       </div>
 
       {error && (
         <div className="bg-red-50 border border-red-200 rounded-xl p-4 text-red-700 text-sm">{error}</div>
       )}
 
+      <CommissionIncentivesSection />
+
+      <label className="inline-flex items-center gap-2 text-sm text-slate-600">
+        <input type="checkbox" checked={activeOnly} onChange={(event) => setActiveOnly(event.target.checked)} />
+        Active promotions only
+      </label>
       {isLoading ? (
         <div className="flex items-center justify-center h-48 text-slate-400">
           <Loader2 size={24} className="animate-spin mr-2" /> Loading promotions…
@@ -293,9 +365,20 @@ export function PromotionsPage() {
                         {copied === promo.code ? <Check size={14} className="text-green-500" /> : <Copy size={13} className="text-slate-400" />}
                       </button>
                     </div>
-                    <button onClick={() => toggleMut.mutate({ id: promo.id, isActive: !promo.isActive })}>
-                      {promo.isActive ? <ToggleRight size={24} className="text-blue-600" /> : <ToggleLeft size={24} className="text-slate-400" />}
-                    </button>
+                    {canWrite ? (
+                      <button
+                        onClick={() => toggleMut.mutate({ id: promo.id, isActive: !promo.isActive })}
+                        disabled={toggleMut.isPending}
+                        className="disabled:opacity-50"
+                        title={promo.isActive ? "Deactivate promotion" : "Activate promotion"}
+                      >
+                        {toggleMut.isPending
+                          ? <Loader2 size={20} className="animate-spin text-slate-400" />
+                          : promo.isActive
+                            ? <ToggleRight size={24} className="text-blue-600" />
+                            : <ToggleLeft size={24} className="text-slate-400" />}
+                      </button>
+                    ) : null}
                   </div>
                   <p className="text-sm text-slate-600">{promo.description || "—"}</p>
                 </div>
@@ -305,6 +388,7 @@ export function PromotionsPage() {
                     <span className="text-slate-500">Discount</span>
                     <span className="font-semibold text-slate-900">
                       {promo.discountType === "percentage" ? `${promo.discountValue}%` : `Rs. ${promo.discountValue}`} off
+                    {promo.maxDiscountAmount != null ? ` · up to Rs. ${promo.maxDiscountAmount.toLocaleString()}` : ""}
                     </span>
                   </div>
                   {promo.minBookingValue && (
@@ -337,24 +421,43 @@ export function PromotionsPage() {
                         {isExpired ? "Expired" : "Limit reached"}
                       </span>
                     )}
-                    <div className="flex items-center gap-1 ml-auto">
-                      <button
-                        onClick={() => { setError(""); setModal({ mode: "edit", promo }); }}
-                        className="p-1.5 rounded-lg text-slate-400 hover:bg-blue-50 hover:text-blue-600 transition-colors"
-                      >
-                        <Pencil size={15} />
-                      </button>
-                      {confirmDeleteId === promo.id ? (
-                        <span className="inline-flex items-center gap-1">
-                          <button onClick={() => { deleteMut.mutate(promo.id); setConfirmDeleteId(null); }} className="px-2 py-1 text-xs bg-red-600 text-white rounded-lg hover:bg-red-700">Delete</button>
-                          <button onClick={() => setConfirmDeleteId(null)} className="px-2 py-1 text-xs text-slate-500 hover:bg-slate-100 rounded-lg">Cancel</button>
-                        </span>
-                      ) : (
-                        <button onClick={() => setConfirmDeleteId(promo.id)} className="p-1.5 rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600 transition-colors">
-                          <Trash2 size={15} />
+                    {canWrite ? (
+                      <div className="flex items-center gap-1 ml-auto">
+                        <button
+                          onClick={() => { setError(""); setModal({ mode: "edit", promo }); }}
+                          className="p-1.5 rounded-lg text-slate-400 hover:bg-blue-50 hover:text-blue-600 transition-colors"
+                          title="Edit promotion"
+                        >
+                          <Pencil size={15} />
                         </button>
-                      )}
-                    </div>
+                        {confirmDeleteId === promo.id ? (
+                          <span className="inline-flex items-center gap-1">
+                            <button
+                              onClick={() => deleteMut.mutate(promo.id)}
+                              disabled={deleteMut.isPending}
+                              className="px-2 py-1 text-xs bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50"
+                            >
+                              {deleteMut.isPending ? "Deleting..." : "Delete"}
+                            </button>
+                            <button
+                              onClick={() => setConfirmDeleteId(null)}
+                              disabled={deleteMut.isPending}
+                              className="px-2 py-1 text-xs text-slate-500 hover:bg-slate-100 rounded-lg disabled:opacity-50"
+                            >
+                              Cancel
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => setConfirmDeleteId(promo.id)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+                            title="Delete promotion"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        )}
+                      </div>
+                    ) : null}
                   </div>
                 </div>
               </div>

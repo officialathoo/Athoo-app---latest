@@ -3,8 +3,14 @@ import { db, pool } from "@workspace/db";
 import { emailVerificationChallengesTable, usersTable } from "@workspace/db/schema";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { deliverEmailNow, queueEmail } from "./emailDelivery";
+import { logger } from "./logger";
 
-export type EmailChallengePurpose = "verify_email" | "login" | "email_change";
+export type EmailChallengePurpose =
+  | "verify_email"
+  | "login"
+  | "email_change"
+  | "account_deactivate"
+  | "account_delete";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -54,6 +60,18 @@ export async function sendEmailChallenge(args: {
   code?: string;
   errorCode?: string;
 }> {
+  if (
+    args.purpose === "verify_email" &&
+    String(process.env.EMAIL_REGISTRATION_VERIFICATION_ENABLED || "false").toLowerCase() !== "true"
+  ) {
+    return {
+      success: false,
+      expiresInSeconds: 0,
+      resendAfterSeconds: 0,
+      errorCode: "EMAIL_REGISTRATION_VERIFICATION_DISABLED",
+    };
+  }
+
   const email = normalizeEmailAddress(args.email);
   if (!email) return { success: false, expiresInSeconds: 0, resendAfterSeconds: 0, errorCode: "INVALID_EMAIL" };
   const policy = getEmailOtpPolicy();
@@ -112,7 +130,16 @@ export async function sendEmailChallenge(args: {
     throw error;
   }
 
-  const templateKey = args.purpose === "login" ? "email_login_otp" : "email_verification";
+  const accountAction = args.purpose === "account_deactivate"
+    ? "temporarily deactivate your account"
+    : args.purpose === "account_delete"
+      ? "schedule permanent account deletion"
+      : null;
+  const templateKey = accountAction
+    ? "account_action_otp"
+    : args.purpose === "login"
+      ? "email_login_otp"
+      : "email_verification";
   const delivery = await deliverEmailNow({
     userId: args.userId,
     to: email,
@@ -123,6 +150,7 @@ export async function sendEmailChallenge(args: {
       name: args.name,
       code,
       expiresMinutes: Math.ceil(policy.ttlSeconds / 60),
+      action: accountAction,
       category: "security",
     },
     metadata: {
@@ -132,6 +160,7 @@ export async function sendEmailChallenge(args: {
     },
   });
   if (!delivery.ok) {
+    logger.warn({ purpose: args.purpose, errorCode: delivery.errorCode }, "Email verification delivery failed");
     await db.update(emailVerificationChallengesTable).set({ usedAt: new Date(), invalidatedReason: "delivery_failed" })
       .where(eq(emailVerificationChallengesTable.id, id));
     return {
