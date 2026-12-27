@@ -105,7 +105,7 @@ const IDLE_PREFETCH: { key: unknown[]; perm: string; load: () => Promise<unknown
   { key: ["admin", "dashboard"], perm: "dashboard.read", load: () => api<{ dashboard: unknown }>("/api/admin/dashboard") },
   { key: ["sidebar-counts"], perm: "dashboard.read", load: () => api<{ counts: unknown }>("/api/admin/sidebar-counts") },
   { key: ["support-tickets", "all", "all", "", "", "", "", 1], perm: "support.read", load: () => api<{ tickets: unknown }>("/api/admin/support", { params: { status: "all", priority: "all", page: 1, limit: 25 } }) },
-  { key: ["reported-issues"], perm: "support.read", load: () => api<{ reports: unknown }>("/api/admin/report-issues") },
+  { key: ["report-issues", "all"], perm: "support.read", load: () => api<{ reports: unknown }>("/api/admin/report-issues") },
 ];
 
 function IdlePrefetch({ admin, enabled }: { admin: any; enabled: boolean }) {
@@ -255,7 +255,7 @@ function AppShell() {
                 <Guard perm="operations.read"><LiveJobsPage /></Guard>
               </Route>
               <Route path="/reported-issues">
-                <Guard perm="complaints.write"><ReportedIssuesPage /></Guard>
+                <Guard perm="support.read"><ReportedIssuesPage /></Guard>
               </Route>
               <Route path="/rate-requests">
                 <Guard perm="verification.write"><RateRequestsPage /></Guard>

@@ -78,13 +78,20 @@ export function PushNotificationsPage() {
       {canRead && (
         <section className="rounded-xl border bg-white p-5">
           <h2 className="text-lg font-semibold">Recent sends</h2>
-          {history.isPending && <p className="mt-3 text-sm text-slate-600">Loading history…</p>}
-          {history.isError && <p role="alert" className="mt-3 text-sm text-red-700">{history.error.message}</p>}
-          {history.data?.history.length === 0 && <p className="mt-3 text-sm text-slate-600">No notifications sent yet.</p>}
+          {history.isPending && <p role="status" className="mt-3 text-sm text-slate-600">Loading history…</p>}
+          {history.isError && (
+            <div role="alert" className="mt-3 flex flex-wrap items-center gap-3 text-sm text-red-700">
+              <p>Could not refresh notification history.</p>
+              <button type="button" disabled={history.isFetching} onClick={() => void history.refetch()} className="rounded-lg border border-red-200 px-3 py-2 font-medium disabled:opacity-60">
+                {history.isFetching ? "Retrying…" : "Try again"}
+              </button>
+            </div>
+          )}
+          {!history.isError && history.data?.history.length === 0 && <p className="mt-3 text-sm text-slate-600">No notifications sent yet.</p>}
           <ul className="mt-2 divide-y">
             {history.data?.history.map((item) => (
               <li key={item.id} className="flex flex-wrap justify-between gap-x-4 gap-y-1 py-3 text-sm">
-                <span className="min-w-0 break-words font-medium">{item.title}</span>
+                <span className="min-w-0 max-w-full [overflow-wrap:anywhere] font-medium">{item.title}</span>
                 <span className="text-slate-600">{audiences[item.audience] ?? item.audience} · {item.sentCount} in-app · {formatDate(item.createdAt)}</span>
               </li>
             ))}

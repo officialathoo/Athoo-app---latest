@@ -51,7 +51,7 @@ const NAV_SECTIONS: NavSection[] = [
       { to: "/complaints", label: "Complaints", icon: MessageSquareWarning, perm: "complaints.read" },
       { to: "/chat-moderation", label: "Chat Moderation", icon: MessageCircle, perm: "complaints.read" },
       { to: "/reviews", label: "Review Moderation", icon: Star, perm: "complaints.read" },
-      { to: "/reported-issues", label: "Reported Issues", icon: Flag, perm: "complaints.write" },
+      { to: "/reported-issues", label: "Reported Issues", icon: Flag, perm: "support.read" },
       { to: "/rate-requests", label: "Rate Requests", icon: TrendingUp, perm: "verification.write" },
     ],
   },
