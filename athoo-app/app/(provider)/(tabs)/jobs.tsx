@@ -12,7 +12,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText, ProviderJobsSkeleton, ProviderMetricCard } from "@/components/design";
-import { EmptyView } from "@/components/ui/UiState";
+import { EmptyView, ErrorView } from "@/components/ui/UiState";
 import { useTheme } from "@/context/ThemeContext";
 import { redesign } from "@/design/redesign";
 import { radius } from "@/design/tokens";
@@ -42,7 +42,7 @@ export default function ProviderJobsScreen() {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const { t, translate: tr } = useLang();
-  const { getMyBookings, loadBookings, isLoading, hasMore, isLoadingMore, loadMoreBookings } = useBookings();
+  const { getMyBookings, loadBookings, isLoading, bookingLoadFailed, olderBookingsLoadFailed, hasMore, isLoadingMore, loadMoreBookings } = useBookings();
   const { getMyNegotiations } = useNegotiation();
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
@@ -164,7 +164,7 @@ export default function ProviderJobsScreen() {
           <RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />
         }
       >
-      <View style={styles.summaryRow}>
+      {((!isLoading && !bookingLoadFailed) || allBookings.length > 0) && <View style={styles.summaryRow}>
         <ProviderMetricCard testID="provider-jobs-total" label={tr("Total")} value={allBookings.length} />
         <ProviderMetricCard testID="provider-jobs-live" label={t.live} value={liveBookings.length} tone="danger" />
         <ProviderMetricCard testID="provider-jobs-pending" label={t.pending} value={pendingCount} tone="warning" />
@@ -174,9 +174,11 @@ export default function ProviderJobsScreen() {
           value={allBookings.filter((b) => b.status === "completed").length}
           tone="success"
         />
-      </View>
+      </View>}
         {isLoading && allBookings.length === 0 && activeFilter !== "negotiations" ? (
           <ProviderJobsSkeleton />
+        ) : bookingLoadFailed && allBookings.length === 0 && activeFilter !== "negotiations" ? (
+          <ErrorView compact title={tr("Could not load jobs")} onRetry={() => void loadBookings()} />
         ) : activeFilter === "negotiations" ? (
           myNegotiations.length === 0 ? (
             <EmptyView
@@ -341,6 +343,12 @@ export default function ProviderJobsScreen() {
               }
             />
           ))
+        )}
+        {activeFilter !== "negotiations" && bookingLoadFailed && allBookings.length > 0 && (
+          <ErrorView compact title={tr("Could not refresh jobs")} onRetry={() => void handleRefresh()} />
+        )}
+        {activeFilter !== "negotiations" && olderBookingsLoadFailed && hasMore && (
+          <AppText variant="caption" tone="secondary" accessibilityRole="alert">{tr("Could not load older jobs")}</AppText>
         )}
         {activeFilter !== "negotiations" && hasMore ? (
           <Pressable

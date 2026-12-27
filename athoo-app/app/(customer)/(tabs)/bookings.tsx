@@ -7,6 +7,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -15,6 +16,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AnimatedCard } from "@/components/ui/AnimatedCard";
+import { ErrorView, LoadingView } from "@/components/ui/UiState";
 import { BookingCard } from "@/components/ui/BookingCard";
 import { useAuth } from "@/context/AuthContext";
 import { useBookings, BookingStatus, Booking } from "@/context/BookingContext";
@@ -29,16 +31,26 @@ import { redesign } from "@/design/redesign";
 
 export default function BookingsScreen() {
   const { user } = useAuth();
-  const { getMyBookings, pendingAlerts, consumeAlerts, rateBooking, hasMore, isLoadingMore, loadMoreBookings } = useBookings();
+  const { getMyBookings, pendingAlerts, consumeAlerts, rateBooking, isLoading, bookingLoadFailed, olderBookingsLoadFailed, hasMore, isLoadingMore, loadBookings, loadMoreBookings } = useBookings();
   const { getOrCreateChat } = useChat();
   const { push } = useNotifications();
   const [rateTarget, setRateTarget] = useState<Booking | null>(null);
   const [ratingVal, setRatingVal] = useState(5);
   const [reviewText, setReviewText] = useState("");
   const [ratingLoading, setRatingLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const refreshBookings = async () => {
+    setRefreshing(true);
+    try {
+      await loadBookings({ silent: true });
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const handleRateBooking = async () => {
-    if (!rateTarget) return;
+    if (!rateTarget || ratingLoading) return;
     setRatingLoading(true);
     try {
       await rateBooking(rateTarget.id, ratingVal, reviewText.trim());
@@ -367,8 +379,9 @@ export default function BookingsScreen() {
         style={styles.scroll}
         contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 80 }]}
         showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refreshBookings()} />}
       >
-      <View>
+      {((!isLoading && !bookingLoadFailed) || allBookings.length > 0) && <View>
         <View style={styles.summaryStrip}>
           <View style={styles.stripItem}>
             <Text style={styles.stripVal}>{allBookings.length}</Text>
@@ -381,14 +394,18 @@ export default function BookingsScreen() {
           </View>
           <View style={styles.stripDiv} />
           <View style={styles.stripItem}>
-            <Text style={styles.stripVal}>
-              Rs.{totalSpent.toLocaleString()}
+            <Text style={styles.stripVal} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} accessibilityLabel={formatCurrency(totalSpent)}>
+              {formatCurrency(totalSpent)}
             </Text>
             <Text style={styles.stripLabel}>{t.spent}</Text>
           </View>
         </View>
-      </View>
-        {filtered.length === 0 ? (
+      </View>}
+        {isLoading && allBookings.length === 0 ? (
+          <LoadingView compact label={tr("Loading bookings...")} />
+        ) : bookingLoadFailed && allBookings.length === 0 ? (
+          <ErrorView compact title={tr("Could not load bookings")} onRetry={() => void loadBookings()} />
+        ) : filtered.length === 0 ? (
           <AnimatedCard>
             <View style={styles.empty}>
               <View style={styles.emptyIcon}>
@@ -427,6 +444,12 @@ export default function BookingsScreen() {
           ))
         )}
 
+        {bookingLoadFailed && allBookings.length > 0 && (
+          <ErrorView compact title={tr("Could not refresh bookings")} onRetry={() => void refreshBookings()} />
+        )}
+        {olderBookingsLoadFailed && hasMore && (
+          <Text accessibilityRole="alert" style={[styles.emptySubtitle, localizedText]}>{tr("Could not load older bookings")}</Text>
+        )}
         {mainTab === "bookings" && hasMore ? (
           <Pressable
             accessibilityRole="button"

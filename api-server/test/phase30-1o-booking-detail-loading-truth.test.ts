@@ -29,10 +29,10 @@ test("Phase 30.1O preserves conservative detail polling and delegates overlap pr
   assert.match(screen, /AppState\.addEventListener/);
   assert.match(screen, /void refreshBooking\("background"\)/);
   assert.match(screen, /void refreshBooking\("retry"\)/);
-  assert.match(context, /const loadInFlightRef = useRef\(false\)/);
-  assert.match(context, /if \(loadInFlightRef\.current\) return/);
-  assert.match(context, /loadInFlightRef\.current = true/);
-  assert.match(context, /loadInFlightRef\.current = false/);
+  assert.match(context, /if \(pending\?\.userId === currentUser\.id\) return pending\.promise/);
+  assert.match(context, /loadInFlightRef\.current = \{ userId: currentUser\.id, promise \}/);
+  assert.match(context, /if \(loadInFlightRef\.current\?\.promise === promise\)/);
+  assert.match(context, /if \(currentUserIdRef\.current !== currentUser\.id\) return/);
 });
 
 test("Phase 30.1O preserves booking actions, realtime location, chat and calls", () => {
@@ -46,4 +46,15 @@ test("Phase 30.1O preserves booking actions, realtime location, chat and calls",
   assert.match(screen, /startOutgoingCall/);
   assert.match(screen, /rateBooking/);
   assert.match(screen, /updateBookingStatus/);
+});
+
+test("booking lists separate an initial failure from a genuine empty result and keep pagination retryable", () => {
+  const customer = read("athoo-app/app/(customer)/(tabs)/bookings.tsx");
+  const provider = read("athoo-app/app/(provider)/(tabs)/jobs.tsx");
+  for (const screen of [customer, provider]) {
+    assert.match(screen, /bookingLoadFailed && allBookings\.length === 0/);
+    assert.match(screen, /onRetry=\{\(\) => void loadBookings\(\)\}/);
+    assert.match(screen, /olderBookingsLoadFailed && hasMore/);
+    assert.match(screen, /onPress=\{\(\) => void loadMoreBookings\(\)\}/);
+  }
 });

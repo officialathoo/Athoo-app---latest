@@ -89,6 +89,8 @@ export interface BookingAlert {
 interface BookingContextType {
   bookings: Booking[];
   isLoading: boolean;
+  bookingLoadFailed: boolean;
+  olderBookingsLoadFailed: boolean;
   hasMore: boolean;
   isLoadingMore: boolean;
   pendingAlerts: BookingAlert[];
@@ -254,7 +256,9 @@ async function saveSeenArrivals(map: Record<string, string>): Promise<void> {
 export function BookingProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
   const [bookings, setBookings] = useState<Booking[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(Boolean(user));
+  const [bookingLoadFailed, setBookingLoadFailed] = useState(false);
+  const [olderBookingsLoadFailed, setOlderBookingsLoadFailed] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [pendingAlerts, setPendingAlerts] = useState<BookingAlert[]>([]);
@@ -266,12 +270,14 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const initializedRef = useRef(false);
-  const loadInFlightRef = useRef(false);
+  const currentUserIdRef = useRef(user?.id);
+  currentUserIdRef.current = user?.id;
+  const loadInFlightRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
   const pollInFlightRef = useRef(false);
   const appStateRef = useRef<AppStateStatus>(AppState.currentState);
   const bookingsRef = useRef<Booking[]>([]);
   const nextCursorRef = useRef<string | null>(null);
-  const loadMoreInFlightRef = useRef(false);
+  const loadMoreInFlightRef = useRef<{ userId: string } | null>(null);
   const lastFullLoadAtRef = useRef(0);
 
   useEffect(() => {
@@ -295,41 +301,57 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
       setPendingRatingBooking(null);
       return;
     }
-    if (loadInFlightRef.current) return;
+    const pending = loadInFlightRef.current;
+    if (pending?.userId === currentUser.id) return pending.promise;
 
-    loadInFlightRef.current = true;
     const showLoader = opts?.silent !== true && bookingsRef.current.length === 0;
     if (showLoader) setIsLoading(true);
-    try {
-      const res = await api.getBookings({ limit: BOOKING_PAGE_SIZE });
-      const fresh = Array.isArray(res?.bookings) ? (res.bookings as Booking[]) : [];
-      const merged = mergeBookings(bookingsRef.current, fresh);
-      setBookings(merged);
-      bookingsRef.current = merged;
-      nextCursorRef.current = res.nextCursor || null;
-      setHasMore(Boolean(res.hasMore && res.nextCursor));
-      lastFullLoadAtRef.current = Date.now();
-      void writeBookingCache(currentUser.id, merged);
-    } catch (e: any) {
-      const msg = String(e?.message || e || "");
-      if (!msg.includes("401") && !msg.includes("Unauthorized") && !msg.toLowerCase().includes("timeout")) {
-        appLogger.warn("bookings", "Failed to load bookings:", e);
+    const promise = (async () => {
+      try {
+        const res = await api.getBookings({ limit: BOOKING_PAGE_SIZE });
+        if (currentUserIdRef.current !== currentUser.id) return;
+        const fresh = Array.isArray(res?.bookings) ? (res.bookings as Booking[]) : [];
+        const merged = mergeBookings(bookingsRef.current, fresh);
+        setBookings(merged);
+        bookingsRef.current = merged;
+        setBookingLoadFailed(false);
+        setOlderBookingsLoadFailed(false);
+        nextCursorRef.current = res.nextCursor || null;
+        setHasMore(Boolean(res.hasMore && res.nextCursor));
+        lastFullLoadAtRef.current = Date.now();
+        void writeBookingCache(currentUser.id, merged);
+      } catch (e: any) {
+        if (currentUserIdRef.current !== currentUser.id) return;
+        setBookingLoadFailed(true);
+        const msg = String(e?.message || e || "");
+        if (!msg.includes("401") && !msg.includes("Unauthorized") && !msg.toLowerCase().includes("timeout")) {
+          appLogger.warn("bookings", "Failed to load bookings:", e);
+        }
       }
+    })();
+    loadInFlightRef.current = { userId: currentUser.id, promise };
+    try {
+      await promise;
     } finally {
-      loadInFlightRef.current = false;
-      if (showLoader) setIsLoading(false);
+      if (loadInFlightRef.current?.promise === promise) {
+        loadInFlightRef.current = null;
+        if (showLoader && currentUserIdRef.current === currentUser.id) setIsLoading(false);
+      }
     }
   }, [user?.id]);
 
   const loadMoreBookings = useCallback(async () => {
     const currentUser = user;
     const cursor = nextCursorRef.current;
-    if (!currentUser || !cursor || loadMoreInFlightRef.current) return;
-    loadMoreInFlightRef.current = true;
+    if (!currentUser || !cursor || loadMoreInFlightRef.current?.userId === currentUser.id) return;
+    const request = { userId: currentUser.id };
+    loadMoreInFlightRef.current = request;
     setIsLoadingMore(true);
     try {
       const res = await api.getBookings({ limit: BOOKING_PAGE_SIZE, cursor });
+      if (currentUserIdRef.current !== currentUser.id || nextCursorRef.current !== cursor) return;
       const page = Array.isArray(res?.bookings) ? (res.bookings as Booking[]) : [];
+      setOlderBookingsLoadFailed(false);
       const merged = mergeBookings(bookingsRef.current, page);
       setBookings(merged);
       bookingsRef.current = merged;
@@ -338,16 +360,24 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
       lastFullLoadAtRef.current = Date.now();
       void writeBookingCache(currentUser.id, merged);
     } catch (error) {
+      if (currentUserIdRef.current !== currentUser.id || nextCursorRef.current !== cursor) return;
+      setOlderBookingsLoadFailed(true);
       appLogger.warn("bookings", "Failed to load older bookings:", error);
     } finally {
-      loadMoreInFlightRef.current = false;
-      setIsLoadingMore(false);
+      if (loadMoreInFlightRef.current === request) {
+        loadMoreInFlightRef.current = null;
+        if (currentUserIdRef.current === currentUser.id) setIsLoadingMore(false);
+      }
     }
   }, [user?.id]);
 
   useEffect(() => {
     let cancelled = false;
     initializedRef.current = false;
+    setBookingLoadFailed(false);
+    setOlderBookingsLoadFailed(false);
+    setIsLoading(Boolean(user));
+    setIsLoadingMore(false);
     if (!user) {
       setBookings([]);
       bookingsRef.current = [];
@@ -367,7 +397,9 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
         setBookings(cached);
         bookingsRef.current = cached;
       }
+      if (cached.length > 0) setIsLoading(false);
       await loadBookings({ silent: cached.length > 0 });
+      if (!cancelled) setIsLoading(false);
     })();
 
     return () => {
@@ -738,6 +770,8 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
       value={{
         bookings,
         isLoading,
+        bookingLoadFailed,
+        olderBookingsLoadFailed,
         hasMore,
         isLoadingMore,
         pendingAlerts,
