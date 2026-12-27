@@ -1,0 +1,34 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createLocalTokenBuckets, privateQuotaKey, isPublicFallbackRead, REDIS_TOKEN_BUCKET_LUA } from "../src/lib/tokenBucket.ts";
+
+test("outage budget permits only bounded bursts and refills deterministically", () => {
+  let clock = 0;
+  const limiter = createLocalTokenBuckets(3, 3000, 2, () => clock);
+  assert.deepEqual([0, 1, 2, 3].map(() => limiter.consume("client-a").allowed), [true, true, true, false]);
+  clock = 1000;
+  assert.equal(limiter.consume("client-a").allowed, true);
+  assert.equal(limiter.consume("client-a").allowed, false);
+  assert.equal(limiter.consume("client-b").allowed, true);
+  assert.equal(limiter.consume("client-c").allowed, false);
+  assert.equal(limiter.size(), 2);
+  clock = 8000;
+  assert.equal(limiter.consume("client-c").allowed, true);
+  assert.ok(limiter.size() <= 2);
+});
+
+test("fallback excludes authenticated reads and all non-allowlisted paths", () => {
+  for (const path of ["/categories", "/marketing/banners", "/marketing/announcements"]) assert.equal(isPublicFallbackRead("GET", path, undefined, undefined), true);
+  for (const [method, path, token, cookie] of [["POST", "/categories"], ["GET", "/categories", "Bearer test"], ["GET", "/categories", undefined, "session=test"], ["GET", "/auth/login"], ["GET", "/payments"], ["GET", "/categories/private"]]) assert.equal(isPublicFallbackRead(method!, path!, token, cookie), false);
+});
+
+test("quota keys separate namespaces and scopes without exposing identities", () => {
+  const identity = "private-user-id";
+  const key = privateQuotaKey("staging", "api-token", identity, "a-test-only-secret");
+  assert.ok(key.startsWith("rl:staging:public-platform:v2:api-token:"));
+  assert.ok(!key.includes(identity));
+  assert.notEqual(key, privateQuotaKey("production", "api-token", identity, "a-test-only-secret"));
+  assert.notEqual(key, privateQuotaKey("staging", "api-ip", identity, "a-test-only-secret"));
+  assert.match(REDIS_TOKEN_BUCKET_LUA, /redis.call\('TIME'\)/);
+  assert.match(REDIS_TOKEN_BUCKET_LUA, /redis.call\('PEXPIRE'/);
+});

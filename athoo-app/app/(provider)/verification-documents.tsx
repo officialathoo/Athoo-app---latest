@@ -1,3 +1,4 @@
+import { ScreenListSkeleton } from "@/components/design";
 import { Icon } from "@/components/ui/Icon";
 import { useTheme } from "@/context/ThemeContext";
 import type { AthooTheme } from "@/design/theme";
@@ -121,6 +122,7 @@ export default function VerificationDocumentsScreen() {
     try {
       const result = await api.getDocumentRenewals();
       setDocuments(result.documents || []);
+      setLoadError("");
       setRequests(result.requests || []);
       setCompliance(result.compliance || null);
       documentsLoadedRef.current = true;
@@ -331,10 +333,7 @@ export default function VerificationDocumentsScreen() {
         ) : null}
 
         {loading && !documentsLoadedRef.current ? (
-          <View style={styles.policyBox} accessibilityRole="progressbar">
-            <ActivityIndicator size="small" color={theme.colors.primary} />
-            <Text style={styles.policyText}>Loading verification documents and review status...</Text>
-          </View>
+          <ScreenListSkeleton label="Loading verification documents and review status..." count={3} />
         ) : loadError && !documentsLoadedRef.current ? (
           <View
             style={[

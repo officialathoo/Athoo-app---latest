@@ -1,3 +1,4 @@
+import { ScreenListSkeleton } from "@/components/design";
 import { LocationSearchPicker, type LocationSelection } from "@/components/maps/LocationSearchPicker";
 import { OpenStreetMapPreview } from "@/components/maps/OpenStreetMapPreview";
 import { AnimatedCard } from "@/components/ui/AnimatedCard";
@@ -99,6 +100,7 @@ export default function AddressesScreen() {
     try {
       const res = await api.getAddresses();
       setAddresses(res.addresses || []);
+      setLoadError("");
       loadedRef.current = true;
       lastLoadedAtRef.current = Date.now();
     } catch (error) {
@@ -250,6 +252,7 @@ export default function AddressesScreen() {
     try {
       const res = await api.deleteAddress(id);
       setAddresses(res.addresses || []);
+      setLoadError("");
       showSuccess(tr("Removed"), tr("Address deleted."));
     } catch (error) {
       showError(tr("Could not delete"), apiErrorToMessage(error, tr("We could not delete this address.")));
@@ -260,6 +263,7 @@ export default function AddressesScreen() {
     try {
       const res = await api.setDefaultAddress(id);
       setAddresses(res.addresses || []);
+      setLoadError("");
       showSuccess(tr("Default updated"), tr("This address will be selected first for new bookings."));
     } catch (error) {
       showError(tr("Could not update"), apiErrorToMessage(error, tr("We could not update the default address.")));
@@ -408,9 +412,9 @@ export default function AddressesScreen() {
           </View>
         ) : null}
 
-        {loading ? (
-          <View style={styles.emptyState}><ActivityIndicator size="large" color={theme.colors.primary} /></View>
-        ) : addresses.length === 0 && !adding ? (
+        {loading && !loadedRef.current ? (
+          <ScreenListSkeleton label={tr("Loading saved addresses…")} />
+        ) : loadedRef.current && addresses.length === 0 && !adding && !loadError ? (
           <View style={styles.emptyState}>
             <Icon name="map-pin" size={40} color={theme.colors.textMuted} />
             <Text style={[styles.emptyTitle, { color: theme.colors.text, textAlign, writingDirection }]}>{tr("No Saved Addresses")}</Text>

@@ -5,6 +5,7 @@ import { logger } from "../lib/logger";
 import { getMapConfigurationStatus } from "../lib/mapConfiguration";
 import { mapRuntimeOverridesFromSettings } from "../lib/mapRuntime";
 import healthRouter from "./health";
+import { getAccessTokenJwks } from "../middlewares/auth";
 import storageRouter from "./storage";
 import authSelectedRecoveryRouter from "./authSelectedRecovery";
 import authRouter from "./auth";
@@ -43,6 +44,12 @@ import documentRenewalsRouter, { documentRenewalsAdminRouter } from "./document-
 const router: IRouter = Router();
 
 router.use(healthRouter);
+// Public verification keys only. The gateway may cache this document; private
+// key material never crosses the origin boundary.
+router.get("/auth/jwks", (_req, res) => {
+  res.setHeader("Cache-Control", "public, max-age=300, must-revalidate");
+  return res.json(getAccessTokenJwks());
+});
 router.use(storageRouter);
 // Selected password-recovery delivery must win before the legacy auth router.
 router.use("/auth", authSelectedRecoveryRouter);

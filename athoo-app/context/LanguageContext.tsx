@@ -211,6 +211,15 @@ const UR = {
 
 
 const UR_MESSAGES: Record<string, string> = {
+  "Job Details": "کام کی تفصیلات",
+  "Job unavailable": "کام دستیاب نہیں",
+  "Loading job details": "کام کی تفصیلات لوڈ ہو رہی ہیں",
+  "Loading job details…": "کام کی تفصیلات لوڈ ہو رہی ہیں…",
+  "This job is no longer available.": "یہ کام اب دستیاب نہیں ہے۔",
+  "We couldn't load this job. Please try again.": "کام کی تفصیلات لوڈ نہیں ہو سکیں۔ دوبارہ کوشش کریں۔",
+  "This job could not be found or loaded.": "یہ کام نہیں ملا یا لوڈ نہیں ہو سکا۔",
+  "Loading bookings…": "بکنگز لوڈ ہو رہی ہیں…",
+  "Go back": "واپس جائیں",
   "One provider responded": "ایک کاریگر نے جواب دیا",
   "{{count}} providers responded": "{{count}} کاریگروں نے جواب دیا",
   "Filters": "فلٹرز",
@@ -687,6 +696,7 @@ const UR_MESSAGES: Record<string, string> = {
   "Invoices appear after service completion": "سروس مکمل ہونے کے بعد انوائس یہاں ظاہر ہوں گے",
   "Invoices unavailable": "انوائس دستیاب نہیں",
   "Keep Plan": "پلان برقرار رکھیں",
+  "Loading saved addresses…": "محفوظ پتے لوڈ ہو رہے ہیں…",
   "Loading refunds…": "رقم واپسی کی درخواستیں لوڈ ہو رہی ہیں…",
   "Loading withdrawals…": "رقم نکلوانے کی درخواستیں لوڈ ہو رہی ہیں…",
   "Loading...": "لوڈ ہو رہا ہے…",

@@ -1,3 +1,4 @@
+import { ScreenListSkeleton } from "@/components/design/ScreenListSkeleton";
 import { AthooTheme } from "@/design/theme";
 import { redesign } from "@/design/redesign";
 import { useLang } from "@/context/LanguageContext";
@@ -77,6 +78,8 @@ export default function RefundRequestsScreen() {
 
   const [bookings, setBookings] = useState<RefundEligibleBooking[]>([]);
   const [loadingBookings, setLoadingBookings] = useState(false);
+  const [eligibleBookingsError, setEligibleBookingsError] = useState("");
+  const eligibleBookingsInFlight = useRef(false);
   const [bookingSearch, setBookingSearch] = useState("");
   const [showBookingPicker, setShowBookingPicker] = useState(false);
   const [selectedBooking, setSelectedBooking] = useState<RefundEligibleBooking | null>(null);
@@ -97,6 +100,7 @@ export default function RefundRequestsScreen() {
     try {
       const res = await api.getMyRefunds();
       setRefunds(res.refunds || []);
+      setError(null);
       refundsLoadedRef.current = true;
       refundsLastLoadedAtRef.current = Date.now();
     } catch (e: any) {
@@ -111,13 +115,19 @@ export default function RefundRequestsScreen() {
   }, [tr]);
 
   async function loadBookings() {
+    if (eligibleBookingsInFlight.current) return;
+    eligibleBookingsInFlight.current = true;
+    setEligibleBookingsError("");
     setLoadingBookings(true);
     try {
       const res = await api.getRefundEligibleBookings(50);
       setBookings(res.eligibleBookings || []);
     } catch (caught) {
-      showError(tr("Unable to load eligible bookings"), apiErrorToMessage(caught, tr("We couldn't load bookings that are eligible for a refund.")));
+      const message = apiErrorToMessage(caught, tr("We couldn't load bookings that are eligible for a refund."));
+      setEligibleBookingsError(message);
+      showError(tr("Unable to load eligible bookings"), message);
     } finally {
+      eligibleBookingsInFlight.current = false;
       setLoadingBookings(false);
     }
   }
@@ -274,7 +284,14 @@ export default function RefundRequestsScreen() {
                       onChangeText={setBookingSearch}
                     />
                     {loadingBookings ? (
-                      <ActivityIndicator color={theme.colors.primary} style={{ padding: 16 }} />
+                      <ScreenListSkeleton label={tr("Loading bookings…")} count={2} style={{ padding: 10 }} />
+                    ) : eligibleBookingsError ? (
+                      <View style={{ padding: 12, gap: 8 }} accessibilityRole="alert">
+                        <Text style={styles.pickerEmpty}>{eligibleBookingsError}</Text>
+                        <Pressable onPress={() => void loadBookings()} accessibilityRole="button" testID="refund-eligible-bookings-retry" style={{ padding: 10, alignItems: "center" }}>
+                          <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>{tr("Retry")}</Text>
+                        </Pressable>
+                      </View>
                     ) : filteredBookings.length === 0 ? (
                       <Text style={styles.pickerEmpty}>{tr("No eligible paid bookings are available. A booking with an open or fully paid refund is not shown here.")}</Text>
                     ) : (
@@ -394,10 +411,7 @@ export default function RefundRequestsScreen() {
           )}
 
           {loading ? (
-            <View style={styles.loadingBox}>
-              <ActivityIndicator color={theme.colors.primary} size="large" />
-              <Text style={styles.loadingText}>{tr("Loading refunds…")}</Text>
-            </View>
+            <ScreenListSkeleton label={tr("Loading refunds…")} />
           ) : error ? (
             <View style={styles.emptyBox}>
               <View style={[styles.emptyIcon, { backgroundColor: theme.colors.dangerSoft }]}>

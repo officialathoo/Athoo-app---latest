@@ -23,7 +23,7 @@ let inactivitySweepRunning = false;
 
 type ActivityUser = Pick<
   User,
-  "id" | "name" | "role" | "email" | "inactivityState" | "isDeactivated" | "isBlocked" | "accountStatus"
+  "id" | "role" | "inactivityState" | "isDeactivated" | "isBlocked" | "accountStatus"
 >;
 
 function eligibleForActivity(user: ActivityUser): boolean {

@@ -11,6 +11,8 @@ import {
   type AuthRequest,
 } from "../middlewares/auth";
 import { emitToRole } from "../lib/eventBus";
+import { isInProcessCacheEnabled } from "../lib/infrastructureConfiguration";
+import { createPublicReadCache } from "../lib/publicReadCache";
 
 async function getAdminName(userId: string): Promise<string> {
   try {
@@ -51,7 +53,17 @@ function validateCategoryValues(input: Record<string, unknown>, creating = false
   return null;
 }
 
+const categoryTtl = Number(process.env.PUBLIC_CATEGORY_CACHE_TTL_MS ?? 2500);
+const activeCategories = createPublicReadCache(async () => db
+  .select()
+  .from(serviceCategoriesTable)
+  .where(eq(serviceCategoriesTable.isActive, true))
+  .orderBy(asc(serviceCategoriesTable.sortOrder), asc(serviceCategoriesTable.name)),
+  Number.isFinite(categoryTtl) ? Math.max(0, Math.min(30_000, categoryTtl)) : 2500,
+);
+
 function emitCategoryChanged(action: string, category?: any) {
+  activeCategories.invalidate();
   const payload = { resource: "categories", action, category, updatedAt: new Date().toISOString() };
   emitToRole("customer", "admin:event", payload);
   emitToRole("provider", "admin:event", payload);
@@ -63,12 +75,9 @@ function emitCategoryChanged(action: string, category?: any) {
 // authenticated /api/admin/categories route.
 router.get("/", async (_req, res) => {
   try {
-    const rows = await db
-      .select()
-      .from(serviceCategoriesTable)
-      .where(eq(serviceCategoriesTable.isActive, true))
-      .orderBy(asc(serviceCategoriesTable.sortOrder), asc(serviceCategoriesTable.name));
-    return res.json({ categories: rows });
+    const { value, state } = await activeCategories.read(isInProcessCacheEnabled());
+    if (state !== "bypass") res.setHeader("X-Athoo-Cache", `micro-${state}`);
+    return res.json({ categories: value });
   } catch (e) {
     logger.error({ err: e }, "categories.list error");
     return res.status(500).json({ error: "Failed to load categories" });
@@ -78,7 +87,7 @@ router.get("/", async (_req, res) => {
 router.get("/:slug", async (req, res) => {
   try {
     const row = await db.query.serviceCategoriesTable.findFirst({
-      where: eq(serviceCategoriesTable.slug, req.params.slug),
+      where: and(eq(serviceCategoriesTable.slug, req.params.slug), eq(serviceCategoriesTable.isActive, true)),
     });
     if (!row) return res.status(404).json({ error: "Category not found" });
     return res.json({ category: row });

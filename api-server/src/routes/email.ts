@@ -206,7 +206,7 @@ adminRouter.use(requireAuth, requireAdmin);
 
 adminRouter.get("/status", requirePermission("notifications.read"), async (_req, res) => {
   const config = await getRuntimeEmailConfigurationStatus();
-  const counts = await pool.query<{ status: string; count: string }>("SELECT status, count(*)::text AS count FROM email_deliveries GROUP BY status").catch(() => ({ rows: [] } as any));
+  const counts = await pool.query<{ status: string; count: string }>("SELECT status, count(*)::text AS count FROM email_deliveries GROUP BY status");
   const deliveryCounts = Object.fromEntries(counts.rows.map((row: { status: string; count: string }) => [row.status, Number(row.count)]));
   return res.json({ config, deliveryCounts, marketingEnabled: process.env.EMAIL_MARKETING_ENABLED === "true", marketingMaxRecipients: boundedInt(process.env.EMAIL_MARKETING_MAX_RECIPIENTS, 500, 1, 10_000) });
 });
@@ -230,7 +230,14 @@ adminRouter.post("/test", requirePermission("settings.write"), async (req: AuthR
     metadata: { initiatedBy: req.user!.userId },
   });
   await audit(req, "email.test.send", "email_delivery", result.deliveryId, { to, ok: result.ok });
-  return res.status(result.ok ? 200 : 503).json(result);
+  if (result.ok) return res.json(result);
+  const authRejected = result.errorCode === "EMAIL_HTTP_401" || result.errorCode === "EMAIL_HTTP_403";
+  return res.status(503).json({
+    ...result,
+    error: authRejected
+      ? "The email provider rejected authentication. Check the API credential and authorization header in the server settings."
+      : "The test email could not be sent. Check the delivery log for details.",
+  });
 });
 
 adminRouter.get("/deliveries", requirePermission("notifications.read"), async (req, res) => {
@@ -239,7 +246,21 @@ adminRouter.get("/deliveries", requirePermission("notifications.read"), async (r
   const status = String(req.query.status || "").trim();
   const where = status ? eq(emailDeliveriesTable.status, status) : undefined;
   const [deliveries, totalRows] = await Promise.all([
-    db.select().from(emailDeliveriesTable).where(where).orderBy(desc(emailDeliveriesTable.queuedAt)).limit(limit).offset(offset),
+    db.select({
+      id: emailDeliveriesTable.id,
+      toEmail: emailDeliveriesTable.toEmail,
+      templateKey: emailDeliveriesTable.templateKey,
+      category: emailDeliveriesTable.category,
+      subject: emailDeliveriesTable.subject,
+      provider: emailDeliveriesTable.provider,
+      status: emailDeliveriesTable.status,
+      attempts: emailDeliveriesTable.attempts,
+      maxAttempts: emailDeliveriesTable.maxAttempts,
+      lastError: emailDeliveriesTable.lastError,
+      queuedAt: emailDeliveriesTable.queuedAt,
+      sentAt: emailDeliveriesTable.sentAt,
+      failedAt: emailDeliveriesTable.failedAt,
+    }).from(emailDeliveriesTable).where(where).orderBy(desc(emailDeliveriesTable.queuedAt)).limit(limit).offset(offset),
     db.select({ count: sql<number>`count(*)::int` }).from(emailDeliveriesTable).where(where),
   ]);
   return res.json({ deliveries, pagination: { limit, offset, total: Number(totalRows[0]?.count || 0) } });

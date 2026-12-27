@@ -1,10 +1,11 @@
 import { Router, type Response } from "express";
 import { db } from "@workspace/db";
-import { reportIssuesTable, usersTable } from "@workspace/db/schema";
-import { eq, desc } from "drizzle-orm";
+import { bookingsTable, reportIssuesTable, usersTable } from "@workspace/db/schema";
+import { and, eq, desc, or } from "drizzle-orm";
 import { requireAuth, requireAdmin, requirePermission, type AuthRequest } from "../middlewares/auth";
 import { logger } from "../lib/logger";
 import { createAdminNotification } from "../lib/adminNotifications";
+import { parseReportIssue, parseReportReview, bookingReportCounterpart, isReportStatus } from "../lib/reportIssueValidation";
 import crypto from "crypto";
 
 function generateId(): string { return crypto.randomUUID(); }
@@ -14,34 +15,40 @@ const adminRouter = Router();
 
 // POST /report-issues — authenticated user reports an issue
 userRouter.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
+  const input = parseReportIssue(req.body);
+  if (!input) return res.status(400).json({ error: "Enter a valid category and description (up to 4,000 characters)." });
+  const { bookingId, reportedId, reportedName, category, description } = input;
+
   try {
-    const { bookingId, reportedId, reportedName, category, description } = req.body as Record<string, any>;
-    if (!category?.trim() || !description?.trim()) {
-      return res.status(400).json({ error: "Category and description are required" });
-    }
-    let resolvedReportedId: string | null = reportedId || null;
-    let resolvedReportedName: string | null = null;
+    const reporterId = req.user!.userId;
+    let resolvedReportedId: string | null = null;
+    let resolvedReportedName: string | null = reportedName?.trim() || null;
     let resolvedReportedPublicId: string | null = null;
-    if (resolvedReportedId) {
-      const [reportedUser] = await db
-        .select({ id: usersTable.id, name: usersTable.name, publicId: usersTable.publicId })
-        .from(usersTable)
-        .where(eq(usersTable.id, resolvedReportedId))
-        .limit(1);
-      if (!reportedUser) {
-        resolvedReportedId = null;
-      } else {
-        resolvedReportedName = reportedUser.name || reportedName || "Unknown";
-        resolvedReportedPublicId = reportedUser.publicId || null;
+    if (bookingId) {
+      const booking = await db.query.bookingsTable.findFirst({
+        where: and(eq(bookingsTable.id, bookingId), or(eq(bookingsTable.customerId, reporterId), eq(bookingsTable.providerId, reporterId))),
+        columns: { customerId: true, providerId: true },
+      });
+      if (!booking) return res.status(404).json({ error: "Booking not found." });
+      const counterpart = bookingReportCounterpart(booking, reporterId);
+      if (!counterpart) return res.status(404).json({ error: "Booking not found." });
+      if (reportedId && reportedId !== counterpart) {
+        return res.status(400).json({ error: "Select a participant from this booking." });
       }
-    }
-    if (!resolvedReportedId && reportedName?.trim()) {
-      resolvedReportedName = String(reportedName).trim();
+      const reportedUser = await db.query.usersTable.findFirst({
+        where: eq(usersTable.id, counterpart),
+        columns: { id: true, name: true, publicId: true },
+      });
+      resolvedReportedId = reportedUser?.id ?? null;
+      resolvedReportedName = reportedUser?.name || null;
+      resolvedReportedPublicId = reportedUser?.publicId ?? null;
+    } else if (reportedId) {
+      return res.status(400).json({ error: "Select a booking before reporting a participant." });
     }
     const report = {
       id: generateId(),
       bookingId: bookingId || null,
-      reporterId: req.user!.userId,
+      reporterId,
       reporterName: (req.user as any).name || "Unknown",
       reporterRole: req.user!.role,
       reportedId: resolvedReportedId,
@@ -87,8 +94,9 @@ adminRouter.use(requireAuth, requireAdmin);
 
 adminRouter.get("/", requirePermission("support.read"), async (req, res: Response) => {
   try {
-    const status = req.query.status as string | undefined;
-    const where = status ? eq(reportIssuesTable.status, status) : undefined;
+    const filter = req.query.status;
+    if (filter !== undefined && !isReportStatus(filter)) return res.status(400).json({ error: "Select a valid report status." });
+    const where = filter ? eq(reportIssuesTable.status, filter) : undefined;
     const reports = await db
       .select()
       .from(reportIssuesTable)
@@ -101,20 +109,20 @@ adminRouter.get("/", requirePermission("support.read"), async (req, res: Respons
 });
 
 adminRouter.patch("/:id", requirePermission("support.write"), async (req: AuthRequest, res: Response) => {
+  const input = parseReportReview(req.body);
+  if (!input) return res.status(400).json({ error: "Select a valid status and enter a note of up to 4,000 characters." });
+  const { status, adminNote } = input;
+
   try {
-    const { status, adminNote } = req.body as Record<string, any>;
-    const update: Record<string, any> = { updatedAt: new Date() };
-    if (status) update.status = status;
-    if (adminNote !== undefined) update.adminNote = adminNote?.trim() || null;
-    if (status === "resolved" || status === "dismissed") {
-      update.resolvedBy = req.user!.userId;
-      update.resolvedAt = new Date();
-    }
-    await db.update(reportIssuesTable).set(update).where(eq(reportIssuesTable.id, req.params.id as string));
-    const updated = await db.query.reportIssuesTable.findFirst({
-      where: eq(reportIssuesTable.id, req.params.id as string),
-    });
-    return res.json({ report: updated });
+    const now = new Date();
+    const closed = status === "resolved" || status === "dismissed";
+    const [report] = await db.update(reportIssuesTable).set({
+      updatedAt: now,
+      ...(status !== undefined ? { status, resolvedBy: closed ? req.user!.userId : null, resolvedAt: closed ? now : null } : {}),
+      ...(adminNote !== undefined ? { adminNote: adminNote?.trim() || null } : {}),
+    }).where(eq(reportIssuesTable.id, req.params.id as string)).returning();
+    if (!report) return res.status(404).json({ error: "Report not found." });
+    return res.json({ report });
   } catch {
     return res.status(500).json({ error: "Failed to update report" });
   }

@@ -5,7 +5,7 @@ import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
 import pinoHttp from "pino-http";
-import { rateLimit, RateLimitStoreUnavailable, getRateLimitStoreStatus } from "./lib/rateLimits";
+import { rateLimit, rateLimitPublicFallback, RateLimitStoreUnavailable, getRateLimitStoreStatus } from "./lib/rateLimits";
 import router from "./routes";
 import { logger } from "./lib/logger";
 import { getPlatformSettings } from "./lib/admin";
@@ -25,6 +25,9 @@ const app: Express = express();
 // Disable weak ETag 304s on dynamic mobile/admin API data; Athoo uses realtime events and explicit client caching instead.
 app.disable("etag");
 
+const healthLimiterPaths = new Set(["/health", "/healthz", "/healthz/deep", "/healthz/metrics"]);
+const livenessPaths = new Set(["/", "/api/health", "/api/healthz", "/api/healthz/deep"]);
+
 const trustProxyRaw = String(process.env.TRUST_PROXY || "false").trim();
 let trustProxy: boolean | number | string = trustProxyRaw;
 if (trustProxyRaw === "false") trustProxy = false;
@@ -38,7 +41,7 @@ app.set("trust proxy", trustProxy);
 app.use((req: Request, res: Response, next: NextFunction) => {
   if (process.env.NODE_ENV !== "production") return next();
   const path = req.path || "";
-  if (path === "/" || path.startsWith("/api/health") || path.startsWith("/api/healthz")) return next();
+  if (livenessPaths.has(path.replace(/\/$/, "") || "/")) return next();
   if (req.secure) return next();
   return res.status(426).json({ error: "HTTPS is required", code: "HTTPS_REQUIRED" });
 });
@@ -97,16 +100,18 @@ const domainOrigins = [
   .map((value) => String(value || "").trim().replace(/\/$/, ""))
   .filter(Boolean);
 
+const allowedOrigins = new Set(
+  corsOrigin && corsOrigin !== "*"
+    ? corsOrigin.split(",").map((item) => item.trim().replace(/\/$/, "")).filter(Boolean)
+    : domainOrigins,
+);
+const allowDevelopmentOrigins = process.env.NODE_ENV !== "production" && allowedOrigins.size === 0;
+
 app.use(
   cors({
     origin: (origin, callback) => {
       if (!origin) return callback(null, true); // native mobile and server-to-server clients
-      const configuredOrigins = corsOrigin && corsOrigin !== "*"
-        ? corsOrigin.split(",").map((item) => item.trim().replace(/\/$/, "")).filter(Boolean)
-        : domainOrigins;
-      if (process.env.NODE_ENV !== "production" && configuredOrigins.length === 0) return callback(null, true);
-      const normalized = origin.replace(/\/$/, "");
-      if (configuredOrigins.includes(normalized)) return callback(null, true);
+      if (allowDevelopmentOrigins || allowedOrigins.has(origin.replace(/\/$/, ""))) return callback(null, true);
       return callback(new Error("CORS origin denied"));
     },
     credentials: true,
@@ -116,27 +121,33 @@ app.use(
 // Cuts JSON response size ~70% on typical admin/list endpoints.
 app.use(compression({ threshold: 1024 }));
 
+app.use(["/api/health", "/api/healthz/deep"], (_req, res, next) => {
+  if (!app.locals.draining) return next();
+  res.setHeader("Cache-Control", "no-store");
+  res.status(503).json({ status: "draining" });
+});
+
 // Global API rate limit. Auth endpoints have stricter per-identity limits below.
 // Tune with env vars per hosting provider/instance size.
 const GLOBAL_RATE_LIMIT_WINDOW_MS = Number(process.env.GLOBAL_RATE_LIMIT_WINDOW_MS || 60_000);
 const GLOBAL_RATE_LIMIT_MAX = Number(process.env.GLOBAL_RATE_LIMIT_MAX || 600);
 app.use(
   "/api",
-  rateLimit("api-ip", {
+  rateLimitPublicFallback(rateLimit("api-ip", {
     windowMs: GLOBAL_RATE_LIMIT_WINDOW_MS,
     max: GLOBAL_RATE_LIMIT_MAX,
     standardHeaders: true,
     legacyHeaders: false,
     skip: (req: Request) =>
-      req.path.startsWith("/health") || req.path.startsWith("/healthz") || req.method === "OPTIONS",
+      healthLimiterPaths.has(req.path.replace(/\/$/, "")) || req.method === "OPTIONS",
     message: { error: "Too many requests. Please slow down and try again." },
-  }),
+  })),
 );
 
 
 // Readiness calls may query the database and provider configuration.
 app.use(
-  ["/api/health", "/api/healthz/deep"],
+  ["/api/health", "/api/healthz/deep", "/api/healthz/metrics"],
   rateLimit("readiness", {
     windowMs: 60_000,
     max: 60,
@@ -296,7 +307,7 @@ app.use(
     standardHeaders: true,
     legacyHeaders: false,
     skip: (req: Request) => {
-      if (req.method === "OPTIONS" || req.path.startsWith("/health") || req.path.startsWith("/healthz")) return true;
+      if (req.method === "OPTIONS" || healthLimiterPaths.has(req.path.replace(/\/$/, ""))) return true;
       return !/^Bearer\s+\S+$/i.test(safeString(req.headers.authorization));
     },
     keyGenerator: (req: Request) => {
@@ -664,8 +675,8 @@ app.get("/api/health", async (_req, res) => {
 // This reduces duplicate mobile/admin polling pressure without locking Athoo to any provider.
 type MicroCacheEntry = { statusCode: number; body: unknown; expiresAt: number };
 const microCache = new Map<string, MicroCacheEntry>();
-const MICRO_CACHE_TTL_MS = Number(process.env.MICRO_CACHE_TTL_MS || 2500);
-const MICRO_CACHE_MAX_ITEMS = Number(process.env.MICRO_CACHE_MAX_ITEMS || 500);
+const MICRO_CACHE_TTL_MS = boundedRuntimeInt(process.env.MICRO_CACHE_TTL_MS, 2500, 0, 30_000);
+let microCacheGeneration = 0;
 // Only routes confirmed to be public and independent of caller identity.
 const MICRO_CACHE_PATHS = [
   /^\/api\/marketing\/(banners|announcements)$/,
@@ -680,19 +691,14 @@ function isMicroCacheable(req: Request): boolean {
   return MICRO_CACHE_PATHS.some((pattern) => pattern.test(path));
 }
 
-function pruneMicroCache() {
-  if (microCache.size <= MICRO_CACHE_MAX_ITEMS) return;
-  const now = Date.now();
-  for (const [key, entry] of microCache) {
-    if (entry.expiresAt <= now || microCache.size > MICRO_CACHE_MAX_ITEMS) microCache.delete(key);
-  }
-}
-
 app.use((req: Request, res: Response, next: NextFunction) => {
   if (!isMicroCacheable(req)) return next();
-  const auth = req.headers.authorization || "";
-  const authKey = auth ? crypto.createHash("sha256").update(auth).digest("base64url").slice(0, 24) : "public";
-  const key = `${authKey}|${req.originalUrl}`;
+  // The marketing reads vary only by audience. Do not retain arbitrary queries
+  // or bearer identities in the public cache namespace.
+  const requestedAudience = String(req.query.audience || "customer");
+  const audience = ["provider", "all"].includes(requestedAudience) ? requestedAudience : "customer";
+  const key = `public:v1:${req.path}:${audience}`;
+  const generation = microCacheGeneration;
   const now = Date.now();
   const hit = microCache.get(key);
   if (hit && hit.expiresAt > now) {
@@ -703,9 +709,9 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 
   const originalJson = res.json.bind(res);
   res.json = ((body: unknown) => {
-    if (res.statusCode >= 200 && res.statusCode < 300) {
-      microCache.set(key, { statusCode: res.statusCode, body, expiresAt: Date.now() + MICRO_CACHE_TTL_MS });
-      pruneMicroCache();
+    if (generation === microCacheGeneration && res.statusCode >= 200 && res.statusCode < 300) {
+      const ttl = Math.max(1, Math.round(MICRO_CACHE_TTL_MS * (0.85 + Math.random() * 0.3)));
+      microCache.set(key, { statusCode: res.statusCode, body, expiresAt: Date.now() + ttl });
       res.setHeader("X-Athoo-Cache", "micro-store");
     }
     return originalJson(body);
@@ -719,7 +725,10 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 app.use((req: Request, res: Response, next: NextFunction) => {
   if (isInProcessCacheEnabled() && ["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
     res.once("finish", () => {
-      if (res.statusCode >= 200 && res.statusCode < 400) microCache.clear();
+      if (res.statusCode >= 200 && res.statusCode < 400) {
+        microCacheGeneration += 1;
+        microCache.clear();
+      }
     });
   }
   next();
@@ -744,10 +753,18 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
     if (!res.headersSent) res.status(403).json({ error: "Origin not allowed" });
     return;
   }
-  logger.error({ err }, "unhandled route error");
-  if (!res.headersSent) {
-    res.status(500).json({ error: "Internal server error" });
+  if (res.headersSent) return _next(err);
+  const parserError = err as Error & { type?: string; status?: number };
+  if (parserError.type === "entity.too.large" && parserError.status === 413) {
+    res.status(413).json({ error: "Request is too large.", code: "PAYLOAD_TOO_LARGE" });
+    return;
   }
+  if (parserError.type === "entity.parse.failed" && parserError.status === 400) {
+    res.status(400).json({ error: "Invalid request payload.", code: "INVALID_PAYLOAD" });
+    return;
+  }
+  logger.error({ err }, "unhandled route error");
+  res.status(500).json({ error: "Internal server error" });
 });
 
 export default app;

@@ -28,9 +28,11 @@ test("high-volume chat and notification lists are cursor paginated", () => {
   assert.match(me, /hasMore, nextCursor/);
 });
 
-test("micro-cache uses compact token identities and invalidates after writes", () => {
+test("micro-cache keys only public audience and discards stale fills after writes", () => {
   const app = read("api-server/src/app.ts");
-  assert.match(app, /createHash\("sha256"\).*slice\(0, 24\)/s);
+  assert.match(app, /if \(req\.headers\.authorization \|\| req\.headers\.cookie\) return false/);
+  assert.match(app, /public:v1:\$\{req\.path\}:\$\{audience\}/);
+  assert.match(app, /generation === microCacheGeneration/);
   assert.match(app, /microCache\.clear\(\)/);
   assert.match(app, /\["POST", "PUT", "PATCH", "DELETE"\]/);
 });

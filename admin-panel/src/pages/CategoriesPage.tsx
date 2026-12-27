@@ -40,7 +40,7 @@ export function CategoriesPage() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, isFetching, refetch } = useQuery({
     queryKey: ["admin", "categories"],
     queryFn: () => api<{ categories: Category[] }>("/api/admin/categories"),
   });
@@ -65,24 +65,44 @@ export function CategoriesPage() {
     mutationFn: (id: string) => api(`/api/admin/categories/${id}`, { method: "DELETE" }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["admin", "categories"] });
+      setConfirmDeleteId(null);
       toast({ title: "Deactivated", description: "Category was deactivated" });
     },
+    onError: (error) => toast({ title: "Deactivation failed", description: error.message, variant: "destructive" }),
   });
 
 
   const bulkMutation = useMutation({
     mutationFn: async (isActive: boolean) => {
       const ids = Array.from(selectedIds);
-      await Promise.all(ids.map((id) => api(`/api/admin/categories/${id}`, { method: "PATCH", body: JSON.stringify({ isActive }) })));
-      return ids.length;
+      const updated: string[] = [];
+      let failed = 0;
+      for (const id of ids) {
+        try {
+          await api("/api/admin/categories/" + id, { method: "PATCH", body: JSON.stringify({ isActive }) });
+          updated.push(id);
+        } catch {
+          failed++;
+        }
+      }
+      return { updated, failed };
     },
-    onSuccess: (count, isActive) => {
-      setSelectedIds(new Set());
-      qc.invalidateQueries({ queryKey: ["admin", "categories"] });
-      toast({ title: isActive ? "Activated" : "Deactivated", description: `${count} categories updated` });
+    onSuccess: ({ updated, failed }, isActive) => {
+      setSelectedIds((selected) => {
+        const remaining = new Set(selected);
+        for (const id of updated) remaining.delete(id);
+        return remaining;
+      });
+      void qc.invalidateQueries({ queryKey: ["admin", "categories"] });
+      if (failed) {
+        toast({ title: "Some categories could not be updated", description: updated.length + " updated. " + failed + " still selected for retry.", variant: "destructive" });
+      } else {
+        toast({ title: isActive ? "Activated" : "Deactivated", description: updated.length + " categories updated" });
+      }
     },
-    onError: (e: any) => toast({ title: "Bulk action failed", description: e.message, variant: "destructive" }),
   });
+
+  const busy = bulkMutation.isPending || deleteMutation.isPending || saveMutation.isPending;
 
   const cats = data?.categories ?? [];
   const allSelected = cats.length > 0 && cats.every((category) => selectedIds.has(category.id));
@@ -90,7 +110,7 @@ export function CategoriesPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">Service Categories</h1>
           <p className="text-sm text-slate-500">
@@ -98,6 +118,7 @@ export function CategoriesPage() {
           </p>
         </div>
         {canWrite && <button
+          disabled={busy}
           onClick={() => { setEditing(null); setShowForm(true); }}
           className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium shadow-sm"
         >
@@ -117,7 +138,7 @@ export function CategoriesPage() {
       {canWrite ? (
         <BulkActionBar
           count={selectedIds.size}
-          busy={bulkMutation.isPending}
+          busy={busy}
           onClear={() => setSelectedIds(new Set())}
           actions={[
             { label: "Activate", onClick: () => bulkMutation.mutate(true) },
@@ -127,17 +148,25 @@ export function CategoriesPage() {
       ) : null}
 
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        {isError && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-4 text-sm">
+            <p>Could not load categories.</p>
+            <button type="button" onClick={() => void refetch()} disabled={isFetching} className="rounded-lg border border-slate-200 px-3 py-2 font-medium text-blue-700 disabled:opacity-50">
+              {isFetching ? "Retrying…" : "Try again"}
+            </button>
+          </div>
+        )}
         {isLoading ? (
           <div className="flex items-center justify-center py-16">
             <Loader2 size={24} className="animate-spin text-slate-400" />
           </div>
-        ) : cats.length === 0 ? (
+        ) : isError && !data ? null : cats.length === 0 ? (
           <div className="text-center py-16 text-slate-500">No categories yet — add the first one above.</div>
         ) : (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto"><table className="w-full min-w-[680px] text-sm">
             <thead className="bg-slate-50 text-slate-600 text-left">
               <tr>
-                <th className="w-12 px-4 py-3"><input aria-label="Select all categories" type="checkbox" checked={allSelected} onChange={() => setSelectedIds(allSelected ? new Set() : new Set(cats.map((category) => category.id)))} /></th>
+                <th className="w-12 px-4 py-3"><input aria-label="Select all categories" type="checkbox" disabled={!canWrite || busy} checked={allSelected} onChange={() => setSelectedIds(allSelected ? new Set() : new Set(cats.map((category) => category.id)))} /></th>
                 <th className="px-4 py-3 font-medium">Name</th>
                 <th className="px-4 py-3 font-medium">Slug</th>
                 <th className="px-4 py-3 font-medium">Visit charge</th>
@@ -149,7 +178,7 @@ export function CategoriesPage() {
             <tbody className="divide-y divide-slate-100">
               {cats.map((c) => (
                 <tr key={c.id} className="hover:bg-slate-50">
-                  <td className="px-4 py-3"><input aria-label={`Select ${c.name}`} type="checkbox" checked={selectedIds.has(c.id)} onChange={() => toggleSelection(c.id)} /></td>
+                  <td className="px-4 py-3"><input aria-label={`Select ${c.name}`} type="checkbox" disabled={!canWrite || busy} checked={selectedIds.has(c.id)} onChange={() => toggleSelection(c.id)} /></td>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-3">
                       <span
@@ -181,6 +210,7 @@ export function CategoriesPage() {
                   <td className="px-4 py-3 text-slate-500">{c.sortOrder ?? 0}</td>
                   <td className="px-4 py-3 text-right space-x-2">
                     {canWrite ? <><button
+                      disabled={busy}
                       onClick={() => { setEditing(c); setShowForm(true); }}
                       className="inline-flex items-center gap-1 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100 rounded"
                     >
@@ -189,11 +219,11 @@ export function CategoriesPage() {
                     {c.isActive && (
                       confirmDeleteId === c.id ? (
                         <span className="inline-flex items-center gap-1">
-                          <button onClick={() => { deleteMutation.mutate(c.id); setConfirmDeleteId(null); }} className="px-2 py-1 text-xs bg-red-600 text-white rounded hover:bg-red-700">Confirm</button>
+                          <button disabled={busy} onClick={() => deleteMutation.mutate(c.id)} className="px-2 py-1 text-xs bg-red-600 text-white rounded hover:bg-red-700">{deleteMutation.isPending ? "Deactivating…" : "Confirm"}</button>
                           <button onClick={() => setConfirmDeleteId(null)} className="px-2 py-1 text-xs text-slate-500 hover:bg-slate-100 rounded">Cancel</button>
                         </span>
                       ) : (
-                        <button onClick={() => setConfirmDeleteId(c.id)} className="inline-flex items-center gap-1 px-2 py-1 text-xs text-red-600 hover:bg-red-50 rounded">
+                        <button disabled={busy} onClick={() => setConfirmDeleteId(c.id)} className="inline-flex items-center gap-1 px-2 py-1 text-xs text-red-600 hover:bg-red-50 rounded">
                           <Trash2 size={14} /> Deactivate
                         </button>
                       )
@@ -202,7 +232,7 @@ export function CategoriesPage() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </div>
     </div>

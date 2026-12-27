@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { buildHttpHeaders, getHttpAuthRejection } from "../src/integrations/httpJsonAdapter.ts";
 
 const read = (relativePath: string) =>
   fs.readFileSync(new URL(`../../${relativePath}`, import.meta.url), "utf8");
@@ -76,6 +77,46 @@ test("email provider is a portable SMTP adapter with safe operational status", (
   assert.match(templates, /replace\(\/\[\\r\\n\]\+\/g, " "\)/);
 });
 
+test("HTTP providers send one correctly separated Authorization credential", (t) => {
+  const values = {
+    ATHOO_TEST_AUTH_HEADER: "Authorization",
+    ATHOO_TEST_AUTH_PREFIX: "Bearer ",
+    ATHOO_TEST_AUTH_VALUE: "test-token",
+    ATHOO_TEST_AUTH_HEADERS: '{"authorization":"obsolete"}',
+  };
+  for (const [key, value] of Object.entries(values)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  const options = {
+    authHeaderEnv: "ATHOO_TEST_AUTH_HEADER",
+    authPrefixEnv: "ATHOO_TEST_AUTH_PREFIX",
+    authValueEnv: "ATHOO_TEST_AUTH_VALUE",
+    headersJsonEnv: "ATHOO_TEST_AUTH_HEADERS",
+  };
+  assert.equal(new Headers(buildHttpHeaders(options)).get("authorization"), "Bearer test-token");
+
+  process.env.ATHOO_TEST_AUTH_PREFIX = "Bearer";
+  assert.equal(new Headers(buildHttpHeaders(options)).get("authorization"), "Bearer test-token");
+
+  process.env.ATHOO_TEST_AUTH_HEADER = "X-API-Key";
+  process.env.ATHOO_TEST_AUTH_PREFIX = "account:";
+  assert.equal(new Headers(buildHttpHeaders(options)).get("X-API-Key"), "account:test-token");
+});
+
+test("HTTP email authentication diagnostics keep only fixed categories and valid rejected IPs", () => {
+  assert.deepEqual(getHttpAuthRejection('{"code":"unauthorized","message":"Key not found"}'), { reason: "credential_rejected" });
+  assert.deepEqual(getHttpAuthRejection('{"code":"unauthorized","message":"Your IP address 192.0.2.1. is not authorized"}'), { reason: "ip_not_authorized", rejectedIp: "192.0.2.1" });
+  assert.deepEqual(getHttpAuthRejection('{"message":"Unrecognised IP address 999.0.0.1"}'), { reason: "ip_not_authorized" });
+  assert.deepEqual(getHttpAuthRejection('{"message":"Access denied for resource account"}'), { reason: "permission_denied" });
+  assert.deepEqual(getHttpAuthRejection('{"message":"Private provider text and request data"}'), { reason: "unknown" });
+  assert.deepEqual(getHttpAuthRejection("<html>Unauthorized</html>"), { reason: "unknown" });
+});
+
 test("email challenges use HMAC hashes, cooldown, expiry, and bounded attempts", () => {
   const emailAuth = read(paths.emailAuth);
   const schema = read(paths.schema);
@@ -93,6 +134,19 @@ test("email challenges use HMAC hashes, cooldown, expiry, and bounded attempts",
   assert.match(emailAuth, /allowPendingAddress/);
   assert.match(schema, /codeHash: text\("code_hash"\)/);
   assert.doesNotMatch(schema, /emailVerificationChallengesTable[\s\S]{0,1000}\bcode:\s*text\(/);
+});
+
+test("email delivery records and the admin log keep immediate verification codes private", () => {
+  const delivery = read(paths.delivery);
+  const immediate = delivery.slice(delivery.indexOf("export async function deliverEmailNow"), delivery.indexOf("export async function queueCampaignRecipients"));
+  assert.match(immediate, /createDelivery\(\{ \.\.\.input, variables: undefined \}/);
+  assert.match(immediate, /renderEmailTemplate\(input\.templateKey, variables/);
+
+  const routes = read(paths.emailRoutes);
+  const log = routes.slice(routes.indexOf('adminRouter.get("/deliveries"'), routes.indexOf('adminRouter.get("/campaigns"'));
+  assert.match(log, /db\.select\(\{/);
+  assert.match(log, /status: emailDeliveriesTable\.status/);
+  assert.doesNotMatch(log, /emailDeliveriesTable\.(variables|metadata)\b/);
 });
 
 test("email OTP login validates role, account state, and verified ownership before sending", () => {

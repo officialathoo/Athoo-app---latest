@@ -1,6 +1,6 @@
 import { formatBookingElapsed } from "@/services/bookingClock";
 import { Icon } from "@/components/ui/Icon";
-import { BookingProgress, ProviderJobChecklist, ProviderCompletionSummary } from "@/components/design";
+import { BookingProgress, ProviderJobChecklist, ProviderCompletionSummary, Skeleton } from "@/components/design";
 import { VideoPlayer } from "@/components/ui/VideoPlayer";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import * as Location from "expo-location";
@@ -25,6 +25,7 @@ import { brandConfig } from "@/config/brand";
 import { openExternalMap, openExternalMapSearch } from "@/services/externalMaps";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "@/context/ThemeContext";
+import { useLang } from "@/context/LanguageContext";
 import type { AthooTheme } from "@/design/theme";
 import { Button } from "@/components/ui/Button";
 import { useAuth } from "@/context/AuthContext";
@@ -187,6 +188,7 @@ function JobSiteMarker() {
 
 export default function JobDetailScreen() {
   const { theme } = useTheme();
+  const { translate: tr, isUrdu } = useLang();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const { bookingId } = useLocalSearchParams<{ bookingId: string }>();
   const { user } = useAuth();
@@ -198,7 +200,14 @@ export default function JobDetailScreen() {
   const topPad = Platform.OS === "web" ? 67 : insets.top;
 
   const [expandedDescriptionId, setExpandedDescriptionId] = useState<string | null>(null);
-  const [booking, setBooking] = useState<Booking | null>(null);
+  const [storedBooking, setBooking] = useState<Booking | null>(null);
+  // Never render a previous route's booking or an account's cached booking.
+  const booking = storedBooking?.id === bookingId && storedBooking.providerId === user?.id ? storedBooking : null;
+  const requestKey = bookingId && user?.id ? JSON.stringify([user.id, bookingId]) : null;
+  const activeRequestKey = useRef(requestKey);
+  activeRequestKey.current = requestKey;
+  const bookingRequestRef = useRef<{ key: string } | null>(null);
+  const deniedRequestKey = useRef<string | null>(null);
   const [sharingPdf, setSharingPdf] = useState(false);
   const [showArriveOtp, setShowArriveOtp] = useState(false);
   const [showCompleteOtp, setShowCompleteOtp] = useState(false);
@@ -212,7 +221,11 @@ export default function JobDetailScreen() {
   const [counterAmount, setCounterAmount] = useState("");
   const [counterMessage, setCounterMessage] = useState("");
   const [isCountering, setIsCountering] = useState(false);
-  const [isLoadingBooking, setIsLoadingBooking] = useState(false);
+  const [bookingLoadState, setBookingLoadState] = useState<{
+    key: string;
+    status: "loading" | "ready" | "error";
+    error?: string;
+  } | null>(null);
   const [elapsed, setElapsed] = useState("00:00");
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
   const [isMarkingReceived, setIsMarkingReceived] = useState(false);
@@ -231,73 +244,81 @@ export default function JobDetailScreen() {
   const chatOpenRef = useRef(false);
   const locationSubRef = useRef<Location.LocationSubscription | null>(null);
 
-  const syncBooking = useCallback(
-    async (preferred?: Booking | null) => {
-      if (preferred) {
-        setBooking(preferred);
-        const existingProviderCoords = getProviderLatLng(preferred);
-        if (existingProviderCoords) {
-          setProviderLiveCoords((prev) => ({
-            latitude: existingProviderCoords.latitude,
-            longitude: existingProviderCoords.longitude,
-            accuracy: prev?.accuracy ?? null,
-            updatedAt: (preferred as any)?.providerUpdatedAt || prev?.updatedAt || new Date().toISOString(),
-          }));
-        }
+  const applyBooking = useCallback((fresh: Booking) => {
+    setBooking(fresh);
+    const existingProviderCoords = getProviderLatLng(fresh);
+    if (existingProviderCoords) {
+      setProviderLiveCoords((prev) => ({
+        latitude: existingProviderCoords.latitude,
+        longitude: existingProviderCoords.longitude,
+        accuracy: prev?.accuracy ?? null,
+        updatedAt: (fresh as any)?.providerUpdatedAt || prev?.updatedAt || new Date().toISOString(),
+      }));
+    }
+  }, []);
+
+  const syncBooking = useCallback(async (preferred?: Booking | null) => {
+    if (!bookingId || !requestKey || activeRequestKey.current !== requestKey) return;
+    if (preferred) {
+      if (preferred.id === bookingId && preferred.providerId === user?.id && deniedRequestKey.current !== requestKey) {
+        applyBooking(preferred);
+      }
+      return;
+    }
+
+    // Focus, context hydration and polling can run together. One request is
+    // sufficient, and late results must never populate a different job.
+    if (bookingRequestRef.current?.key === requestKey) return;
+    const request = { key: requestKey };
+    bookingRequestRef.current = request;
+    setBookingLoadState({ key: requestKey, status: "loading" });
+    const isCurrent = () => bookingRequestRef.current === request && activeRequestKey.current === requestKey;
+    try {
+      const res = await api.getBooking(String(bookingId));
+      if (!isCurrent()) return;
+      const fresh = res.booking as Booking | undefined;
+      if (!fresh || fresh.id !== bookingId || fresh.providerId !== user?.id) {
+        deniedRequestKey.current = requestKey;
+        setBooking(null);
+        setBookingLoadState({ key: requestKey, status: "error", error: tr("This job is no longer available.") });
         return;
       }
-
-      if (!bookingId) return;
-      setIsLoadingBooking(true);
-      try {
-        const res = await api.getBooking(String(bookingId));
-        const fresh = res.booking as Booking;
-        setBooking(fresh);
-
-        const existingProviderCoords = getProviderLatLng(fresh);
-        if (existingProviderCoords) {
-          setProviderLiveCoords((prev) => ({
-            latitude: existingProviderCoords.latitude,
-            longitude: existingProviderCoords.longitude,
-            accuracy: prev?.accuracy ?? null,
-            updatedAt: (fresh as any)?.providerUpdatedAt || prev?.updatedAt || new Date().toISOString(),
-          }));
-        }
-      } catch (e) {
-        // silent fail — booking stays in last known state
-      } finally {
-        setIsLoadingBooking(false);
+      deniedRequestKey.current = null;
+      applyBooking(fresh);
+      setBookingLoadState({ key: requestKey, status: "ready" });
+    } catch (error) {
+      if (!isCurrent()) return;
+      const status = typeof error === "object" && error !== null && "status" in error ? Number(error.status) : 0;
+      if ([401, 403, 404].includes(status)) {
+        deniedRequestKey.current = requestKey;
+        setBooking(null);
       }
-    },
-    [bookingId]
-  );
-
+      // Keep a successfully loaded job visible on transient network failures.
+      setBookingLoadState({ key: requestKey, status: "error", error: apiErrorToMessage(error, tr("We couldn't load this job. Please try again.")) });
+    } finally {
+      if (bookingRequestRef.current === request) bookingRequestRef.current = null;
+    }
+  }, [bookingId, requestKey, user?.id, applyBooking, tr]);
 
   useEffect(() => {
     const foundBooking = bookings.find((item) => item.id === bookingId);
-    if (foundBooking) {
-      syncBooking(foundBooking);
-    } else if (bookingId) {
-      syncBooking();
-    }
+    if (foundBooking) void syncBooking(foundBooking);
+    else if (bookingId) void syncBooking();
   }, [bookings, bookingId, syncBooking]);
 
   useEffect(() => {
     if (!bookingId) return;
-
     const tick = () => {
-      if (AppState.currentState === "active") {
-        void syncBooking();
-      }
+      if (AppState.currentState === "active") void syncBooking();
     };
-
     if (booking?.status === "in_progress") tick();
-    pollRef.current = setInterval(tick, 60_000);
-
+    const timer = setInterval(tick, 60_000);
+    pollRef.current = timer;
     return () => {
-      if (pollRef.current) clearInterval(pollRef.current);
+      clearInterval(timer);
+      if (pollRef.current === timer) pollRef.current = null;
     };
-  }, [bookingId, loadBookings]);
+  }, [bookingId, booking?.status, syncBooking]);
 
   useFocusEffect(
     useCallback(() => {
@@ -305,6 +326,10 @@ export default function JobDetailScreen() {
       return undefined;
     }, [syncBooking])
   );
+
+  useEffect(() => () => {
+    bookingRequestRef.current = null;
+  }, []);
 
   useEffect(() => {
     if (showArriveOtp || showCompleteOtp) {
@@ -799,12 +824,36 @@ export default function JobDetailScreen() {
   };
 
   if (!booking) {
+    const loadState = bookingLoadState?.key === requestKey ? bookingLoadState : null;
+    const loading = Boolean(requestKey) && (!loadState || loadState.status === "loading");
     return (
       <View style={[styles.container, { paddingTop: topPad }]}>
-        <View style={styles.notFound}>
-          {isLoadingBooking ? <ActivityIndicator size="large" color={theme.colors.primary} /> : null}
-          <Text style={styles.loadingText}>Loading...</Text>
+        <View style={styles.header}>
+          <Pressable style={styles.backBtn} onPress={() => router.back()} accessibilityRole="button" accessibilityLabel={tr("Go back")} hitSlop={6}>
+            <Icon name={isUrdu ? "arrow-right" : "arrow-left"} size={20} color={theme.colors.text} />
+          </Pressable>
+          <Text style={styles.title} accessibilityRole="header">{tr("Job Details")}</Text>
         </View>
+        {loading ? (
+          <View style={styles.detailSkeleton} accessibilityRole="progressbar" accessibilityLabel={tr("Loading job details")}>
+            <View style={styles.card}>
+              <Skeleton width="66%" height={22} />
+              <Skeleton width="44%" height={14} style={{ marginTop: 12 }} />
+              <Skeleton height={94} style={{ marginTop: 20 }} />
+            </View>
+            <Skeleton height={116} radius={14} />
+            <Skeleton height={72} radius={14} />
+            <Text style={[styles.loadingText, { textAlign: "center" }]}>{tr("Loading job details…")}</Text>
+          </View>
+        ) : (
+          <View style={styles.notFound} accessibilityRole="alert">
+            <Icon name="alert-circle" size={36} color={theme.colors.danger} />
+            <Text style={styles.unavailableTitle}>{tr("Job unavailable")}</Text>
+            <Text style={styles.unavailableText}>{loadState?.error || tr("This job could not be found or loaded.")}</Text>
+            {requestKey ? <Button title={tr("Retry")} onPress={() => void syncBooking()} fullWidth testID="provider-job-detail-retry" /> : null}
+            <Button title={tr("Go back")} onPress={() => router.back()} variant="ghost" fullWidth />
+          </View>
+        )}
       </View>
     );
   }
@@ -1638,7 +1687,15 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
+    paddingHorizontal: 24,
+    gap: 12,
+    width: "100%",
+    maxWidth: 420,
+    alignSelf: "center",
   },
+  detailSkeleton: { padding: 16, gap: 12, width: "100%", maxWidth: 760, alignSelf: "center" },
+  unavailableTitle: { fontSize: 18, fontWeight: "800", color: theme.colors.text, textAlign: "center" },
+  unavailableText: { fontSize: 14, lineHeight: 21, color: theme.colors.textSecondary, textAlign: "center" },
 
   loadingText: {
     fontSize: 15,

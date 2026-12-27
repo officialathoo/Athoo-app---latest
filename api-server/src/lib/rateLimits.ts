@@ -1,11 +1,18 @@
-import { createHmac } from "node:crypto";
+import { createHmac, createHash } from "node:crypto";
 import { createClient } from "@redis/client";
-import expressRateLimit, { type Options } from "express-rate-limit";
+import expressRateLimit, { ipKeyGenerator, type Options, type Store } from "express-rate-limit";
+import type { RequestHandler } from "express";
+import { REDIS_TOKEN_BUCKET_LUA, privateQuotaKey, createLocalTokenBuckets, isPublicFallbackRead } from "./tokenBucket";
 import { RedisStore, type RedisReply } from "rate-limit-redis";
 import { logger } from "./logger";
 
 const provider = (process.env.RATE_LIMIT_STORE || "memory").trim();
 const namespace = (process.env.RATE_LIMIT_REDIS_NAMESPACE || "athoo").trim();
+const globalAlgorithm = process.env.RATE_LIMIT_GLOBAL_ALGORITHM || "fixed-window";
+const publicFallbackEnabled = process.env.RATE_LIMIT_PUBLIC_FALLBACK === "true";
+if (!["fixed-window", "token-bucket"].includes(globalAlgorithm)) throw new Error("Invalid RATE_LIMIT_GLOBAL_ALGORITHM.");
+if (globalAlgorithm === "token-bucket" && provider !== "redis") throw new Error("Token bucket mode requires RATE_LIMIT_STORE=redis.");
+
 
 if (provider !== "memory" && provider !== "redis") {
   throw new Error("RATE_LIMIT_STORE must be memory or redis.");
@@ -26,8 +33,15 @@ export class RateLimitStoreUnavailable extends Error {
 
 function configuredClient() {
   const url = process.env.RATE_LIMIT_REDIS_URL?.trim();
-  const key = process.env.JWT_SECRET;
-  if (!url || !key) throw new Error("Redis rate limiting requires RATE_LIMIT_REDIS_URL and JWT_SECRET.");
+  const dedicatedKey = process.env.RATE_LIMIT_REDIS_HMAC_KEY?.trim();
+  const key = dedicatedKey || process.env.JWT_SECRET;
+  if (!url || !key) throw new Error("Redis rate limiting requires a connection URL and a signing key.");
+  if (dedicatedKey && Buffer.byteLength(dedicatedKey) < 32) {
+    throw new Error("RATE_LIMIT_REDIS_HMAC_KEY must contain at least 32 bytes.");
+  }
+  if (process.env.RATE_LIMIT_REDIS_REQUIRE_TLS === "true" && !url.startsWith("rediss://")) {
+    throw new Error("Redis rate limiting requires a TLS connection.");
+  }
   try {
     let previouslyConnected = false;
     const client = createClient({
@@ -77,25 +91,102 @@ class PrivateRedisStore extends RedisStore {
   }
 }
 
+const bucketScriptSha = createHash("sha1").update(REDIS_TOKEN_BUCKET_LUA).digest("hex");
+async function redisCommand(args: string[]) {
+  await connect();
+  if (!activeRedis?.client.isReady) throw new RateLimitStoreUnavailable();
+  return activeRedis.client.sendCommand<RedisReply>(args, { abortSignal: AbortSignal.timeout(500), rejectInFlight: true });
+}
+async function loadBucketScript() {
+  const loaded = await redisCommand(["SCRIPT", "LOAD", REDIS_TOKEN_BUCKET_LUA]);
+  if (loaded !== bucketScriptSha) throw new RateLimitStoreUnavailable();
+}
+let scriptInitialization: Promise<void> | undefined;
+class AtomicBucketStore implements Store {
+  readonly localKeys = false;
+  readonly prefix: string;
+  constructor(private readonly scope: string, private readonly capacity: number, private readonly windowMs: number) {
+    this.prefix = `rl:${namespace}:public-platform:v2:${scope}:`;
+    scriptInitialization ??= loadBucketScript();
+    if (!initializations.includes(scriptInitialization)) initializations.push(scriptInitialization);
+  }
+  async increment(identity: string) {
+    try {
+      const key = privateQuotaKey(namespace, this.scope, identity, activeRedis!.key);
+      const args = ["EVALSHA", bucketScriptSha, "1", key, String(this.capacity), String(this.windowMs)];
+      let result: RedisReply;
+      try { result = await redisCommand(args); }
+      catch (error) {
+        // A restarted Redis process may forget loaded scripts. NOSCRIPT means
+        // nothing was executed, so this one retry cannot double-charge tokens.
+        if (!(error instanceof Error) || !error.message.startsWith("NOSCRIPT")) throw error;
+        await loadBucketScript();
+        result = await redisCommand(args);
+      }
+      if (!Array.isArray(result) || result.length !== 3 || !result.every(Number.isFinite)) throw new RateLimitStoreUnavailable();
+      const [allowed, remaining, wait] = result.map(Number);
+      if ((allowed !== 0 && allowed !== 1) || remaining! < 0 || remaining! > this.capacity || wait! < 1) throw new RateLimitStoreUnavailable();
+      return { totalHits: allowed === 1 ? Math.max(1, this.capacity - remaining!) : this.capacity + 1, resetTime: new Date(Date.now() + wait!) };
+    } catch { throw new RateLimitStoreUnavailable(); }
+  }
+  // These global budgets never refund successful or failed requests.
+  decrement() {}
+  async resetKey(identity: string) {
+    await redisCommand(["DEL", privateQuotaKey(namespace, this.scope, identity, activeRedis!.key)]);
+  }
+}
+
 export function rateLimit(scope: string, options: Partial<Options>) {
   if (!activeRedis) return expressRateLimit(options);
-  const { client } = activeRedis;
+  const useBucket = globalAlgorithm === "token-bucket" && (scope === "api-ip" || scope === "api-token");
+  if (useBucket) {
+    const capacity = options.limit ?? options.max;
+    const windowMs = options.windowMs;
+    if (typeof capacity !== "number" || !Number.isSafeInteger(capacity) || capacity < 1 || !Number.isSafeInteger(windowMs) || windowMs! < 1 || options.skipFailedRequests || options.skipSuccessfulRequests) {
+      throw new Error("Global token bucket requires a static positive budget and window.");
+    }
+    return expressRateLimit({ ...options, store: new AtomicBucketStore(scope, capacity, windowMs!), passOnStoreError: false });
+  }
   const store = new PrivateRedisStore({
     prefix: `rl:${namespace}:${scope}:`,
     sendCommand: async (...args: string[]) => {
-      await connect();
-      if (!client.isReady) throw new RateLimitStoreUnavailable();
-      try {
-        return await client.sendCommand<RedisReply>(args, {
-          abortSignal: AbortSignal.timeout(500),
-          rejectInFlight: true,
-        });
-      } catch {
-        throw new RateLimitStoreUnavailable();
-      }
+      try { return await redisCommand(args); }
+      catch { throw new RateLimitStoreUnavailable(); }
     },
   });
   return expressRateLimit({ ...options, store, passOnStoreError: false });
+}
+
+// Only a small, explicit set of anonymous public GETs may use the local outage
+// allowance. Authenticated reads, writes, billing and auth never bypass Redis.
+export function rateLimitPublicFallback(strict: RequestHandler): RequestHandler {
+  if (!activeRedis || !publicFallbackEnabled) return strict;
+  const processBudget = createLocalTokenBuckets(120, 60_000, 1);
+  const ipBudget = createLocalTokenBuckets(20, 60_000, 2048);
+  let retryRedisAt = 0;
+  return (req, res, next) => {
+    const permitted = isPublicFallbackRead(req.method, req.path, req.headers.authorization, req.headers.cookie);
+    if (!permitted) { void strict(req, res, next); return; }
+    const fallback = () => {
+      const global = processBudget.consume("public");
+      const client = global.allowed ? ipBudget.consume(ipKeyGenerator(req.ip || req.socket.remoteAddress || "unknown")) : global;
+      const wait = Math.max(1, Math.ceil(client.retryAfterMs / 1000));
+      res.set("RateLimit-Limit", "20");
+      res.set("RateLimit-Remaining", String(global.allowed ? Math.min(global.remaining, client.remaining) : 0));
+      res.set("RateLimit-Reset", String(wait));
+      res.set("X-Athoo-RateLimit-Mode", "public-fallback");
+      if (global.allowed && client.allowed) { next(); return; }
+      res.set("Retry-After", String(wait));
+      res.status(429).json({ error: "Too many requests. Please try again shortly.", code: "RATE_LIMITED" });
+    };
+    if (performance.now() < retryRedisAt) { fallback(); return; }
+    void strict(req, res, (error?: unknown) => {
+      if (error instanceof RateLimitStoreUnavailable) {
+        retryRedisAt = performance.now() + 1_000;
+        fallback();
+      } else next(error);
+    });
+  };
 }
 
 export async function startRateLimitStore() {
@@ -112,5 +203,7 @@ export function getRateLimitStoreStatus() {
     provider,
     ready: activeRedis ? activeRedis.client.isReady : true,
     sharedAcrossInstances: activeRedis !== null,
+    globalAlgorithm,
+    publicFallbackEnabled: activeRedis !== null && publicFallbackEnabled,
   };
 }

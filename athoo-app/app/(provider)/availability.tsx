@@ -1,3 +1,4 @@
+import { ScreenListSkeleton } from "@/components/design";
 import { Icon } from "@/components/ui/Icon";
 import { useTheme } from "@/context/ThemeContext";
 import { redesign } from "@/design/redesign";
@@ -7,7 +8,7 @@ import { apiErrorToMessage } from "@/lib/apiError";
 import { api } from "@/services/api";
 import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -157,20 +158,29 @@ export default function AvailabilityScreen() {
   const [schedule, setSchedule] = useState<WeeklySchedule>(DEFAULT_SCHEDULE);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const scheduleRequest = useRef(false);
+  const scheduleLoaded = useRef(false);
 
   useEffect(() => {
     void loadSchedule();
   }, []);
 
   async function loadSchedule() {
+    if (scheduleRequest.current) return;
+    scheduleRequest.current = true;
+    scheduleLoaded.current = false;
+    setLoading(true);
+    setLoadError("");
     try {
       const response = await api.getSchedule();
-      if (response.schedule) {
-        setSchedule({ ...DEFAULT_SCHEDULE, ...response.schedule });
-      }
-    } catch {
-      // Keep the safe local defaults when the network is temporarily unavailable.
+      if (!response.schedule || typeof response.schedule !== "object") throw new Error("Schedule unavailable");
+      setSchedule({ ...DEFAULT_SCHEDULE, ...response.schedule });
+      scheduleLoaded.current = true;
+    } catch (error) {
+      setLoadError(apiErrorToMessage(error, "We could not load your availability. Please try again."));
     } finally {
+      scheduleRequest.current = false;
       setLoading(false);
     }
   }
@@ -187,6 +197,7 @@ export default function AvailabilityScreen() {
   }
 
   async function handleSave() {
+    if (!scheduleLoaded.current || loading || saving || loadError) return;
     const invalidDay = DAYS.find(({ key }) => {
       const day = schedule[key];
       return day?.enabled && minutesFromMidnight(day.endTime) <= minutesFromMidnight(day.startTime);
@@ -222,10 +233,21 @@ export default function AvailabilityScreen() {
 
   const enabledCount = DAYS.filter(({ key }) => schedule[key]?.enabled).length;
 
-  if (loading) {
+  if (loading || loadError || !scheduleLoaded.current) {
     return (
-      <View style={[styles.loadingContainer, { paddingTop: insets.top }]}>
-        <ActivityIndicator color={theme.colors.primary} size="large" />
+      <View style={[styles.container, { paddingTop: insets.top + 12, paddingHorizontal: 20, gap: 20 }]}>
+        <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Back" style={{ alignSelf: "flex-start", padding: 8 }}>
+          <Icon name="arrow-left" size={22} color={theme.colors.text} />
+        </Pressable>
+        <Text style={{ color: theme.colors.text, fontSize: 22, fontWeight: "700" }}>Availability Schedule</Text>
+        {loading ? <ScreenListSkeleton label="Loading availability schedule" count={4} /> : (
+          <View accessibilityRole="alert" style={[styles.summaryCard, { flexDirection: "column", alignItems: "stretch", gap: 12 }]}>
+            <Text style={{ color: theme.colors.danger }}>{loadError || "Your availability is not available yet."}</Text>
+            <Pressable onPress={() => void loadSchedule()} accessibilityRole="button" testID="availability-load-retry" style={{ paddingVertical: 10 }}>
+              <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>Retry</Text>
+            </Pressable>
+          </View>
+        )}
       </View>
     );
   }

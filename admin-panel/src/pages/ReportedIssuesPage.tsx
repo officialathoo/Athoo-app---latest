@@ -1,8 +1,11 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, formatDate } from "@/lib/api";
-import { Flag, Loader2, CheckCircle, XCircle, Clock, AlertTriangle } from "lucide-react";
+import { Loader2, CheckCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useToast } from "@/hooks/use-toast";
+import { usePermissions } from "@/hooks/usePermissions";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { useSearch } from "wouter";
 
 type ReportIssue = {
   id: string;
@@ -40,16 +43,21 @@ const CATEGORY_STYLE: Record<string, string> = {
 };
 
 export function ReportedIssuesPage() {
-  const focusId = new URLSearchParams(window.location.search).get("focus") || "";
+  const focusId = new URLSearchParams(useSearch()).get("focus") || "";
+  return <ReportedIssuesList key={focusId} focusId={focusId} />;
+}
+
+function ReportedIssuesList({ focusId }: { focusId: string }) {
+  const canReview = usePermissions().hasPermission("support.write");
   const { toast } = useToast();
   const qc = useQueryClient();
-  const [statusFilter, setStatusFilter] = useState("open");
+  const [statusFilter, setStatusFilter] = useState(focusId ? "all" : "open");
   const [selected, setSelected] = useState<ReportIssue | null>(null);
   const [adminNote, setAdminNote] = useState("");
   const [newStatus, setNewStatus] = useState("");
   const [focusOpened, setFocusOpened] = useState(false);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, isFetching, refetch } = useQuery({
     queryKey: ["report-issues", statusFilter],
     queryFn: () => api<{ reports: ReportIssue[] }>(`/api/admin/report-issues${statusFilter !== "all" ? `?status=${statusFilter}` : ""}`),
     staleTime: 30000,
@@ -66,9 +74,9 @@ export function ReportedIssuesPage() {
     onError: () => toast({ title: "Failed to update report", variant: "destructive" }),
   });
 
-  const reports = data?.reports ?? [];
+  const reports = data?.reports;
   useEffect(() => {
-    if (!focusId || focusOpened || reports.length === 0) return;
+    if (!focusId || focusOpened || !reports) return;
     const focused = reports.find((report) => report.id === focusId);
     if (!focused) return;
     setStatusFilter(focused.status);
@@ -77,11 +85,11 @@ export function ReportedIssuesPage() {
     setNewStatus(focused.status);
     setFocusOpened(true);
   }, [focusId, focusOpened, reports]);
-  const openCount = reports.filter(r => r.status === "open").length;
+  const openCount = reports?.filter(r => r.status === "open").length ?? 0;
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-xl font-bold text-slate-800">Reported Issues</h1>
           <p className="text-sm text-slate-500 mt-0.5">Customer and provider issue reports</p>
@@ -98,7 +106,8 @@ export function ReportedIssuesPage() {
         {["all", "open", "under_review", "resolved", "dismissed"].map(s => (
           <button
             key={s}
-            onClick={() => setStatusFilter(s)}
+            aria-pressed={statusFilter === s}
+            onClick={() => { setFocusOpened(true); setStatusFilter(s); }}
             className={`px-4 py-1.5 rounded-full text-sm font-medium transition-all ${
               statusFilter === s
                 ? "bg-blue-600 text-white"
@@ -110,12 +119,23 @@ export function ReportedIssuesPage() {
         ))}
       </div>
 
+      {isError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+          <p>{reports ? "Could not refresh reports. Showing the last loaded results." : "Could not load reports."}</p>
+          <button type="button" className="rounded-lg border border-red-200 px-3 py-2 font-medium disabled:opacity-60" disabled={isFetching} onClick={() => void refetch()}>
+            {isFetching ? "Retrying…" : "Try again"}
+          </button>
+        </div>
+      )}
+      {focusId && !focusOpened && reports && !isError && !reports.some((report) => report.id === focusId) && (
+        <p role="status" className="text-sm text-slate-600">This report is no longer available.</p>
+      )}
       {/* Reports list */}
       {isLoading ? (
-        <div className="flex items-center justify-center h-48 text-slate-400">
+        <div role="status" className="flex items-center justify-center h-48 text-slate-600">
           <Loader2 size={24} className="animate-spin mr-2" /> Loading reports…
         </div>
-      ) : reports.length === 0 ? (
+      ) : !reports ? null : reports.length === 0 ? (
         <div className="bg-white rounded-xl border border-slate-200 p-12 text-center">
           <CheckCircle size={36} className="mx-auto text-emerald-300 mb-3" />
           <p className="text-slate-500 font-medium">No {statusFilter !== "all" ? statusFilter.replace("_", " ") : ""} reports</p>
@@ -123,15 +143,16 @@ export function ReportedIssuesPage() {
       ) : (
         <div className="space-y-3">
           {reports.map(r => (
-            <div
+            <button
+              type="button"
               key={r.id}
               data-focus-id={r.id === focusId ? r.id : undefined}
-              className={`bg-white rounded-xl border p-4 transition-shadow cursor-pointer ${r.id === focusId ? "border-blue-400 bg-blue-50 ring-2 ring-blue-300" : "border-slate-200 hover:shadow-sm"}`}
+              className={`block w-full rounded-xl border bg-white p-4 text-start transition-shadow focus-visible:ring-2 focus-visible:ring-blue-600 ${r.id === focusId ? "border-blue-400 bg-blue-50 ring-2 ring-blue-300" : "border-slate-200 hover:shadow-sm"}`}
               onClick={() => { setSelected(r); setAdminNote(r.adminNote || ""); setNewStatus(r.status); }}
             >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 mb-2 flex-wrap">
+              <span className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                <span className="flex-1 min-w-0">
+                  <span className="flex items-center gap-2 mb-2 flex-wrap">
                     <span className={`text-xs font-semibold px-2 py-0.5 rounded-full border ${STATUS_STYLE[r.status] || "bg-slate-100 text-slate-600"}`}>
                       {r.status.replace("_", " ")}
                     </span>
@@ -141,9 +162,9 @@ export function ReportedIssuesPage() {
                     {r.bookingId && (
                       <span className="text-xs text-slate-400 font-mono">Booking #{r.bookingId.slice(-6)}</span>
                     )}
-                  </div>
-                  <p className="text-sm text-slate-800 font-medium line-clamp-2">{r.description}</p>
-                  <div className="flex items-center gap-4 mt-2 text-xs text-slate-500 flex-wrap">
+                  </span>
+                  <span className="[overflow-wrap:anywhere] text-sm text-slate-800 font-medium line-clamp-2">{r.description}</span>
+                  <span className="flex items-center gap-4 mt-2 text-xs text-slate-500 flex-wrap [overflow-wrap:anywhere]">
                     <span>
                       By <span className="font-medium text-slate-700">{r.reporterName}</span>{" "}
                       <span className="font-mono text-[11px] text-slate-400">{shortId(r.reporterId)}</span>{" "}
@@ -157,26 +178,28 @@ export function ReportedIssuesPage() {
                         <span className="font-mono text-[11px] text-slate-400">{shortId(r.reportedId)}</span>
                       </span>
                     )}
-                  </div>
-                </div>
-                <div className="text-right shrink-0">
-                  <p className="text-xs text-slate-400">{formatDate(r.createdAt)}</p>
-                </div>
-              </div>
-            </div>
+                  </span>
+                </span>
+                <span className="shrink-0 sm:text-end">
+                  <span className="text-xs text-slate-400">{formatDate(r.createdAt)}</span>
+                </span>
+              </span>
+            </button>
           ))}
         </div>
       )}
 
       {/* Review modal */}
-      {selected && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg">
+      <Dialog open={Boolean(selected)} onOpenChange={(open) => {
+        if (!open && !reviewMutation.isPending) setSelected(null);
+      }}>
+        {selected && (
+          <DialogContent className="w-[calc(100%-2rem)] max-h-[calc(100dvh-2rem)] gap-0 overflow-y-auto rounded-xl p-0">
             <div className="p-5 border-b border-slate-100">
-              <h2 className="font-semibold text-slate-800">Review Report</h2>
-              <p className="text-xs text-slate-500 mt-0.5">#{selected.id.slice(-8)}</p>
+              <DialogTitle>{canReview ? "Review Report" : "Report Details"}</DialogTitle>
+              <DialogDescription>#{selected.id.slice(-8)}</DialogDescription>
             </div>
-            <div className="p-5 space-y-4">
+            <div className="min-w-0 space-y-4 p-5">
               <div className="bg-slate-50 rounded-xl p-4">
                 <div className="flex gap-2 mb-2">
                   <span className={`text-xs px-2 py-0.5 rounded-full ${CATEGORY_STYLE[selected.category] || ""}`}>
@@ -186,8 +209,8 @@ export function ReportedIssuesPage() {
                     {selected.reporterRole}
                   </span>
                 </div>
-                <p className="text-sm text-slate-700">{selected.description}</p>
-                <p className="text-xs text-slate-500 mt-2">
+                <p className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-slate-700">{selected.description}</p>
+                <p className="mt-2 [overflow-wrap:anywhere] text-xs text-slate-500">
                   Reported by <strong>{selected.reporterName}</strong>{" "}
                   <span className="font-mono">{shortId(selected.reporterId)}</span>
                   {selected.reportedName && <> against <strong>{selected.reportedName}</strong>{" "}
@@ -196,8 +219,10 @@ export function ReportedIssuesPage() {
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">Update Status</label>
+                <label htmlFor="report-status" className="block text-sm font-medium text-slate-700 mb-1.5">{canReview ? "Update Status" : "Status"}</label>
                 <select
+                  id="report-status"
+                  disabled={!canReview || reviewMutation.isPending}
                   value={newStatus}
                   onChange={e => setNewStatus(e.target.value)}
                   className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -210,9 +235,12 @@ export function ReportedIssuesPage() {
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">Admin Note</label>
+                <label htmlFor="report-note" className="block text-sm font-medium text-slate-700 mb-1.5">Admin Note</label>
                 <textarea
+                  id="report-note"
+                  readOnly={!canReview || reviewMutation.isPending}
                   value={adminNote}
+                  maxLength={4000}
                   onChange={e => setAdminNote(e.target.value)}
                   placeholder="Add a note about your decision…"
                   rows={3}
@@ -221,18 +249,18 @@ export function ReportedIssuesPage() {
               </div>
             </div>
             <div className="p-5 border-t border-slate-100 flex justify-end gap-2">
-              <button onClick={() => setSelected(null)} className="px-4 py-2 text-sm text-slate-600 hover:text-slate-800">Cancel</button>
-              <button
+              <button disabled={reviewMutation.isPending} onClick={() => setSelected(null)} className="px-4 py-2 text-sm text-slate-600 hover:text-slate-800">{canReview ? "Cancel" : "Done"}</button>
+              {canReview && <button
                 onClick={() => reviewMutation.mutate({ id: selected.id, status: newStatus, adminNote })}
                 disabled={reviewMutation.isPending}
                 className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-60"
               >
                 {reviewMutation.isPending ? "Saving…" : "Save Changes"}
-              </button>
+              </button>}
             </div>
-          </div>
-        </div>
-      )}
+          </DialogContent>
+        )}
+      </Dialog>
     </div>
   );
 }

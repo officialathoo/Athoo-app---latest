@@ -63,7 +63,9 @@ test("customer billing uses stable filter values with localized presentation", (
 
 test("provider wallet adds error recovery and accessible commission progress", () => {
   const source = read(migratedFiles[4]);
-  assert.match(source, /setError\(loadError\?\.message/);
+  assert.match(source, /setError\(apiErrorToMessage\(loadError,/);
+  assert.doesNotMatch(source, /setError\(loadError\?\.message/);
+  assert.match(source, /void load\("retry"\)/);
   assert.match(source, /accessibilityRole="progressbar"/);
   assert.match(source, /Math\.max\(0, commissionLimit - pendingDues\)/);
   assert.match(source, /WalletAction/);

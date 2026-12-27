@@ -4,6 +4,7 @@ import SMTPTransport from "nodemailer/lib/smtp-transport";
 import { getRuntimeCommunicationOverrides, runtimeProviderValue } from "./communicationRuntime";
 import {
   buildHttpHeaders,
+  getHttpAuthRejection,
   envInteger,
   envValue,
   fetchWithTimeout,
@@ -259,7 +260,20 @@ async function sendHttpJsonEmail(args: SendEmailArgs): Promise<SendEmailResult> 
     }, config.timeoutMs);
     const text = await response.text();
     if (!response.ok) {
-      logger.warn({ status: response.status, provider: "http_json", to: args.to }, "HTTP email provider rejected delivery");
+      const authRejection = response.status === 401 || response.status === 403
+        ? getHttpAuthRejection(text)
+        : undefined;
+      logger.warn({
+        status: response.status,
+        provider: "http_json",
+        ...(authRejection ? {
+          authRejection: authRejection.reason,
+          rejectedIp: authRejection.rejectedIp,
+          authHeaderPresent: Object.keys(headers).some((key) =>
+            key.toLowerCase() === envValue("EMAIL_HTTP_AUTH_HEADER").toLowerCase()),
+          authPrefixConfigured: Boolean(envValue("EMAIL_HTTP_AUTH_PREFIX")),
+        } : {}),
+      }, "HTTP email provider rejected delivery");
       return { ok: false, channel: "http_json", provider: configuredProviderName("http_json"), errorCode: `EMAIL_HTTP_${response.status}` };
     }
     let parsed: unknown = null;
@@ -278,17 +292,17 @@ async function sendHttpJsonEmail(args: SendEmailArgs): Promise<SendEmailResult> 
   }
 }
 
-export async function verifyEmailTransport(): Promise<{ ok: boolean; configured: boolean; provider: EmailProviderKind; error?: string }> {
+export async function verifyEmailTransport(): Promise<{ ok: boolean; configured: boolean; provider: EmailProviderKind; verified?: false; error?: string }> {
   const runtime = await getRuntimeCommunicationOverrides();
   const providerOverride = runtimeProviderValue(runtime.enabled, runtime.emailProvider);
   const provider = resolveEmailProvider(providerOverride);
   if (provider === "disabled") return { ok: false, configured: false, provider, error: "Email delivery is disabled" };
-  if (provider === "console") return { ok: true, configured: true, provider };
+  if (provider === "console") return { ok: true, configured: true, provider, verified: false };
   if (provider === "http_json") {
     const status = getEmailConfigurationStatus(providerOverride);
     if (!status.configured) return { ok: false, configured: false, provider, error: "HTTP email adapter is not configured" };
     const config = getHttpEmailConfig();
-    if (!config.healthcheckUrl) return { ok: true, configured: true, provider };
+    if (!config.healthcheckUrl) return { ok: true, configured: true, provider, verified: false };
     try {
       const response = await fetchWithTimeout(config.healthcheckUrl, {
         method: "GET",

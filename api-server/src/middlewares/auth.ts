@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
-import jwt from "jsonwebtoken";
+import type { SignOptions } from "jsonwebtoken";
+import { createJwtCodec } from "../lib/jwtCodec";
 import { isCommissionRestricted } from "../domain/commissionDeadline";
 import { db } from "@workspace/db";
 import { usersTable } from "@workspace/db/schema";
@@ -12,6 +13,21 @@ if (!jwtSecret) throw new Error("FATAL: JWT_SECRET environment variable is requi
 const JWT_SECRET: string = jwtSecret;
 const JWT_ISSUER = process.env["JWT_ISSUER"] || "athoo-api";
 const JWT_AUDIENCE = process.env["JWT_AUDIENCE"] || "athoo-clients";
+const acceptLegacyRaw = process.env.JWT_ACCESS_ACCEPT_HS256?.trim() || "true";
+if (!["true", "false"].includes(acceptLegacyRaw)) throw new Error("JWT_ACCESS_ACCEPT_HS256 must be true or false.");
+const tokenCodec = createJwtCodec({
+  secret: JWT_SECRET,
+  issuer: JWT_ISSUER,
+  audience: JWT_AUDIENCE,
+  accessAlgorithm: process.env.JWT_ACCESS_SIGNING_ALG,
+  acceptLegacyAccess: acceptLegacyRaw === "true",
+  signingKid: process.env.JWT_ACCESS_SIGNING_KID,
+  signingPrivateKey: process.env.JWT_ACCESS_PRIVATE_KEY_B64 ? Buffer.from(process.env.JWT_ACCESS_PRIVATE_KEY_B64, "base64").toString("utf8") : undefined,
+  verificationJwks: process.env.JWT_ACCESS_VERIFY_JWKS,
+});
+
+export function getAccessTokenJwks() { return tokenCodec.jwks(); }
+
 
 export interface JwtPayload {
   userId: string;
@@ -31,7 +47,7 @@ export interface AuthRequest extends Omit<Request, "params"> {
 }
 
 export function signToken(payload: JwtPayload, expiresIn = "15m"): string {
-  return jwt.sign(payload, JWT_SECRET, { algorithm: "HS256", expiresIn: expiresIn as any, issuer: JWT_ISSUER, audience: JWT_AUDIENCE });
+  return tokenCodec.sign(payload, expiresIn as SignOptions["expiresIn"]);
 }
 
 export function signAccessToken(user: any, sessionId: string): string {
@@ -47,7 +63,7 @@ export function signPurposeToken(payload: Omit<JwtPayload, "tokenType">, expires
 }
 
 export function verifyToken(token: string): JwtPayload | null {
-  try { return jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"], issuer: JWT_ISSUER, audience: JWT_AUDIENCE }) as unknown as JwtPayload; } catch { return null; }
+  return tokenCodec.verify(token) as JwtPayload | null;
 }
 
 export async function verifyActivePurposeToken(token: string, purpose: string): Promise<JwtPayload | null> {
@@ -79,9 +95,16 @@ export async function verifyActiveAccessToken(token: string, deviceId?: unknown,
 }
 
 async function loadUserFromToken(decoded: JwtPayload) {
-  return db.query.usersTable.findFirst({ where: eq(usersTable.id, decoded.userId) });
+  return db.query.usersTable.findFirst({
+    where: eq(usersTable.id, decoded.userId),
+    columns: {
+      id: true, role: true, adminRole: true, adminPermissions: true, accountStatus: true,
+      isBlocked: true, blockedReason: true, isDeactivated: true, inactivityState: true,
+      pendingCommission: true,
+    },
+  });
 }
-function accountError(user: any, opts?: { allowDeactivated?: boolean; allowCommissionRecovery?: boolean }) {
+function accountError(user: Awaited<ReturnType<typeof loadUserFromToken>>, opts?: { allowDeactivated?: boolean; allowCommissionRecovery?: boolean }) {
   if (!user) return { status: 401, error: "Account not found" };
   if (user.isDeactivated && !opts?.allowDeactivated) return { status: 403, error: "This account has been deactivated. Please contact support." };
   if (user.isBlocked && !(opts?.allowCommissionRecovery && user.accountStatus === "active" && isCommissionRestricted(user))) {
@@ -96,7 +119,8 @@ function buildAuthMiddleware(opts: { allowDeactivated?: boolean; allowCommission
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith("Bearer ")) return void res.status(401).json({ error: "Unauthorized" });
     try {
-      const decoded = jwt.verify(authHeader.slice(7), JWT_SECRET, { algorithms: ["HS256"], issuer: JWT_ISSUER, audience: JWT_AUDIENCE }) as unknown as JwtPayload;
+      const decoded = verifyToken(authHeader.slice(7));
+      if (!decoded) return void res.status(401).json({ error: "Invalid or expired token" });
       if (decoded.tokenType !== "access" || !decoded.sessionId) return void res.status(401).json({ error: "Invalid token type" });
       const user = await loadUserFromToken(decoded);
       const { isSessionActive } = await import("../lib/session");

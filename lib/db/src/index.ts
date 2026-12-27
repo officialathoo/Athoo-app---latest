@@ -35,6 +35,12 @@ const poolMax = parsePosInt(process.env.DB_POOL_MAX, 20);
 const poolIdleMs = parsePosInt(process.env.DB_POOL_IDLE_MS, 30_000);
 const poolConnTimeoutMs = parsePosInt(process.env.DB_POOL_CONNECT_TIMEOUT_MS, 10_000);
 
+const queryTimeoutSetting = process.env.DB_STATEMENT_TIMEOUT_MS?.trim();
+const statementTimeoutMs = queryTimeoutSetting ? Number(queryTimeoutSetting) : 0;
+if (!Number.isInteger(statementTimeoutMs) || statementTimeoutMs < 0 || statementTimeoutMs > 120_000) {
+  throw new Error("DB_STATEMENT_TIMEOUT_MS must be an integer from 0 to 120000.");
+}
+
 const connectionOptions = {
   connectionString: process.env.DATABASE_URL,
   idleTimeoutMillis: poolIdleMs,
@@ -44,6 +50,7 @@ const connectionOptions = {
 export const pool = new Pool({
   ...connectionOptions,
   max: poolMax,
+  ...(statementTimeoutMs > 0 ? { statement_timeout: statementTimeoutMs } : {}),
   allowExitOnIdle: false,
 });
 

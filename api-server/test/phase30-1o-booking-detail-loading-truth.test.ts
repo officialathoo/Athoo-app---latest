@@ -58,3 +58,21 @@ test("booking lists separate an initial failure from a genuine empty result and 
     assert.match(screen, /onPress=\{\(\) => void loadMoreBookings\(\)\}/);
   }
 });
+
+test("provider job detail distinguishes loading, unavailable and cached data without losing navigation", () => {
+  const screen = read("athoo-app/app/(provider)/job-detail.tsx");
+  assert.match(screen, /storedBooking\?\.id === bookingId && storedBooking\.providerId === user\?\.id/);
+  assert.match(screen, /bookingRequestRef\.current\?\.key === requestKey\) return/);
+  assert.match(screen, /bookingRequestRef\.current === request && activeRequestKey\.current === requestKey/);
+  assert.match(screen, /\[401, 403, 404\]\.includes\(status\)/);
+  assert.match(screen, /setBooking\(null\)/);
+  assert.match(screen, /apiErrorToMessage\(error,/);
+  assert.match(screen, /<Skeleton height=\{116\}/);
+  assert.match(screen, /Job unavailable/);
+  assert.match(screen, /provider-job-detail-retry/);
+  assert.match(screen, /router\.back\(\)/);
+  assert.doesNotMatch(screen, /<Text style=\{styles\.loadingText\}>Loading\.\.\.<\/Text>/);
+  for (const action of ["handleAccept", "handleVerifyArriveOtp", "handleVerifyCompleteOtp", "handleCall", "handleChat", "markProviderArrived"]) {
+    assert.ok(screen.includes(action), `${action} remains wired`);
+  }
+});

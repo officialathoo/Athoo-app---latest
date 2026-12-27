@@ -1,8 +1,8 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
+import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AppCard, AppText, ScreenHeader, responsiveContent } from "@/components/design";
+import { AppCard, AppText, ScreenHeader, ScreenListSkeleton, responsiveContent } from "@/components/design";
 import { Button } from "@/components/ui/Button";
 import { Icon } from "@/components/ui/Icon";
 import { useLang } from "@/context/LanguageContext";
@@ -50,6 +50,7 @@ export function SupportTicketsScreen({ role }: { role: Role }) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState("");
   const ticketsLoadInFlightRef = useRef(false);
+  const detailRequestRef = useRef<object | null>(null);
   const ticketsLoadedRef = useRef(false);
   const ticketsLastLoadedAtRef = useRef(0);
 
@@ -84,6 +85,7 @@ export function SupportTicketsScreen({ role }: { role: Role }) {
     try {
       const response = await api.getMySupportTickets();
       setTickets(Array.isArray(response.tickets) ? response.tickets : []);
+      setListError("");
       ticketsLoadedRef.current = true;
       ticketsLastLoadedAtRef.current = Date.now();
     } catch (caught) {
@@ -111,17 +113,19 @@ export function SupportTicketsScreen({ role }: { role: Role }) {
   );
 
   const loadDetail = useCallback(async (ticket: Ticket) => {
+    const request = {};
+    detailRequestRef.current = request;
     setSelected(ticket);
     setReplies([]);
     setDetailError("");
     setDetailLoading(true);
     try {
       const response = await api.getSupportTicketDetail(ticket.id);
-      setReplies(Array.isArray(response.replies) ? response.replies : []);
+      if (detailRequestRef.current === request) setReplies(Array.isArray(response.replies) ? response.replies : []);
     } catch (caught) {
-      setDetailError(tr(apiErrorToMessage(caught, "We couldn't load this conversation. Please try again.")));
+      if (detailRequestRef.current === request) setDetailError(tr(apiErrorToMessage(caught, "We couldn't load this conversation. Please try again.")));
     } finally {
-      setDetailLoading(false);
+      if (detailRequestRef.current === request) setDetailLoading(false);
     }
   }, [tr]);
 
@@ -133,7 +137,7 @@ export function SupportTicketsScreen({ role }: { role: Role }) {
         <ScreenHeader
           title={selected.subject || tr("Support ticket")}
           subtitle={statusLabel(status)}
-          onBack={() => setSelected(null)}
+          onBack={() => { detailRequestRef.current = null; setSelected(null); }}
           right={
             <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
               <AppText variant="caption" style={{ color: badge.color }}>{statusLabel(status)}</AppText>
@@ -158,10 +162,7 @@ export function SupportTicketsScreen({ role }: { role: Role }) {
           </AppCard>
 
           {detailLoading ? (
-            <View style={styles.centerBlock} accessibilityLabel={tr("Loading support replies")}>
-              <ActivityIndicator color={accent} />
-              <AppText variant="caption" tone="secondary">{tr("Loading replies…")}</AppText>
-            </View>
+            <ScreenListSkeleton label={tr("Loading replies…")} count={2} />
           ) : detailError ? (
             <AppCard elevated={false} style={{ backgroundColor: theme.colors.dangerSoft }}>
               <View style={styles.errorRow} accessibilityRole="alert">
@@ -211,7 +212,7 @@ export function SupportTicketsScreen({ role }: { role: Role }) {
     <View style={[styles.screen, { backgroundColor: theme.colors.background }]}>
       <ScreenHeader
         title={tr("My support tickets")}
-        subtitle={!loading ? countLabel : undefined}
+        subtitle={!loading && (!listError || tickets.length > 0) ? countLabel : undefined}
         right={
           <Pressable
             accessibilityRole="button"
@@ -225,10 +226,7 @@ export function SupportTicketsScreen({ role }: { role: Role }) {
       />
 
       {loading ? (
-        <View style={styles.fullCenter}>
-          <ActivityIndicator size="large" color={accent} />
-          <AppText tone="secondary">{tr("Loading support tickets…")}</AppText>
-        </View>
+        <ScreenListSkeleton label={tr("Loading support tickets…")} style={[responsiveContent, { padding: 16 }]} />
       ) : listError && tickets.length === 0 ? (
         <View style={[styles.fullCenter, responsiveContent]}>
           <View style={[styles.largeIcon, { backgroundColor: theme.colors.dangerSoft }]}>

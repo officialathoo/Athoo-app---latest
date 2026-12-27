@@ -1,3 +1,4 @@
+import { ScreenListSkeleton } from "@/components/design/ScreenListSkeleton";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { AthooTheme } from "@/design/theme";
 import { useLang } from "@/context/LanguageContext";
@@ -93,6 +94,7 @@ export default function WithdrawalRequestsScreen() {
     try {
       const res = await api.getMyWithdrawals();
       setWithdrawals(res.withdrawals || []);
+      setError(null);
       withdrawalsLoadedRef.current = true;
       withdrawalsLastLoadedAtRef.current = Date.now();
     } catch (e: any) {
@@ -288,10 +290,7 @@ export default function WithdrawalRequestsScreen() {
           )}
 
           {loading ? (
-            <View style={styles.loadingBox}>
-              <ActivityIndicator color={theme.colors.primary} size="large" />
-              <Text style={styles.loadingText}>{tr("Loading withdrawals…")}</Text>
-            </View>
+            <ScreenListSkeleton label={tr("Loading withdrawals…")} />
           ) : error ? (
             <View style={styles.emptyBox}>
               <View style={[styles.emptyIcon, { backgroundColor: theme.colors.dangerSoft }]}>

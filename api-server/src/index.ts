@@ -38,7 +38,8 @@ const keepAliveTimeoutMs = timeoutFromEnv("SERVER_KEEP_ALIVE_TIMEOUT_MS", 15_000
 server.requestTimeout = requestTimeoutMs;
 server.headersTimeout = headersTimeoutMs;
 server.keepAliveTimeout = keepAliveTimeoutMs;
-setupWebSocket(server);
+const realtime = setupWebSocket(server);
+const shutdownTimeoutMs = timeoutFromEnv("SHUTDOWN_TIMEOUT_MS", 10_000, 2_000, 120_000);
 
 async function startServer(): Promise<void> {
   await assertDatabaseMigrationsCurrent();
@@ -64,24 +65,46 @@ startServer().catch((err) => {
 
 
 
+let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const unexpected = signal === "uncaughtException";
   logger.info({ signal }, "shutdown signal received");
+
+  const deadline = setTimeout(() => {
+    realtime.terminate();
+    server.closeAllConnections();
+    stopRateLimitStore();
+    logger.error({ timeoutMs: shutdownTimeoutMs }, "shutdown exceeded drain deadline");
+    process.exit(1);
+  }, shutdownTimeoutMs);
+
+  app.locals.draining = true;
+  realtime.drain();
   stopBookingSweeper();
   stopEmailMaintenance();
   stopUploadSecurityMaintenance();
-  const serverClosed = new Promise<void>((resolve) => {
-    server.close((error?: Error) => {
-      if (error) logger.error({ err: error }, "error while closing HTTP server");
-      resolve();
+  try {
+    const httpClosed = new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
     });
-  });
-  const timeoutMs = Number(process.env.SHUTDOWN_TIMEOUT_MS || 10_000);
-  const queueDrained = await shutdownQueue(Math.max(1000, timeoutMs - 1000));
-  if (!queueDrained) logger.warn("background queue did not fully drain before shutdown timeout");
-  await serverClosed;
-  stopRateLimitStore();
-  logger.info({ queueDrained }, "server closed cleanly");
-  process.exit(queueDrained ? 0 : 1);
+    server.closeIdleConnections();
+    const [queueDrained] = await Promise.all([shutdownQueue(shutdownTimeoutMs - 1_000), httpClosed]);
+    if (!queueDrained) logger.warn("background queue did not fully drain before shutdown timeout");
+    realtime.terminate();
+    stopRateLimitStore();
+    logger.info({ queueDrained }, "server closed");
+    process.exit(queueDrained && !unexpected ? 0 : 1);
+  } catch (error) {
+    logger.error({ err: error }, "shutdown failed");
+    realtime.terminate();
+    server.closeAllConnections();
+    stopRateLimitStore();
+    process.exit(1);
+  } finally {
+    clearTimeout(deadline);
+  }
 }
 
 process.on("SIGTERM", () => { void shutdown("SIGTERM"); });

@@ -180,6 +180,7 @@ function activeSessionCondition(sessionId: string, userId: string) {
 export async function isSessionActive(sessionId: string, userId: string, deviceId?: unknown, role?: string): Promise<boolean> {
   const row = await db.query.authSessionsTable.findFirst({
     where: activeSessionCondition(sessionId, userId),
+    columns: { adminMfaVerifiedAt: true, deviceId: true },
   });
   if (!row || (role === "admin" && adminMfaPolicy(userId).required && !row.adminMfaVerifiedAt)) return false;
   if (!row.deviceId) return true;

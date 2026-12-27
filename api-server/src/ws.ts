@@ -130,6 +130,7 @@ export function setupWebSocket(server: Server) {
   const callsWss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD_BYTES });
   const eventsWss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD_BYTES });
 
+  let draining = false;
   let pendingAuthentications = 0;
   const configuredPendingLimit = Number(process.env.WS_MAX_PENDING_AUTH || 128);
   const pendingLimit = Number.isSafeInteger(configuredPendingLimit) && configuredPendingLimit >= 1 && configuredPendingLimit <= 4096 ? configuredPendingLimit : 128;
@@ -147,6 +148,10 @@ export function setupWebSocket(server: Server) {
   }
 
   server.on("upgrade", (req: IncomingMessage, socket, head) => {
+    if (draining) {
+      socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
     const url = req.url || "";
     const callMatch = url.match(/^(?:\/api)?\/ws\/calls\/([^/?]+)/);
     if (callMatch) {
@@ -184,7 +189,7 @@ export function setupWebSocket(server: Server) {
         return;
       }
 
-      if (ws.readyState !== WebSocket.OPEN) return;
+      if (draining || ws.readyState !== WebSocket.OPEN) return;
       const sessionConnection = registerSessionConnection(ws, decoded.userId, decoded.sessionId);
       if (!sessionConnection) {
         sendAuthError(ws, "too_many_realtime_connections", 4429);
@@ -238,7 +243,7 @@ export function setupWebSocket(server: Server) {
         return;
       }
 
-      if (ws.readyState !== WebSocket.OPEN) return;
+      if (draining || ws.readyState !== WebSocket.OPEN) return;
       const sessionConnection = registerSessionConnection(ws, decoded.userId, decoded.sessionId);
       if (!sessionConnection) {
         sendAuthError(ws, "too_many_realtime_connections", 4429);
@@ -280,4 +285,17 @@ export function setupWebSocket(server: Server) {
       releaseAuthentication();
     }
   });
+  return {
+    drain() {
+      draining = true;
+      for (const wss of [callsWss, eventsWss]) {
+        for (const client of wss.clients) client.close(1012, "Service restarting");
+      }
+    },
+    terminate() {
+      for (const wss of [callsWss, eventsWss]) {
+        for (const client of wss.clients) client.terminate();
+      }
+    },
+  };
 }

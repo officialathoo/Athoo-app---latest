@@ -324,7 +324,8 @@ export async function queueEmail(input: QueueEmailInput): Promise<{ queued: bool
 
 export async function deliverEmailNow(input: ImmediateEmailInput): Promise<{ ok: boolean; deliveryId: string; errorCode?: string }> {
   const suppression = await shouldSuppress(input);
-  const created = await createDelivery(input, suppression.suppress ? "suppressed" : "sending", suppression.reason);
+  // Immediate sends render from memory. Their variables can contain a live verification code.
+  const created = await createDelivery({ ...input, variables: undefined }, suppression.suppress ? "suppressed" : "sending", suppression.reason);
   const delivery = created.delivery;
   if (!created.created) {
     return {

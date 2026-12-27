@@ -1,3 +1,4 @@
+import { ScreenListSkeleton } from "@/components/design";
 import { Icon } from "@/components/ui/Icon";
 import { router, useLocalSearchParams, useFocusEffect } from "expo-router";
 import React, { useCallback, useEffect, useRef, useState , useMemo} from "react";
@@ -93,10 +94,14 @@ export default function BroadcastStatusScreen() {
   const load = useCallback(async (
     mode: "initial" | "refresh" | "silent" = "initial"
   ) => {
-    if (!requestId || requestInFlightRef.current) return;
+    if (!requestId) {
+      setLoading(false);
+      return;
+    }
+    if (requestInFlightRef.current) return;
 
     requestInFlightRef.current = true;
-    if (mode === "initial" && !requestLoadedRef.current) {
+    if (!requestLoadedRef.current) {
       setLoading(true);
     } else if (mode === "refresh") {
       setRefreshing(true);
@@ -109,6 +114,7 @@ export default function BroadcastStatusScreen() {
     try {
       const res = await api.getBroadcastRequest(requestId);
       setRequest(res.request);
+      setLoadError("");
       requestLoadedRef.current = true;
       requestStatusRef.current = res.request?.status ?? null;
     } catch (e: any) {
@@ -279,9 +285,11 @@ export default function BroadcastStatusScreen() {
 
   if (loading) {
     return (
-      <View style={[styles.container, { paddingTop: topPad, alignItems: "center", justifyContent: "center" }]}>
-        <ActivityIndicator size="large" color={theme.colors.primary} />
-        <Text style={{ color: theme.colors.textSecondary, marginTop: 12 }}>Loading responses...</Text>
+      <View style={[styles.container, { paddingTop: topPad + 12, paddingHorizontal: 20, gap: 18 }]}>
+        <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Back" style={{ alignSelf: "flex-start", padding: 8 }}>
+          <Icon name="arrow-left" size={22} color={theme.colors.text} />
+        </Pressable>
+        <ScreenListSkeleton label="Loading responses..." count={3} />
       </View>
     );
   }

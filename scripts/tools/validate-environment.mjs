@@ -143,10 +143,22 @@ if (!new Set(["memory", "disabled"]).has(cacheProvider)) {
 if (cacheProvider === "memory") warnings.push("CACHE_PROVIDER=memory is certified for one API instance only");
 const rateLimitStore = values.get("RATE_LIMIT_STORE") || "memory";
 if (rateLimitStore !== "memory" && rateLimitStore !== "redis") errors.push("RATE_LIMIT_STORE must be memory or redis");
+const globalLimitAlgorithm = values.get("RATE_LIMIT_GLOBAL_ALGORITHM") || "fixed-window";
+if (!["fixed-window", "token-bucket"].includes(globalLimitAlgorithm) || (globalLimitAlgorithm === "token-bucket" && rateLimitStore !== "redis")) errors.push("RATE_LIMIT_GLOBAL_ALGORITHM=token-bucket requires RATE_LIMIT_STORE=redis");
+for (const key of ["RATE_LIMIT_PUBLIC_FALLBACK", "RATE_LIMIT_REDIS_REQUIRE_TLS", "JWT_ACCESS_ACCEPT_HS256"]) {
+  if (values.get(key) && !["true", "false"].includes(values.get(key))) errors.push(`${key} must be true or false`);
+}
+const accessAlgorithm = values.get("JWT_ACCESS_SIGNING_ALG") || "HS256";
+if (!["HS256", "ES256"].includes(accessAlgorithm)) errors.push("JWT_ACCESS_SIGNING_ALG must be HS256 or ES256");
+if (accessAlgorithm === "HS256" && values.get("JWT_ACCESS_ACCEPT_HS256") === "false") errors.push("HS256 issuance requires legacy access verification");
+if (accessAlgorithm === "ES256" && (!/^[A-Za-z0-9._-]{1,64}$/.test(values.get("JWT_ACCESS_SIGNING_KID") || "") || !values.get("JWT_ACCESS_PRIVATE_KEY_B64"))) errors.push("ES256 access issuance requires a private key and signing kid");
+const rateLimitSigningKey = values.get("RATE_LIMIT_REDIS_HMAC_KEY") || "";
+if (rateLimitSigningKey && Buffer.byteLength(rateLimitSigningKey) < 32) errors.push("RATE_LIMIT_REDIS_HMAC_KEY must contain at least 32 bytes");
 if (rateLimitStore === "redis") {
   try {
     const url = new URL(values.get("RATE_LIMIT_REDIS_URL") || "");
     if (!["redis:", "rediss:"].includes(url.protocol) || !url.hostname || url.hash) throw new Error();
+    if (values.get("RATE_LIMIT_REDIS_REQUIRE_TLS") === "true" && url.protocol !== "rediss:") errors.push("RATE_LIMIT_REDIS_REQUIRE_TLS requires rediss://");
   } catch {
     errors.push("RATE_LIMIT_REDIS_URL must be a valid Redis URL when RATE_LIMIT_STORE=redis");
   }

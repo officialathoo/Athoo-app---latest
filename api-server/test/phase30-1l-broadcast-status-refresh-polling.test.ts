@@ -14,7 +14,8 @@ test("Phase 30.1L bounds broadcast polling to the focused open request", () => {
   assert.match(screen, /const requestInFlightRef = useRef\(false\)/);
   assert.match(screen, /const requestLoadedRef = useRef\(false\)/);
   assert.match(screen, /const requestStatusRef = useRef<string \| null>\(null\)/);
-  assert.match(screen, /if \(!requestId \|\| requestInFlightRef\.current\) return/);
+  assert.match(screen, /if \(!requestId\) \{\s*setLoading\(false\)/);
+  assert.match(screen, /if \(requestInFlightRef\.current\) return/);
   assert.match(screen, /mode: "initial" \| "refresh" \| "silent"/);
   assert.match(screen, /requestStatusRef\.current === "open"/);
   assert.match(screen, /setInterval\(\(\) => \{/);
