@@ -82,7 +82,7 @@ export default function BroadcastJobsScreen() {
     if (loadRequestInFlightRef.current) return;
 
     loadRequestInFlightRef.current = true;
-    if (mode === "initial" && !requestsLoadedRef.current) {
+    if (mode !== "silent" && !requestsLoadedRef.current) {
       setLoading(true);
     } else if (mode === "refresh") {
       setRefreshing(true);
@@ -255,37 +255,6 @@ export default function BroadcastJobsScreen() {
     ]);
   };
 
-  if (loading) {
-    return (
-      <View style={[styles.container, { paddingTop: topPad, alignItems: "center", justifyContent: "center" }]}>
-        <ActivityIndicator size="large" color={theme.colors.primary} />
-        <Text style={{ color: theme.colors.textSecondary, marginTop: 12 }}>Loading broadcast requests...</Text>
-      </View>
-    );
-  }
-
-  if (loadError && !requestsLoadedRef.current) {
-    return (
-      <View style={[styles.container, { paddingTop: topPad, alignItems: "center", justifyContent: "center", paddingHorizontal: 24 }]}>
-        <Icon name="alert-circle" size={40} color={theme.colors.danger} />
-        <Text style={{ color: theme.colors.text, fontSize: 16, marginTop: 12, fontWeight: "700", textAlign: "center" }}>
-          Unable to load broadcast jobs
-        </Text>
-        <Text style={{ color: theme.colors.textSecondary, fontSize: 13, marginTop: 8, textAlign: "center" }}>
-          {loadError}
-        </Text>
-        <Pressable
-          onPress={() => void load("refresh")}
-          style={{ marginTop: 16, paddingVertical: 10, paddingHorizontal: 20 }}
-          accessibilityRole="button"
-          testID="provider-broadcast-jobs-load-retry"
-        >
-          <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>Retry</Text>
-        </Pressable>
-      </View>
-    );
-  }
-
   return (
     <View style={[styles.container, { paddingTop: topPad }]}>
       {/* Video playback modal */}
@@ -309,7 +278,7 @@ export default function BroadcastJobsScreen() {
       </Modal>
 
       <View style={styles.header}>
-        <Pressable style={styles.backBtn} onPress={() => router.back()}>
+        <Pressable style={styles.backBtn} onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Go back">
           <Icon name="arrow-left" size={20} color={theme.colors.text} />
         </Pressable>
         <View style={{ flex: 1 }}>
@@ -346,14 +315,35 @@ export default function BroadcastJobsScreen() {
               <Icon name="alert-circle" size={28} color={theme.colors.danger} />
               <Text style={[styles.emptyTitle, { color: theme.colors.danger }]}>Refresh Failed</Text>
               <Text style={styles.emptyText}>{loadError}</Text>
-              <Pressable onPress={() => void load("refresh")} accessibilityRole="button">
-                <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>Retry</Text>
+              <Pressable style={styles.retryBtn} onPress={() => void load("refresh")} accessibilityRole="button">
+                <Text style={styles.retryText}>Retry</Text>
               </Pressable>
             </View>
           ) : null
         }
         ListEmptyComponent={
-          requests.length === 0 && !loadError ? (
+          loading ? (
+            <View style={styles.emptyCard} accessibilityRole="progressbar" accessibilityLabel="Loading broadcast requests">
+              <ActivityIndicator size="large" color={theme.colors.primary} />
+              <Text style={styles.emptyText}>Loading broadcast requests…</Text>
+            </View>
+          ) : loadError ? (
+            !requestsLoadedRef.current && (
+              <View style={styles.emptyCard} accessibilityRole="alert">
+                <Icon name="alert-circle" size={36} color={theme.colors.danger} />
+                <Text style={styles.emptyTitle}>Unable to load broadcast jobs</Text>
+                <Text style={styles.emptyText}>{loadError}</Text>
+                <Pressable
+                  onPress={() => void load("refresh")}
+                  style={styles.retryBtn}
+                  accessibilityRole="button"
+                  testID="provider-broadcast-jobs-load-retry"
+                >
+                  <Text style={styles.retryText}>Retry</Text>
+                </Pressable>
+              </View>
+            )
+          ) : (
             <View style={styles.emptyCard}>
               <Icon name="radio" size={36} color={theme.colors.textMuted} />
               <Text style={styles.emptyTitle}>No Open Requests</Text>
@@ -361,7 +351,7 @@ export default function BroadcastJobsScreen() {
                 When customers broadcast a request in your service area, it will appear here. Pull to refresh.
               </Text>
             </View>
-          ) : null
+          )
         }
         renderItem={({ item: req }) => {
           const myResp = myResponseForRequest(req);
@@ -729,6 +719,8 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
   rejectedResponseTitle: { flex: 1, fontSize: 13, fontWeight: "800", color: theme.colors.danger },
   rejectedResponseText: { fontSize: 12, color: theme.colors.textSecondary, lineHeight: 18 },
+  retryBtn: { minHeight: 44, paddingHorizontal: 16, justifyContent: "center" },
+  retryText: { color: theme.colors.primary, fontWeight: "700" },
   responseActionRow: { flexDirection: "row", alignItems: "stretch", gap: 10 },
   acceptOfferBtn: {
     flex: 1.35,

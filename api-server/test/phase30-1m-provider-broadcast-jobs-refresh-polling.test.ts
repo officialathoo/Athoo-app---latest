@@ -35,7 +35,9 @@ test("Phase 30.1M keeps load failures distinct from no-open-jobs state", () => {
   assert.match(screen, /const \[loadError, setLoadError\] = useState\(""\)/);
   assert.match(screen, /Unable to load broadcast jobs/);
   assert.match(screen, /provider-broadcast-jobs-load-retry/);
-  assert.match(screen, /requests\.length === 0 && !loadError/);
+  assert.match(screen, /ListEmptyComponent=\{\s*loading \?/);
+  assert.match(screen, /\) : loadError \?[\s\S]*?No Open Requests/);
+  assert.match(screen, /accessibilityLabel="Go back"[\s\S]*?ListEmptyComponent/);
   assert.match(screen, /Refresh Failed/);
   assert.match(screen, /void load\("refresh"\)/);
 });

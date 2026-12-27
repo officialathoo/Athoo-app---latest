@@ -312,7 +312,7 @@ export function CustomerInvoicesScreen() {
 
       {loadingInvoices ? (
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-          <ActivityIndicator color={theme.colors.primary} />
+          <ActivityIndicator color={theme.colors.primary} accessibilityLabel={tr("Loading invoices")} />
         </View>
       ) : loadError ? (
         <View style={styles.errorState} accessibilityRole="alert">
@@ -404,7 +404,8 @@ export function ProviderInvoicesScreen() {
       ratePerHour: match ? Number(match.ratePerHour || 0) : Number((b as any).ratePerHour ?? 0),
       durationMinutes: match ? Number(match.durationMinutes || 0) : 0,
       jobNumber: match?.bookingPublicId || (b as any).publicId || b.id,
-      invoiceNo: match?.invoiceNumber ?? "Awaiting invoice",
+      invoiceNo: match?.invoiceNumber ?? tr("Awaiting invoice"),
+      invoiceStatus: match ? (match.status || "issued") : "pending",
       booking: b,
       apiInvoice: match,
     };
@@ -518,7 +519,16 @@ export function ProviderInvoicesScreen() {
       </View>
       {loadingInvoices ? (
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-          <ActivityIndicator color={theme.colors.secondary} />
+          <ActivityIndicator color={theme.colors.primary} accessibilityLabel={tr("Loading invoices")} />
+        </View>
+      ) : loadError ? (
+        <View style={styles.errorState} accessibilityRole="alert">
+          <Icon name="alert-circle" size={36} color={theme.colors.danger} />
+          <Text style={styles.errorTitle}>{tr("Invoices unavailable")}</Text>
+          <Text style={styles.errorText}>{loadError}</Text>
+          <Pressable style={styles.retryBtn} onPress={loadInvoices} accessibilityRole="button" accessibilityLabel={tr("Retry")}>
+            <Text style={styles.retryText}>{tr("Retry")}</Text>
+          </Pressable>
         </View>
       ) : (
         <ScrollView contentContainerStyle={styles.listContent}>
@@ -545,7 +555,11 @@ export function ProviderInvoicesScreen() {
               </View>
               <View style={styles.invItemRight}>
                 <Text style={styles.invItemAmount}>{formatCurrency(inv.providerAmount)}</Text>
-                <View style={styles.paidBadge}><Text style={styles.paidText}>{tr("PAID")}</Text></View>
+                <View style={[styles.paidBadge, inv.invoiceStatus !== "paid" && styles.neutralBadge]}>
+                  <Text style={[styles.paidText, inv.invoiceStatus !== "paid" && styles.neutralBadgeText]}>
+                    {tr(inv.invoiceStatus.toUpperCase())}
+                  </Text>
+                </View>
               </View>
             </Pressable>
           ))}
@@ -557,6 +571,16 @@ export function ProviderInvoicesScreen() {
 
 export default function InvoicesScreen({ role = "customer" }: { role?: InvoiceRole }) {
   return role === "provider" ? <ProviderInvoicesScreen /> : <CustomerInvoicesScreen />;
+}
+
+function invoiceLoadErrorStyles(theme: AthooTheme) {
+  return {
+    errorState: { flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 28 },
+    errorTitle: { ...theme.typography.h3, color: theme.colors.text },
+    errorText: { maxWidth: 420, ...theme.typography.body, color: theme.colors.textSecondary, textAlign: "center" },
+    retryBtn: { minHeight: redesign.control.standardHeight, minWidth: 120, marginTop: 6, borderRadius: theme.radius.md, paddingHorizontal: 20, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.primary, ...theme.shadows.sm },
+    retryText: { color: theme.colors.white, ...theme.typography.label },
+  } as const;
 }
 
 function createCustomerStyles(theme: AthooTheme, isUrdu: boolean) {
@@ -589,11 +613,7 @@ function createCustomerStyles(theme: AthooTheme, isUrdu: boolean) {
     empty: { alignItems: "center", paddingVertical: 80, gap: 10, backgroundColor: theme.colors.surface, borderRadius: theme.radius.xl, borderWidth: redesign.visual.cardBorderWidth, borderColor: theme.colors.border, ...theme.shadows.sm },
     emptyTitle: { ...theme.typography.h3, color: theme.colors.text },
     emptySubtitle: { ...theme.typography.body, color: theme.colors.textSecondary, textAlign: "center" },
-    errorState: { flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 28 },
-    errorTitle: { ...theme.typography.h3, color: theme.colors.text },
-    errorText: { maxWidth: 420, ...theme.typography.body, color: theme.colors.textSecondary, textAlign: "center" },
-    retryBtn: { minHeight: redesign.control.standardHeight, minWidth: 120, marginTop: 6, borderRadius: theme.radius.md, paddingHorizontal: 20, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.primary, ...theme.shadows.sm },
-    retryText: { color: theme.colors.white, ...theme.typography.label },
+    ...invoiceLoadErrorStyles(theme),
     invoiceCard: {
       flexDirection: isUrdu ? "row-reverse" : "row",
       alignItems: "center",
@@ -700,6 +720,9 @@ function createProviderStyles(theme: AthooTheme, isUrdu: boolean) {
     backBtn: { width: 38, height: 38, borderRadius: 12, backgroundColor: theme.colors.background, alignItems: "center", justifyContent: "center" },
     title: { fontSize: 18, fontWeight: "800", color: theme.colors.text, flex: 1 },
     shareBtn: { width: 38, height: 38, borderRadius: 12, backgroundColor: theme.colors.primary + "12", alignItems: "center", justifyContent: "center" },
+    ...invoiceLoadErrorStyles(theme),
+    neutralBadge: { backgroundColor: theme.colors.surfaceAlt },
+    neutralBadgeText: { color: theme.colors.textSecondary },
     paidBadge: { backgroundColor: theme.colors.successSoft, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 20 },
     paidText: { fontSize: 10, fontWeight: "800", color: theme.colors.success },
     listContent: { width: "100%", maxWidth: 760, alignSelf: "center", padding: 14, gap: 8, paddingBottom: 40 },
@@ -710,11 +733,11 @@ function createProviderStyles(theme: AthooTheme, isUrdu: boolean) {
     },
     invItemPressed: { opacity: 0.85 },
     invItemIcon: { width: 40, height: 40, borderRadius: 12, backgroundColor: theme.colors.secondary + "20", alignItems: "center", justifyContent: "center" },
-    invItemInfo: { flex: 1, gap: 2 },
+    invItemInfo: { flex: 1, minWidth: 0, gap: 2 },
     invItemService: { fontSize: 14, fontWeight: "700", color: theme.colors.text },
     invItemCustomer: { fontSize: 12, color: theme.colors.textSecondary },
     invItemNo: { fontSize: 11, color: theme.colors.textMuted },
-    invItemRight: { alignItems: "flex-end", gap: 4 },
+    invItemRight: { alignItems: isUrdu ? "flex-start" : "flex-end", maxWidth: "44%", gap: 4 },
     invItemAmount: { fontSize: 14, fontWeight: "800", color: theme.colors.secondary },
     invoiceContent: { width: "100%", maxWidth: 760, alignSelf: "center", padding: 14, gap: 10, paddingBottom: 40 },
     invoiceCard: { backgroundColor: theme.colors.surface, borderRadius: 16, padding: 16, gap: 10, borderWidth: 1, borderColor: theme.colors.border },
