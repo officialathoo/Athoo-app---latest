@@ -575,8 +575,8 @@ export default function BookingDetailScreen() {
       setReportCategory("");
       setReportDescription("");
       showToast("Report submitted. Our team will review it.");
-    } catch {
-      showToast("Failed to submit report. Please try again.");
+    } catch (error) {
+      showToast(apiErrorToMessage(error, "Failed to submit report. Please try again."));
     } finally {
       setSubmittingReport(false);
     }
@@ -1185,6 +1185,7 @@ export default function BookingDetailScreen() {
               placeholder="Describe the issue in detail..."
               placeholderTextColor={theme.colors.textMuted}
               value={reportDescription}
+              maxLength={4000}
               onChangeText={setReportDescription}
               multiline
               numberOfLines={4}

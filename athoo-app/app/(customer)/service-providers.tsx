@@ -1,3 +1,5 @@
+import { Skeleton } from "@/components/design/Skeleton";
+import { apiErrorToMessage } from "@/lib/apiError";
 import { Icon } from "@/components/ui/Icon";
 import { router, useLocalSearchParams } from "expo-router";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -198,9 +200,9 @@ export default function ServiceProvidersScreen() {
       });
       setHasMore(Boolean(res.hasMore));
       setNextCursor(res.nextCursor || null);
-    } catch {
+    } catch (error) {
       if (requestVersion !== requestVersionRef.current) return;
-      setLoadError("We couldn't load workers right now. Check your connection and try again.");
+      setLoadError(apiErrorToMessage(error, "We couldn't load workers right now. Please try again."));
       if (mode === "initial") {
         setProviders([]);
         setHasMore(false);
@@ -209,9 +211,11 @@ export default function ServiceProvidersScreen() {
     } finally {
       if (requestVersion === requestVersionRef.current) {
         if (mode === "initial") setLoading(false);
-        else setLoadingMore(false);
+        else {
+          loadingMoreRef.current = false;
+          setLoadingMore(false);
+        }
       }
-      if (mode === "more") loadingMoreRef.current = false;
     }
   }, [
     cityFilter,
@@ -229,7 +233,7 @@ export default function ServiceProvidersScreen() {
   }, [loadProviders, locationReady, providerRefreshVersion]);
 
   const loadMoreProviders = () => {
-    if (!hasMore || !nextCursor || loadingMoreRef.current) return;
+    if (!hasMore || !nextCursor || providers.length >= PROVIDER_MAX_ITEMS || loadingMoreRef.current) return;
     void loadProviders("more", nextCursor);
   };
 
@@ -392,9 +396,16 @@ export default function ServiceProvidersScreen() {
       </View>
 
       {loading ? (
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color={theme.colors.primary} />
-          <Text style={styles.loadingText}>Finding workers...</Text>
+        <View style={styles.loadingContainer} accessibilityRole="progressbar" accessibilityLabel="Finding workers">
+          {[0, 1, 2].map((row) => (
+            <View key={row} style={styles.loadingCard}>
+              <Skeleton width={48} height={48} radius={24} />
+              <View style={styles.loadingCopy}>
+                <Skeleton width="62%" height={16} />
+                <Skeleton width="45%" height={12} />
+              </View>
+            </View>
+          ))}
         </View>
       ) : loadError && providers.length === 0 ? (
         <View style={styles.emptyState}>
@@ -403,6 +414,7 @@ export default function ServiceProvidersScreen() {
           <Text style={styles.emptySubtitle}>{loadError}</Text>
           <Pressable
             style={styles.retryButton}
+            accessibilityRole="button"
             onPress={() => void loadProviders("initial")}
           >
             <Text style={styles.retryButtonText}>Retry</Text>
@@ -463,7 +475,7 @@ export default function ServiceProvidersScreen() {
                 </View>
               )}
 
-              {hasMore && nextCursor && (
+              {hasMore && nextCursor && providers.length < PROVIDER_MAX_ITEMS && (
                 <Pressable
                   style={[styles.loadMoreButton, loadingMore && styles.loadMoreButtonDisabled]}
                   onPress={loadMoreProviders}
@@ -472,13 +484,13 @@ export default function ServiceProvidersScreen() {
                   {loadingMore ? (
                     <ActivityIndicator size="small" color={theme.colors.onBrand} />
                   ) : (
-                    <Text style={styles.loadMoreText}>Load more workers</Text>
+                    <Text style={styles.loadMoreText}>{loadError ? "Retry loading workers" : "Load more workers"}</Text>
                   )}
                 </Pressable>
               )}
             </>
           }
-          onEndReached={loadMoreProviders}
+          onEndReached={loadError ? undefined : loadMoreProviders}
           onEndReachedThreshold={0.35}
           removeClippedSubviews
           initialNumToRender={6}
@@ -659,14 +671,17 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     color: theme.colors.success,
   },
 
-  loadingContainer: {
-    flex: 1,
+  loadingContainer: { flex: 1, padding: 16, gap: 10 },
+  loadingCard: {
+    minHeight: 76,
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    gap: 10,
+    padding: 14,
+    gap: 12,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.surface,
   },
-
-  loadingText: { ...theme.typography.body, color: theme.colors.textSecondary },
+  loadingCopy: { flex: 1, gap: 8 },
 
   emptyState: {
     flex: 1,

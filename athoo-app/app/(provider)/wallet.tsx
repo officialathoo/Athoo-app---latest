@@ -1,3 +1,4 @@
+import { Skeleton } from "@/components/design/Skeleton";
 import { Icon } from "@/components/ui/Icon";
 import { useAuth } from "@/context/AuthContext";
 import { useLang } from "@/context/LanguageContext";
@@ -12,7 +13,6 @@ import { LinearGradient } from "expo-linear-gradient";
 import { router, useFocusEffect } from "expo-router";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -57,7 +57,7 @@ export default function WalletScreen() {
 
     loadRequestInFlightRef.current = true;
     const showInitialLoader =
-      (mode === "initial" || mode === "retry") && !walletLoadedRef.current;
+      mode !== "background" && !walletLoadedRef.current;
 
     if (showInitialLoader) {
       setLoading(true);
@@ -70,17 +70,16 @@ export default function WalletScreen() {
     }
 
     try {
-      const [bookingResponse] = await Promise.all([
-        api.getBookings(),
-        refreshUser().catch(() => undefined),
-      ]);
+      void refreshUser().catch(() => undefined);
+      const bookingResponse = await api.getBookings();
       setBookings((bookingResponse?.bookings || []) as Booking[]);
       walletLoadedRef.current = true;
+      setError(null);
       walletLastLoadedAtRef.current = Date.now();
       void api.getPromoReimbursements().then(result => setPromoReimbursements(result.promoReimbursements)).catch(() => undefined);
-    } catch (loadError: any) {
+    } catch (loadError) {
       if (mode !== "background") {
-        setError(loadError?.message || apiErrorToMessage(loadError, tr("Could not load wallet. Please try again.")));
+        setError(apiErrorToMessage(loadError, tr("Could not load wallet. Please try again.")));
       }
     } finally {
       loadRequestInFlightRef.current = false;
@@ -117,15 +116,6 @@ export default function WalletScreen() {
     .sort((first, second) => new Date(second.createdAt).getTime() - new Date(first.createdAt).getTime())
     .slice(0, 10);
 
-  if (loading) {
-    return (
-      <View style={styles.loading} accessibilityRole="progressbar" accessibilityLabel={tr("Loading wallet") }>
-        <ActivityIndicator color={theme.colors.primary} size="large" />
-        <Text style={styles.loadingText}>{tr("Loading walletâ€¦")}</Text>
-      </View>
-    );
-  }
-
   return (
     <View style={styles.container}>
       <LinearGradient
@@ -146,7 +136,7 @@ export default function WalletScreen() {
           <View style={styles.headerSpacer} />
         </View>
 
-        <View style={styles.heroCard} accessibilityRole="summary">
+        {walletLoadedRef.current && <View style={styles.heroCard} accessibilityRole="summary">
           <Text style={styles.heroLabel}>{tr("Total Job Earnings")}</Text>
           <Text style={styles.heroValue}>{formatCurrency(totalEarned)}</Text>
           <Text style={styles.heroSub}>
@@ -168,7 +158,7 @@ export default function WalletScreen() {
               <Text style={styles.heroStatLabel}>{tr("Dues Remaining")}</Text>
             </View>
           </View>
-        </View>
+        </View>}
       </LinearGradient>
 
       <ScrollView
@@ -184,6 +174,13 @@ export default function WalletScreen() {
           />
         )}
       >
+        {loading ? (
+          <View style={styles.loading} accessibilityRole="progressbar" accessibilityLabel={tr("Loading wallet")}>
+            <Skeleton height={110} radius={theme.radius.lg} />
+            <Skeleton height={72} radius={theme.radius.lg} />
+            <Skeleton height={72} radius={theme.radius.lg} />
+          </View>
+        ) : null}
         {error ? (
           <View style={styles.errorCard} accessibilityRole="alert">
             <Icon name="alert-circle" size={20} color={theme.colors.danger} />
@@ -202,64 +199,67 @@ export default function WalletScreen() {
           </View>
         ) : null}
 
-        {Object.values(promoReimbursements).some(value => Number(value) > 0) && (
-          <View style={styles.duesCard}>
-            <Text accessibilityRole="header" style={styles.errorTitle}>{isUrdu ? "اتھو پرومو کی واپسی" : "Athoo promo reimbursements"}</Text>
-            <Text style={styles.errorText}>
-              {isUrdu ? "کسٹمر پرومو کا خرچہ اتھو ادا کرتا ہے۔" : "Athoo covers the customer promo. This does not reduce your job earnings."}
-            </Text>
-            <Text style={styles.errorText}>{isUrdu ? "رسید کی تصدیق باقی" : "Awaiting customer payment confirmation"} · {formatCurrency(promoReimbursements.awaiting_receipt || 0)}</Text>
-            <Text style={styles.errorText}>{isUrdu ? "اتھو سے قابلِ وصول" : "Payable by Athoo"} · {formatCurrency(promoReimbursements.payable || 0)}</Text>
-            <Text style={styles.errorText}>{isUrdu ? "ادا شدہ" : "Reimbursed"} · {formatCurrency(promoReimbursements.settled || 0)}</Text>
-          </View>
-        )}
+        {walletLoadedRef.current && <>
+          {Object.values(promoReimbursements).some(value => Number(value) > 0) && (
+            <View style={styles.duesCard}>
+              <Text accessibilityRole="header" style={styles.errorTitle}>{isUrdu ? "اتھو پرومو کی واپسی" : "Athoo promo reimbursements"}</Text>
+              <Text style={styles.errorText}>
+                {isUrdu ? "کسٹمر پرومو کا خرچہ اتھو ادا کرتا ہے۔" : "Athoo covers the customer promo. This does not reduce your job earnings."}
+              </Text>
+              <Text style={styles.errorText}>{isUrdu ? "رسید کی تصدیق باقی" : "Awaiting customer payment confirmation"} · {formatCurrency(promoReimbursements.awaiting_receipt || 0)}</Text>
+              <Text style={styles.errorText}>{isUrdu ? "اتھو سے قابلِ وصول" : "Payable by Athoo"} · {formatCurrency(promoReimbursements.payable || 0)}</Text>
+              <Text style={styles.errorText}>{isUrdu ? "ادا شدہ" : "Reimbursed"} · {formatCurrency(promoReimbursements.settled || 0)}</Text>
+            </View>
+          )}
 
-        {pendingDues > 0 ? (
-          <View style={styles.duesCard}>
-            <View style={styles.duesTop}>
-              <View style={styles.duesIcon}>
-                <Icon name="alert-triangle" size={16} color={theme.colors.warning} />
+          {pendingDues > 0 ? (
+            <View style={styles.duesCard}>
+              <View style={styles.duesTop}>
+                <View style={styles.duesIcon}>
+                  <Icon name="alert-triangle" size={16} color={theme.colors.warning} />
+                </View>
+                <View style={styles.duesCopy}>
+                  <Text style={styles.duesTitle}>{tr("Commission Dues Outstanding")}</Text>
+                  <Text style={styles.duesSub}>{tr("Pay Athoo to keep your account active")}</Text>
+                </View>
+                <Text style={styles.duesAmt}>{formatCurrency(pendingDues)}</Text>
               </View>
-              <View style={styles.duesCopy}>
-                <Text style={styles.duesTitle}>{tr("Commission Dues Outstanding")}</Text>
-                <Text style={styles.duesSub}>{tr("Pay Athoo to keep your account active")}</Text>
-              </View>
-              <Text style={styles.duesAmt}>{formatCurrency(pendingDues)}</Text>
-            </View>
-            <View
-              style={styles.progressBg}
-              accessible
-              accessibilityRole="progressbar"
-              accessibilityLabel={tr("Commission limit used")}
-              accessibilityValue={{ min: 0, max: 100, now: Math.round(duesProgress * 100) }}
-            >
               <View
-                style={[
-                  styles.progressFill,
-                  {
-                    width: `${Math.round(duesProgress * 100)}%`,
-                    backgroundColor: duesProgress > 0.8 ? theme.colors.danger : theme.colors.warning,
-                  },
-                ]}
-              />
+                style={styles.progressBg}
+                accessible
+                accessibilityRole="progressbar"
+                accessibilityLabel={tr("Commission limit used")}
+                accessibilityValue={{ min: 0, max: 100, now: Math.round(duesProgress * 100) }}
+              >
+                <View
+                  style={[
+                    styles.progressFill,
+                    {
+                      width: `${Math.round(duesProgress * 100)}%`,
+                      backgroundColor: duesProgress > 0.8 ? theme.colors.danger : theme.colors.warning,
+                    },
+                  ]}
+                />
+              </View>
+              <Text style={styles.duesLimit}>
+                {tr("Limit: {{amount}} · {{percent}}% used", {
+                  amount: formatCurrency(commissionLimit),
+                  percent: Math.round(duesProgress * 100),
+                })}
+              </Text>
+              <Pressable
+                style={({ pressed }) => [styles.payDuesBtn, pressed && styles.pressed]}
+                onPress={() => router.push("/(provider)/pay-commission" as any)}
+                accessibilityRole="button"
+                accessibilityLabel={tr("Pay Commission Dues")}
+              >
+                <Icon name="credit-card" size={15} color={theme.colors.white} />
+                <Text style={styles.payDuesBtnText}>{tr("Pay Commission Dues")}</Text>
+              </Pressable>
             </View>
-            <Text style={styles.duesLimit}>
-              {tr("Limit: {{amount}} Â· {{percent}}% used", {
-                amount: formatCurrency(commissionLimit),
-                percent: Math.round(duesProgress * 100),
-              })}
-            </Text>
-            <Pressable
-              style={({ pressed }) => [styles.payDuesBtn, pressed && styles.pressed]}
-              onPress={() => router.push("/(provider)/pay-commission" as any)}
-              accessibilityRole="button"
-              accessibilityLabel={tr("Pay Commission Dues")}
-            >
-              <Icon name="credit-card" size={15} color={theme.colors.white} />
-              <Text style={styles.payDuesBtnText}>{tr("Pay Commission Dues")}</Text>
-            </Pressable>
-          </View>
-        ) : null}
+          ) : null}
+
+        </>}
 
         <View style={styles.actionsRow}>
           <WalletAction
@@ -288,53 +288,55 @@ export default function WalletScreen() {
           />
         </View>
 
-        <View style={styles.statsGrid} accessibilityRole="summary">
-          <View style={styles.statCard}>
-            <Icon name="briefcase" size={18} color={theme.colors.primary} />
-            <Text style={styles.statVal}>{completed.length}</Text>
-            <Text style={styles.statLabel}>{tr("Jobs Done")}</Text>
+        {walletLoadedRef.current && <>
+          <View style={styles.statsGrid} accessibilityRole="summary">
+            <View style={styles.statCard}>
+              <Icon name="briefcase" size={18} color={theme.colors.primary} />
+              <Text style={styles.statVal}>{completed.length}</Text>
+              <Text style={styles.statLabel}>{tr("Jobs Done")}</Text>
+            </View>
+            <View style={styles.statCard}>
+              <Icon name="dollar-sign" size={18} color={theme.colors.success} />
+              <Text style={[styles.statVal, { color: theme.colors.success }]}>{formatCurrency(totalEarned)}</Text>
+              <Text style={styles.statLabel}>{tr("Total Earned")}</Text>
+            </View>
+            <View style={styles.statCard}>
+              <Icon name="percent" size={18} color={theme.colors.warning} />
+              <Text style={[styles.statVal, { color: theme.colors.warning }]}>{formatCurrency(Number(user?.totalCommission || 0))}</Text>
+              <Text style={styles.statLabel}>{tr("Commission Total")}</Text>
+            </View>
           </View>
-          <View style={styles.statCard}>
-            <Icon name="dollar-sign" size={18} color={theme.colors.success} />
-            <Text style={[styles.statVal, { color: theme.colors.success }]}>{formatCurrency(totalEarned)}</Text>
-            <Text style={styles.statLabel}>{tr("Total Earned")}</Text>
-          </View>
-          <View style={styles.statCard}>
-            <Icon name="percent" size={18} color={theme.colors.warning} />
-            <Text style={[styles.statVal, { color: theme.colors.warning }]}>{formatCurrency(Number(user?.totalCommission || 0))}</Text>
-            <Text style={styles.statLabel}>{tr("Commission Total")}</Text>
-          </View>
-        </View>
 
-        <View style={styles.section}>
-          <Text accessibilityRole="header" style={styles.sectionTitle}>{tr("Recent Earnings")}</Text>
-          {recent.length === 0 ? (
-            <View style={styles.empty} accessibilityRole="text">
-              <Icon name="inbox" size={32} color={theme.colors.textMuted} />
-              <Text style={styles.emptyText}>{tr("Complete jobs to see your earnings here")}</Text>
-            </View>
-          ) : (
-            <View style={styles.txList}>
-              {recent.map((booking, index) => (
-                <View key={booking.id} style={[styles.txRow, index < recent.length - 1 && styles.txBorder]}>
-                  <View style={styles.txIcon}>
-                    <Icon name="check-circle" size={16} color={theme.colors.success} />
+          <View style={styles.section}>
+            <Text accessibilityRole="header" style={styles.sectionTitle}>{tr("Recent Earnings")}</Text>
+            {recent.length === 0 ? (
+              <View style={styles.empty} accessibilityRole="text">
+                <Icon name="inbox" size={32} color={theme.colors.textMuted} />
+                <Text style={styles.emptyText}>{tr("Complete jobs to see your earnings here")}</Text>
+              </View>
+            ) : (
+              <View style={styles.txList}>
+                {recent.map((booking, index) => (
+                  <View key={booking.id} style={[styles.txRow, index < recent.length - 1 && styles.txBorder]}>
+                    <View style={styles.txIcon}>
+                      <Icon name="check-circle" size={16} color={theme.colors.success} />
+                    </View>
+                    <View style={styles.txCopy}>
+                      <Text style={styles.txTitle} numberOfLines={1}>{booking.service} · {booking.customerName}</Text>
+                      <Text style={styles.txDate}>{formatDate(booking.createdAt)}</Text>
+                    </View>
+                    <View style={styles.txAmounts}>
+                      <Text style={styles.txAmt}>+{formatCurrency(Number(booking.providerAmount || 0))}</Text>
+                      {booking.commissionAmount != null && booking.commissionAmount > 0 ? (
+                        <Text style={styles.txComm}>-{formatCurrency(booking.commissionAmount)} {tr("commission")}</Text>
+                      ) : null}
+                    </View>
                   </View>
-                  <View style={styles.txCopy}>
-                    <Text style={styles.txTitle} numberOfLines={1}>{booking.service} Â· {booking.customerName}</Text>
-                    <Text style={styles.txDate}>{formatDate(booking.createdAt)}</Text>
-                  </View>
-                  <View style={styles.txAmounts}>
-                    <Text style={styles.txAmt}>+{formatCurrency(Number(booking.providerAmount || 0))}</Text>
-                    {booking.commissionAmount != null && booking.commissionAmount > 0 ? (
-                      <Text style={styles.txComm}>-{formatCurrency(booking.commissionAmount)} {tr("commission")}</Text>
-                    ) : null}
-                  </View>
-                </View>
-              ))}
-            </View>
-          )}
-        </View>
+                ))}
+              </View>
+            )}
+          </View>
+        </>}
       </ScrollView>
     </View>
   );
@@ -368,8 +370,7 @@ function WalletAction({ icon, label, colors, onPress, styles, white }: WalletAct
 function createStyles(theme: AthooTheme, isUrdu: boolean) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: theme.colors.background },
-    loading: { flex: 1, justifyContent: "center", alignItems: "center", gap: 12, backgroundColor: theme.colors.background },
-    loadingText: { color: theme.colors.textSecondary, fontSize: 13, writingDirection: isUrdu ? "rtl" : "ltr" },
+    loading: { gap: 12 },
     header: {
       paddingHorizontal: redesign.layout.horizontalPadding,
       paddingBottom: redesign.layout.sectionGap,

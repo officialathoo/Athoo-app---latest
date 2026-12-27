@@ -16,8 +16,8 @@ export function Skeleton({ width = "100%", height = 16, radius, style }: Skeleto
   useEffect(() => {
     const animation = Animated.loop(
       Animated.sequence([
-        Animated.timing(opacity, { toValue: 0.9, duration: 700, useNativeDriver: true }),
-        Animated.timing(opacity, { toValue: 0.45, duration: 700, useNativeDriver: true }),
+        Animated.timing(opacity, { toValue: 0.9, duration: 700, useNativeDriver: true, isInteraction: false }),
+        Animated.timing(opacity, { toValue: 0.45, duration: 700, useNativeDriver: true, isInteraction: false }),
       ]),
     );
     animation.start();
