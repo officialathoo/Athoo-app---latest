@@ -33,7 +33,7 @@ export function BulkActionBar({
           {action.label}
         </button>
       ))}
-      <button type="button" onClick={onClear} className="rounded-lg p-2 text-slate-500 hover:bg-white" aria-label="Clear selection">
+      <button type="button" disabled={busy} onClick={onClear} className="rounded-lg p-2 text-slate-500 hover:bg-white" aria-label="Clear selection">
         <X size={16} />
       </button>
     </div>
