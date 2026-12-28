@@ -1,5 +1,7 @@
 # ATHOO security and latency plan
 
+The [master engineering checklist](../qa/MASTER_ENGINEERING_CHECKLIST.md) tracks current deduplicated acceptance gates and the most recent independently executed evidence. This document retains architecture proposals and design constraints.
+
 This plan distinguishes controls found in source, patches in the audit branch, and infrastructure changes that require a staging rollout. Measure p95 from the same client region on warmed API and database instances. Report cold starts and mobile network latency independently. The initial target is under 100 ms at the edge for warmed, representative synchronous reads. Measure login, uploads, payment confirmation and third-party delivery separately.
 
 ## Findings by impact
