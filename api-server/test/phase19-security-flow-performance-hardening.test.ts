@@ -137,7 +137,7 @@ test("invoice verification is signed, rate-limited, non-PII and rendered as a re
 test("Render fails closed on scanner readiness and process-environment validation", () => {
   const render = read("render.yaml");
   const validator = read("scripts/tools/validate-environment.mjs");
-  assert.match(render, /startCommand: pnpm env:validate -- --process && pnpm db:migrate/);
+  assert.match(render, /startCommand: node scripts\/tools\/validate-environment\.mjs --process && pnpm db:migrate/);
   assert.match(render, /healthCheckPath: \/api\/healthz\/deep/);
   for (const key of [
     "UPLOAD_SCAN_MODE",
