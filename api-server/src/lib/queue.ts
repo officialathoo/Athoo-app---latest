@@ -3,6 +3,7 @@ import { pool } from "@workspace/db";
 import { logger } from "./logger";
 import { getQueueProviderConfiguration } from "./infrastructureConfiguration";
 import { createQueuePollScheduler } from "./queuePollScheduler";
+import { queueRetryDelayMs } from "./queueRetryDelay";
 
 type JobHandler<T = unknown> = (payload: T) => Promise<void> | void;
 type QueueOptions = { attempts?: number; delayMs?: number; dedupeKey?: string };
@@ -180,9 +181,9 @@ async function executeJob(job: ClaimedJob): Promise<void> {
     }
   } catch (error) {
     const attempts = job.attempts + 1;
-    const retryBase = Math.max(100, Number(process.env.QUEUE_RETRY_BASE_MS || 500));
+    const retryBase = Number(process.env.QUEUE_RETRY_BASE_MS || 500);
     const failed = attempts >= job.max_attempts;
-    const delayMs = Math.min(300_000, retryBase * 2 ** Math.max(0, attempts - 1));
+    const delayMs = queueRetryDelayMs(retryBase, attempts);
     await pool.query(
       `UPDATE background_jobs
        SET status = $2, attempts = $3, last_error = $4,

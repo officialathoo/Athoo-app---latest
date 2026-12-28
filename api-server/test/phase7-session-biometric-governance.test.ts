@@ -61,7 +61,7 @@ test("purpose tokens preserve device binding for realtime and protected objects"
   const ws = read("api-server/src/ws.ts");
   const storage = read("api-server/src/routes/storage.ts");
   assert.match(auth, /deviceId: normalizeSessionDeviceId/);
-  assert.match(middleware, /isSessionActive\(decoded\.sessionId, decoded\.userId, decoded\.deviceId, decoded\.role\)/);
+  assert.match(middleware, /loadActiveSessionUser\(decoded\.sessionId, decoded\.userId, decoded\.deviceId\)/);
   assert.match(ws, /decoded\.deviceId/);
   assert.match(storage, /verifyActiveAccessToken\(token, req\.headers\["x-athoo-device-id"\]\)/);
 });
@@ -121,4 +121,14 @@ test("server logout revokes the session and clears push ownership atomically", (
   assert.match(auth, /await logoutSession\(req\.user!\.sessionId!, req\.user!\.userId, null, true\)/);
   const logout = sessions.slice(sessions.indexOf("export async function logoutSession"), sessions.indexOf("export async function revokeSession"));
   assert.match(logout, /db\.transaction[\s\S]*lockActiveSession[\s\S]*update\(authSessionsTable\)[\s\S]*delete\(pushTokensTable\)[\s\S]*expoPushToken/);
+});
+
+test("authentication fails closed on dependency outages without revoking the client's session", () => {
+  const middleware = read("api-server/src/middlewares/auth.ts");
+  const session = read("api-server/src/lib/session.ts");
+  assert.match(middleware, /loadActiveSessionUser\(decoded\.sessionId, decoded\.userId, req\.headers\["x-athoo-device-id"\]\)/);
+  assert.match(middleware, /if \(!user\) \{\s*return void res.status\(401\)/);
+  assert.match(middleware, /catch \(error\) \{[\s\S]*res.status\(503\).json\(\{ error: "Authentication is temporarily unavailable.[\s\S]*code: "AUTH_UNAVAILABLE"/);
+  assert.match(session, /from\(authSessionsTable\)\s*\.innerJoin\(usersTable, eq\(authSessionsTable.userId, usersTable.id\)\)\s*\.where\(activeSessionCondition\(sessionId, userId\)\)/);
+  assert.match(session, /sessionDeviceAndMfaAllowed\(row.session, userId, deviceId, row.user.role\)/);
 });

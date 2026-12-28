@@ -2,9 +2,9 @@ import { Request, Response, NextFunction } from "express";
 import type { SignOptions } from "jsonwebtoken";
 import { createJwtCodec } from "../lib/jwtCodec";
 import { isCommissionRestricted } from "../domain/commissionDeadline";
-import { db } from "@workspace/db";
-import { usersTable } from "@workspace/db/schema";
-import { eq } from "drizzle-orm";
+import { createRequestTokenReader } from "../lib/requestAuthQuota";
+import type { loadActiveSessionUser } from "../lib/session";
+import { logger } from "../lib/logger";
 import { hasAdminPermission } from "../lib/adminPermissions";
 import { recordUserActivity } from "../lib/inactivityLifecycle";
 
@@ -66,12 +66,13 @@ export function verifyToken(token: string): JwtPayload | null {
   return tokenCodec.verify(token) as JwtPayload | null;
 }
 
+export const verifyRequestToken = createRequestTokenReader(verifyToken);
+
 export async function verifyActivePurposeToken(token: string, purpose: string): Promise<JwtPayload | null> {
   const decoded = verifyToken(token);
   if (!decoded || decoded.tokenType !== "purpose" || decoded.purpose !== purpose || !decoded.sessionId) return null;
-  const { isSessionActive } = await import("../lib/session");
-  if (!(await isSessionActive(decoded.sessionId, decoded.userId, decoded.deviceId, decoded.role))) return null;
-  const user = await loadUserFromToken(decoded);
+  const { loadActiveSessionUser } = await import("../lib/session");
+  const user = await loadActiveSessionUser(decoded.sessionId, decoded.userId, decoded.deviceId);
   if (accountError(user)) return null;
   return { userId: user!.id, role: user!.role, sessionId: decoded.sessionId, tokenType: "purpose", purpose, adminRole: user!.adminRole ?? undefined, adminPermissions: Array.isArray(user!.adminPermissions) ? user!.adminPermissions as string[] : [] };
 }
@@ -79,9 +80,8 @@ export async function verifyActivePurposeToken(token: string, purpose: string): 
 export async function verifyActiveAccessToken(token: string, deviceId?: unknown, opts?: { allowCommissionRecovery?: boolean }): Promise<JwtPayload | null> {
   const decoded = verifyToken(token);
   if (!decoded || decoded.tokenType !== "access" || !decoded.sessionId) return null;
-  const { isSessionActive } = await import("../lib/session");
-  if (!(await isSessionActive(decoded.sessionId, decoded.userId, deviceId, decoded.role))) return null;
-  const user = await loadUserFromToken(decoded);
+  const { loadActiveSessionUser } = await import("../lib/session");
+  const user = await loadActiveSessionUser(decoded.sessionId, decoded.userId, deviceId);
   if (accountError(user, opts)) return null;
   return {
     commissionRestricted: isCommissionRestricted(user),
@@ -94,17 +94,7 @@ export async function verifyActiveAccessToken(token: string, deviceId?: unknown,
   };
 }
 
-async function loadUserFromToken(decoded: JwtPayload) {
-  return db.query.usersTable.findFirst({
-    where: eq(usersTable.id, decoded.userId),
-    columns: {
-      id: true, role: true, adminRole: true, adminPermissions: true, accountStatus: true,
-      isBlocked: true, blockedReason: true, isDeactivated: true, inactivityState: true,
-      pendingCommission: true,
-    },
-  });
-}
-function accountError(user: Awaited<ReturnType<typeof loadUserFromToken>>, opts?: { allowDeactivated?: boolean; allowCommissionRecovery?: boolean }) {
+function accountError(user: Awaited<ReturnType<typeof loadActiveSessionUser>>, opts?: { allowDeactivated?: boolean; allowCommissionRecovery?: boolean }) {
   if (!user) return { status: 401, error: "Account not found" };
   if (user.isDeactivated && !opts?.allowDeactivated) return { status: 403, error: "This account has been deactivated. Please contact support." };
   if (user.isBlocked && !(opts?.allowCommissionRecovery && user.accountStatus === "active" && isCommissionRestricted(user))) {
@@ -119,12 +109,12 @@ function buildAuthMiddleware(opts: { allowDeactivated?: boolean; allowCommission
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith("Bearer ")) return void res.status(401).json({ error: "Unauthorized" });
     try {
-      const decoded = verifyToken(authHeader.slice(7));
+      const decoded = verifyRequestToken(req);
       if (!decoded) return void res.status(401).json({ error: "Invalid or expired token" });
       if (decoded.tokenType !== "access" || !decoded.sessionId) return void res.status(401).json({ error: "Invalid token type" });
-      const user = await loadUserFromToken(decoded);
-      const { isSessionActive } = await import("../lib/session");
-      if (!(await isSessionActive(decoded.sessionId, decoded.userId, req.headers["x-athoo-device-id"], user?.role))) {
+      const { loadActiveSessionUser } = await import("../lib/session");
+      const user = await loadActiveSessionUser(decoded.sessionId, decoded.userId, req.headers["x-athoo-device-id"]);
+      if (!user) {
         return void res.status(401).json({ error: "Session expired or replaced by a newer login", code: "SESSION_REVOKED" });
       }
       const error = accountError(user, opts);
@@ -132,7 +122,12 @@ function buildAuthMiddleware(opts: { allowDeactivated?: boolean; allowCommission
       req.user = { userId: user!.id, role: user!.role, sessionId: decoded.sessionId, tokenType: "access", adminRole: user!.adminRole ?? undefined, adminPermissions: Array.isArray(user!.adminPermissions) ? user!.adminPermissions as string[] : [] };
       void recordUserActivity(user!).catch(() => undefined);
       next();
-    } catch { return void res.status(401).json({ error: "Invalid or expired token" }); }
+    } catch (error) {
+      // A database outage is not proof of an expired or revoked session. Deny
+      // the request but avoid causing mobile/admin clients to log out on 401.
+      logger.warn({ errorName: error instanceof Error ? error.name : "unknown" }, "Authentication dependency unavailable");
+      return void res.status(503).json({ error: "Authentication is temporarily unavailable. Please try again shortly.", code: "AUTH_UNAVAILABLE" });
+    }
   };
 }
 export const requireAuth = buildAuthMiddleware();

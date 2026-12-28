@@ -177,14 +177,38 @@ function activeSessionCondition(sessionId: string, userId: string) {
   );
 }
 
+function sessionDeviceAndMfaAllowed(row: { adminMfaVerifiedAt: Date | null; deviceId: string | null }, userId: string, deviceId: unknown, role?: string) {
+  if (role === "admin" && adminMfaPolicy(userId).required && !row.adminMfaVerifiedAt) return false;
+  return !row.deviceId || row.deviceId === normalizeSessionDeviceId(deviceId);
+}
+
 export async function isSessionActive(sessionId: string, userId: string, deviceId?: unknown, role?: string): Promise<boolean> {
   const row = await db.query.authSessionsTable.findFirst({
     where: activeSessionCondition(sessionId, userId),
     columns: { adminMfaVerifiedAt: true, deviceId: true },
   });
-  if (!row || (role === "admin" && adminMfaPolicy(userId).required && !row.adminMfaVerifiedAt)) return false;
-  if (!row.deviceId) return true;
-  return row.deviceId === normalizeSessionDeviceId(deviceId);
+  return !!row && sessionDeviceAndMfaAllowed(row, userId, deviceId, role);
+}
+
+/** One parameterized SQL read for the current account and live session.
+ * Do not cache: logout, MFA enrollment, blocks and permissions must be
+ * effective immediately. Device and MFA checks use the current DB role. */
+export async function loadActiveSessionUser(sessionId: string, userId: string, deviceId?: unknown) {
+  const [row] = await db.select({
+    user: {
+      id: usersTable.id, role: usersTable.role, adminRole: usersTable.adminRole,
+      adminPermissions: usersTable.adminPermissions, accountStatus: usersTable.accountStatus,
+      isBlocked: usersTable.isBlocked, blockedReason: usersTable.blockedReason,
+      isDeactivated: usersTable.isDeactivated, inactivityState: usersTable.inactivityState,
+      pendingCommission: usersTable.pendingCommission,
+    },
+    session: { adminMfaVerifiedAt: authSessionsTable.adminMfaVerifiedAt, deviceId: authSessionsTable.deviceId },
+  }).from(authSessionsTable)
+    .innerJoin(usersTable, eq(authSessionsTable.userId, usersTable.id))
+    .where(activeSessionCondition(sessionId, userId))
+    .limit(1);
+  if (!row || !sessionDeviceAndMfaAllowed(row.session, userId, deviceId, row.user.role)) return null;
+  return row.user;
 }
 
 export async function lockActiveSession(tx: Transaction, sessionId: string, userId: string): Promise<boolean> {

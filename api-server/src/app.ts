@@ -1,5 +1,7 @@
 import { isInProcessCacheEnabled } from "./lib/infrastructureConfiguration";
-import crypto from "crypto";
+import { ipKeyGenerator } from "express-rate-limit";
+import { verifyRequestToken } from "./middlewares/auth";
+import { signedAuthQuotaKey } from "./lib/requestAuthQuota";
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -286,16 +288,11 @@ function authKey(prefix: string, identity: string, req: Request): string {
 }
 
 function sensitiveAccountKey(prefix: string, req: Request): string {
-  const authorization = safeString(req.headers.authorization);
-  // A caller must not reset this quota by changing IP or device headers.
-  const material = /^Bearer\s+\S+$/i.test(authorization) ? authorization : requestIp(req);
-  const digest = crypto.createHash("sha256").update(material).digest("base64url").slice(0, 32);
-  return `${prefix}:${digest}`;
+  return signedAuthQuotaKey(prefix, verifyRequestToken(req), ipKeyGenerator(requestIp(req)), process.env.RATE_LIMIT_REDIS_HMAC_KEY || process.env.JWT_SECRET!);
 }
 
-// A second general quota is keyed by the bearer credential rather than IP.
-// The IP limiter above still catches attackers rotating random/invalid tokens;
-// this layer prevents one valid token from overwhelming the API through many IPs.
+// The general authenticated quota now follows a verified account rather than
+// its replaceable bearer credential; invalid credentials share an IP bucket.
 const AUTH_TOKEN_RATE_LIMIT_WINDOW_MS = boundedRuntimeInt(
   process.env.AUTH_TOKEN_RATE_LIMIT_WINDOW_MS,
   60_000,
@@ -319,11 +316,7 @@ app.use(
       if (req.method === "OPTIONS" || healthLimiterPaths.has(req.path.replace(/\/$/, ""))) return true;
       return !/^Bearer\s+\S+$/i.test(safeString(req.headers.authorization));
     },
-    keyGenerator: (req: Request) => {
-      const authorization = safeString(req.headers.authorization);
-      const digest = crypto.createHash("sha256").update(authorization).digest("base64url").slice(0, 32);
-      return `auth-token:${digest}`;
-    },
+    keyGenerator: (req: Request) => sensitiveAccountKey("auth-token", req),
     handler: (req: Request, res: Response) => {
       logger.warn(
         { method: req.method, requestId: req.id },

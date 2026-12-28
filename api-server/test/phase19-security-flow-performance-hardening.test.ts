@@ -55,7 +55,7 @@ test("production request firewall enforces HTTPS and IP plus bearer-token quotas
   assert.match(app, /GLOBAL_RATE_LIMIT_MAX/);
   assert.match(app, /AUTH_TOKEN_RATE_LIMIT_WINDOW_MS/);
   assert.match(app, /AUTH_TOKEN_RATE_LIMIT_MAX/);
-  assert.match(app, /auth-token:/);
+  assert.match(app, /sensitiveAccountKey\("auth-token", req\)/);
   assert.match(app, /authenticated token rate limit exceeded/);
   assert.match(app, /status\(429\)/);
   assert.match(app, /Invalid request payload/);
