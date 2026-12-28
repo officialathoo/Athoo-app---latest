@@ -132,7 +132,7 @@ test(
 
     assert.match(
       mobileStorageSource,
-      /if\s*\(failed\s*\|\|\s*!source\)/,
+      /if\s*\(!enabled\s*\|\|\s*failed\s*\|\|\s*!source\)/,
     );
   },
 );

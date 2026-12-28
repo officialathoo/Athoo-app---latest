@@ -1,4 +1,4 @@
-name: ATHOO Android verified production OTA
+name: ATHOO existing Android runtime media and transaction OTA
 
 on:
   push:
@@ -25,9 +25,11 @@ jobs:
       APP_ENV: production
       APP_VERSION: "2.2.0"
       EXPO_PUBLIC_RELEASE_VERSION: "2.2.0"
-      EXPO_PUBLIC_RELEASE_COMMIT_SHA: 17f3f7162191ecd20a8929faecf338cf90a1fb2a
+      EXPO_PUBLIC_RELEASE_COMMIT_SHA: ${{ github.sha }}
       EXPECTED_API_COMMIT: 17f3f7162191ecd20a8929faecf338cf90a1fb2a
-      PREVIOUS_OTA_SOURCE_COMMIT: 21b46eaf56945ccb272a2a8aeb09374eceaebe5b
+      PREVIOUS_OTA_SOURCE_COMMIT: 9ccb97b458d46461e9240acd80050ac584940360
+      AUDITED_MOBILE_COMMIT: 68eb34d68556f53cafe4e32069702a08a2a8638c
+      PREVIOUS_UPDATE_ID: 01a2b89e-1c41-7b78-9864-de188e7ecc59
       EXPO_PUBLIC_API_BASE_URL: https://athoo-api.onrender.com
       API_BASE_URL: https://athoo-api.onrender.com
       EXPO_NO_TELEMETRY: "1"
@@ -49,10 +51,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "$EXPO_PUBLIC_RELEASE_COMMIT_SHA"
-          diff -u <(printf '%s\n' '.github/workflows/android-redesign-production-ota.yml') <(git diff --name-only "$EXPO_PUBLIC_RELEASE_COMMIT_SHA" HEAD)
-          git merge-base --is-ancestor "$PREVIOUS_OTA_SOURCE_COMMIT" "$EXPO_PUBLIC_RELEASE_COMMIT_SHA"
-          git diff --exit-code "$PREVIOUS_OTA_SOURCE_COMMIT" "$EXPO_PUBLIC_RELEASE_COMMIT_SHA" -- athoo-app/package.json athoo-app/app.config.js pnpm-lock.yaml athoo-app/plugins athoo-app/android athoo-app/ios patches eas.json athoo-app/eas.json
+          test "$(git rev-parse HEAD^)" = "$PREVIOUS_OTA_SOURCE_COMMIT"
+          diff -u <(printf '%s\n' '.github/workflows/android-redesign-production-ota.yml' 'api-server/test/mobile-provider-loading-regression.test.ts' 'api-server/test/v2-2-storage-finalization-renderer.test.ts' 'athoo-app/app/(customer)/(tabs)/search.tsx' 'athoo-app/app/(customer)/book-service.tsx' 'athoo-app/app/(customer)/provider-detail.tsx' 'athoo-app/app/(customer)/refund-requests.tsx' 'athoo-app/app/(customer)/service-providers.tsx' 'athoo-app/app/(provider)/pay-commission.tsx' 'athoo-app/components/ui/ProviderCard.tsx' 'athoo-app/hooks/useVisibleImageIds.ts' 'athoo-app/services/storage.ts' 'athoo-app/utils/thumbnailUrl.ts' 'athoo-app/utils/visibleImageIds.ts') <(git diff --name-only "$PREVIOUS_OTA_SOURCE_COMMIT" HEAD)
+          git diff --exit-code "$AUDITED_MOBILE_COMMIT" HEAD -- athoo-app
+          git diff --exit-code "$PREVIOUS_OTA_SOURCE_COMMIT" HEAD -- athoo-app/package.json athoo-app/app.config.js pnpm-lock.yaml athoo-app/plugins athoo-app/android athoo-app/ios patches eas.json athoo-app/eas.json
           pnpm run release:verify:code
       - name: Check production API and installed Android app identity
         working-directory: athoo-app
@@ -123,6 +125,8 @@ jobs:
               manifest = json.loads(response.stdout)
           if manifest.get("runtimeVersion") != "2.2.0" or not manifest.get("id") or not manifest.get("launchAsset", {}).get("hash"):
               raise SystemExit("Existing production Android OTA manifest does not match the installed runtime")
+          if manifest["id"].replace("-", "").lower() != os.environ["PREVIOUS_UPDATE_ID"].replace("-", "").lower():
+              raise SystemExit("Production channel changed since the reviewed OTA; do not overwrite it")
           print("Verified previous production Android runtime and update:", manifest["id"])
           PY
       - name: Publish Android OTA to the existing production channel
@@ -131,7 +135,7 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EAS_TOKEN || secrets.EXPO_ACCESS_TOKEN }}
         run: |
           id_file="$RUNNER_TEMP/athoo-published-update.json"
-          npx --yes eas-cli@21.8.0 update --channel production --platform android --environment production --message "ATHOO verified mobile UI and security release ${EXPO_PUBLIC_RELEASE_COMMIT_SHA::7}" --non-interactive --json > "$id_file"
+          npx --yes eas-cli@21.8.0 update --channel production --platform android --environment production --message "ATHOO media and transaction UI update ${EXPO_PUBLIC_RELEASE_COMMIT_SHA::7}" --non-interactive --json > "$id_file"
           node -e 'const updates = require(process.argv[1]); if (!Array.isArray(updates) || updates.length!==1 || updates[0].platform!=="android" || updates[0].runtimeVersion!=="2.2.0" || !updates[0].id) throw new Error("Unexpected EAS publish result."); console.log("Published Android production update:", JSON.stringify({id:updates[0].id,group:updates[0].group,runtimeVersion:updates[0].runtimeVersion}));' "$id_file"
       - name: Verify the Android update and launch bundle
         run: |
@@ -188,7 +192,9 @@ jobs:
                              b"Pick a provider and discuss price", b"Apply filters", b"Clear all", "Loading workers…".encode("utf-16le"),
                              b"ringingExpiresAt", b"Call declined", b"No answer", b"Unable to open link")
                   new_markers = ("Loading availability schedule", "Loading saved addresses…",
-                                 "We could not load your availability. Please try again.")
+                                 "We could not load your availability. Please try again.",
+                                 "Loading provider profile…", "Loading provider reviews…",
+                                 "Loading commission payment details…", "Unable to load provider")
                   if (not all(marker in bundle for marker in markers)
                       or not all(marker.encode("utf-8") in bundle or marker.encode("utf-16le") in bundle for marker in new_markers)
                       or b"athoo-android-verification.onrender.com" in bundle):

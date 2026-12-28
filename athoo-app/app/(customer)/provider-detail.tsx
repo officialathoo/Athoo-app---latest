@@ -2,7 +2,7 @@ import { normalizeProviderRating } from "@/utils/discovery";
 import { Icon } from "@/components/ui/Icon";
 import { LinearGradient } from "expo-linear-gradient";
 import { router, useLocalSearchParams } from "expo-router";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -26,6 +26,9 @@ import { useNegotiation } from "@/context/NegotiationContext";
 import { Provider } from "@/data/services";
 import { useCategories } from "@/context/CategoriesContext";
 import { api, realtime } from "@/services/api";
+import { ScreenListSkeleton } from "@/components/design";
+import { apiErrorToMessage } from "@/lib/apiError";
+import { useToast } from "@/context/ToastContext";
 
 interface Review {
   id: string;
@@ -56,30 +59,44 @@ export default function ProviderDetailScreen() {
   const { getOrCreateChat } = useChat();
   const { getMyNegotiations } = useNegotiation();
   const { getCategoryBySlug } = useCategories();
+  const { showError } = useToast();
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   const [activeTab, setActiveTab] = useState<"about" | "reviews">("about");
   const [provider, setProvider] = useState<Provider | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const providerRequest = useRef(0);
+  const reviewsRequest = useRef(0);
+  const chatInFlight = useRef(false);
+  const [chatLoading, setChatLoading] = useState(false);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [reviewsLoading, setReviewsLoading] = useState(false);
+  const [reviewsError, setReviewsError] = useState<string | null>(null);
   const [isSaved, setIsSaved] = useState(false);
   const [selectedServiceId, setSelectedServiceId] = useState(serviceId || "");
 
   const loadProvider = useCallback(async (showLoader = false) => {
-    if (showLoader) setLoading(true);
+    const request = ++providerRequest.current;
+    if (showLoader) { setProvider(null); setLoading(true); }
+    setLoadError(null);
     try {
       const response = await api.getProvider(providerId);
-      setProvider(response.provider as Provider);
-    } catch {
+      if (providerRequest.current === request) setProvider(response.provider as Provider);
+    } catch (error) {
+      if (providerRequest.current !== request) return;
       setProvider(null);
+      if ((error as { status?: number })?.status !== 404) {
+        setLoadError(apiErrorToMessage(error, "We couldn't load this provider. Please try again."));
+      }
     } finally {
-      if (showLoader) setLoading(false);
+      if (providerRequest.current === request) setLoading(false);
     }
   }, [providerId]);
 
   useEffect(() => {
     void loadProvider(true);
+    return () => { providerRequest.current++; };
   }, [loadProvider]);
 
   useEffect(() => {
@@ -128,14 +145,26 @@ export default function ProviderDetailScreen() {
     setIsSaved(!!user?.savedProviders?.includes(providerId));
   }, [providerId, user?.savedProviders]);
 
+  const loadReviews = useCallback(async () => {
+    const request = ++reviewsRequest.current;
+    setReviewsLoading(true);
+    setReviewsError(null);
+    setReviews([]);
+    try {
+      const res = await api.getProviderReviews(providerId);
+      if (reviewsRequest.current === request) setReviews(res.reviews);
+    } catch (error) {
+      if (reviewsRequest.current === request) setReviewsError(apiErrorToMessage(error, "We couldn't load reviews. Please try again."));
+    } finally {
+      if (reviewsRequest.current === request) setReviewsLoading(false);
+    }
+  }, [providerId]);
+
   useEffect(() => {
     if (activeTab !== "reviews") return;
-    setReviewsLoading(true);
-    api.getProviderReviews(providerId)
-      .then((res) => setReviews(res.reviews))
-      .catch(() => setReviews([]))
-      .finally(() => setReviewsLoading(false));
-  }, [activeTab, providerId]);
+    void loadReviews();
+    return () => { reviewsRequest.current++; };
+  }, [activeTab, loadReviews]);
 
   const handleToggleSaved = async () => {
     if (!user) {
@@ -151,19 +180,31 @@ export default function ProviderDetailScreen() {
       Alert.alert("Login Required", "Please login to chat.");
       return;
     }
-    if (!provider) return;
-    const chat = await getOrCreateChat(user.id, user.name, provider.id, provider.name, undefined, serviceLabel);
-    router.push({
-      pathname: "/(customer)/chat-room",
-      params: { chatId: chat.id, otherUserId: provider.id, otherUserName: provider.name, otherUserImage: provider.profileImage || undefined, otherUserColor: provider.profileColor || undefined },
-    });
+    if (!provider || chatInFlight.current) return;
+    chatInFlight.current = true;
+    setChatLoading(true);
+    try {
+      const chat = await getOrCreateChat(user.id, user.name, provider.id, provider.name, undefined, serviceLabel);
+      router.push({
+        pathname: "/(customer)/chat-room",
+        params: { chatId: chat.id, otherUserId: provider.id, otherUserName: provider.name, otherUserImage: provider.profileImage || undefined, otherUserColor: provider.profileColor || undefined },
+      });
+    } catch (error) {
+      showError("Unable to open chat", apiErrorToMessage(error, "Please try opening the chat again."));
+    } finally {
+      chatInFlight.current = false;
+      setChatLoading(false);
+    }
   };
 
   if (loading) {
     return (
       <View style={[styles.container, { paddingTop: topPad }]}>
-        <View style={styles.loadingCenter}>
-          <ActivityIndicator size="large" color={theme.colors.primary} />
+        <View style={{ padding: 20, gap: 16 }}>
+          <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Back" style={{ alignSelf: "flex-start", padding: 6 }}>
+            <Icon name="arrow-left" size={22} color={theme.colors.text} />
+          </Pressable>
+          <ScreenListSkeleton label="Loading provider profile…" />
         </View>
       </View>
     );
@@ -174,8 +215,14 @@ export default function ProviderDetailScreen() {
       <View style={[styles.container, { paddingTop: topPad }]}>
         <View style={styles.notFound}>
           <Icon name="alert-circle" size={36} color={theme.colors.danger} />
-          <Text style={styles.notFoundText}>Provider not found</Text>
-          <Pressable onPress={() => router.back()}>
+          <Text style={styles.notFoundText}>{loadError ? "Unable to load provider" : "Provider not found"}</Text>
+          {loadError && <>
+            <Text style={{ color: theme.colors.textSecondary, textAlign: "center", paddingHorizontal: 24 }}>{loadError}</Text>
+            <Pressable onPress={() => void loadProvider(true)} accessibilityRole="button" accessibilityLabel="Retry provider profile">
+              <Text style={styles.backLink}>Try again</Text>
+            </Pressable>
+          </>}
+          <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Go back">
             <Text style={styles.backLink}>Go back</Text>
           </Pressable>
         </View>
@@ -408,7 +455,15 @@ export default function ProviderDetailScreen() {
         ) : (
           <View style={styles.section}>
             {reviewsLoading ? (
-              <ActivityIndicator size="large" color={theme.colors.primary} style={{ marginTop: 40 }} />
+              <ScreenListSkeleton label="Loading provider reviews…" count={2} />
+            ) : reviewsError ? (
+              <View style={styles.emptyReviews}>
+                <Text style={styles.emptyReviewsTitle}>Unable to load reviews</Text>
+                <Text style={styles.emptyReviewsText}>{reviewsError}</Text>
+                <Pressable onPress={() => void loadReviews()} accessibilityRole="button" accessibilityLabel="Retry provider reviews">
+                  <Text style={styles.backLink}>Try again</Text>
+                </Pressable>
+              </View>
             ) : reviews.length === 0 ? (
               <View style={styles.emptyReviews}>
                 <Icon name="star" size={40} color={theme.colors.border} />
@@ -461,8 +516,8 @@ export default function ProviderDetailScreen() {
           </View>
         </View>
         <View style={styles.footerBtns}>
-          <Pressable style={styles.chatBtn} onPress={handleChat}>
-            <Icon name="message-circle" size={20} color={theme.colors.primary} />
+          <Pressable style={styles.chatBtn} onPress={handleChat} disabled={chatLoading} accessibilityRole="button" accessibilityLabel="Open chat" accessibilityState={{ busy: chatLoading, disabled: chatLoading }}>
+            {chatLoading ? <ActivityIndicator size="small" color={theme.colors.primary} /> : <Icon name="message-circle" size={20} color={theme.colors.primary} />}
           </Pressable>
           <Pressable
             style={styles.negotiateBtn}
@@ -509,7 +564,6 @@ export default function ProviderDetailScreen() {
 
 const createStyles = (theme: AthooTheme) => StyleSheet.create({
   container: { flex: 1, backgroundColor: theme.colors.background },
-  loadingCenter: { flex: 1, alignItems: "center", justifyContent: "center" },
   notFound: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12 },
   notFoundText: { ...theme.typography.h3, color: theme.colors.text },
   backLink: { ...theme.typography.label, color: theme.colors.primary },

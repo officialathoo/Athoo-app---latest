@@ -57,6 +57,7 @@ interface ProviderCardProps {
   accessibilityLabel?: string;
   accessibilityHint?: string;
   presenceTestID?: string;
+  loadImage?: boolean;
 }
 
 export function ProviderCard({
@@ -68,6 +69,7 @@ export function ProviderCard({
   accessibilityLabel,
   accessibilityHint,
   presenceTestID,
+  loadImage = true,
 }: ProviderCardProps) {
   const { t, isUrdu } = useLang();
   const { getCategoryBySlug } = useCategories();
@@ -119,6 +121,8 @@ export function ProviderCard({
       <View style={styles.avatarContainer}>
         <PrivateImage
           objectPath={provider.profileImage}
+          enabled={loadImage}
+          thumbnailWidth={192}
           style={styles.avatar}
           fallback={
             <View

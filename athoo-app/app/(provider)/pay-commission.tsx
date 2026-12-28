@@ -2,6 +2,7 @@ import { AthooTheme } from "@/design/theme";
 import { useLang } from "@/context/LanguageContext";
 import { useTheme } from "@/context/ThemeContext";
 import { Icon } from "@/components/ui/Icon";
+import { ScreenListSkeleton } from "@/components/design";
 import { useAuth } from "@/context/AuthContext";
 import { useSettings } from "@/context/SettingsContext";
 import { useToast } from "@/context/ToastContext";
@@ -89,6 +90,7 @@ export default function PayCommissionScreen() {
   const [screenshot, setScreenshot] = useState<string | null>(null);
   const [availableToSubmit, setAvailableToSubmit] = useState(0);
   const requestIdRef = useRef<string | null>(null);
+  const submitInFlightRef = useRef(false);
   const loadRequestInFlightRef = useRef(false);
   const detailsLoadedRef = useRef(false);
   const detailsLastLoadedAtRef = useRef(0);
@@ -178,6 +180,7 @@ export default function PayCommissionScreen() {
   }
 
   async function handleSubmit() {
+    if (submitInFlightRef.current) return;
     const amt = Number(amount);
     if (!amt || amt <= 0) {
       showError(tr("Invalid Amount"), tr("Please enter a valid amount greater than zero."));
@@ -201,6 +204,7 @@ export default function PayCommissionScreen() {
     }
     if (!requestIdRef.current) requestIdRef.current = `commission-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
+    submitInFlightRef.current = true;
     setSubmitting(true);
     try {
       await api.submitCommissionPayment({
@@ -218,6 +222,7 @@ export default function PayCommissionScreen() {
     } catch (e) {
       showError(tr("Submission Failed"), apiErrorToMessage(e, tr("We couldn't submit this payment. Please try again.")));
     } finally {
+      submitInFlightRef.current = false;
       setSubmitting(false);
     }
   }
@@ -232,9 +237,11 @@ export default function PayCommissionScreen() {
 
   if (loading) {
     return (
-      <View style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: theme.colors.background }}>
-        <Icon name="loader" size={28} color={theme.colors.primary} />
-        <Text style={{ color: theme.colors.textSecondary, marginTop: 10, fontSize: 14 }}>{tr("Loading...")}</Text>
+      <View style={{ flex: 1, paddingTop: (Platform.OS === "web" ? 67 : insets.top) + 12, paddingHorizontal: 20, gap: 16, backgroundColor: theme.colors.background }}>
+        <Pressable onPress={() => user?.commissionRestricted ? router.replace("/commission-required") : router.back()} accessibilityRole="button" accessibilityLabel={tr("Back")} style={{ alignSelf: "flex-start", padding: 8 }}>
+          <Icon name={isUrdu ? "arrow-right" : "arrow-left"} size={22} color={theme.colors.text} />
+        </Pressable>
+        <ScreenListSkeleton label={isUrdu ? "کمیشن کی تفصیلات لوڈ ہو رہی ہیں…" : "Loading commission payment details…"} />
       </View>
     );
   }

@@ -1,3 +1,4 @@
+import { useVisibleImageIds } from "@/hooks/useVisibleImageIds";
 import {
   AthooInteractiveMap,
   type AthooInteractiveMarker,
@@ -92,6 +93,7 @@ export default function SearchScreen() {
   const { theme } = useTheme();
   const { showError } = useToast();
   const styles = useMemo(() => createStyles(theme), [theme]);
+  const { visibleImageIds, viewabilityConfig, onViewableItemsChanged } = useVisibleImageIds();
   const localizedText = { textAlign, writingDirection } as const;
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
@@ -1048,6 +1050,9 @@ export default function SearchScreen() {
           showsVerticalScrollIndicator={false}
           data={loadingProviders || (providerLoadError && !providersLoadedRef.current) || sorted.length === 0 ? [] : sorted}
           keyExtractor={(p) => p.id}
+          extraData={visibleImageIds}
+          viewabilityConfig={viewabilityConfig}
+          onViewableItemsChanged={onViewableItemsChanged}
           removeClippedSubviews
           initialNumToRender={6}
           maxToRenderPerBatch={6}
@@ -1194,6 +1199,7 @@ export default function SearchScreen() {
 
                 <ProviderCard
                   provider={p}
+                  loadImage={visibleImageIds.has(p.id)}
                   onPress={() =>
                     router.push({
                       pathname: "/(customer)/provider-detail",
