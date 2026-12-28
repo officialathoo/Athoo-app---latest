@@ -1,0 +1,47 @@
+name: Admin isolated browser regression
+on:
+  push:
+    branches: [audit/next-phase-runtime-2026-12-28]
+    paths:
+      - ".github/workflows/admin-browser-regression.yml"
+      - "admin-panel/**"
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @workspace/admin-panel build
+        env:
+          VITE_API_BASE_URL: http://127.0.0.1:4173
+      - name: Install pinned browser harness
+        run: |
+          python3 -m venv "$RUNNER_TEMP/admin-browser-venv"
+          "$RUNNER_TEMP/admin-browser-venv/bin/pip" install playwright==1.62.0
+      - name: Verify isolated browser flows
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/admin-browser-venv/bin/activate"
+          export CHROME_PATH="$(command -v google-chrome || command -v chromium || true)"
+          if [ -z "$CHROME_PATH" ]; then
+            python3 -m playwright install --with-deps chromium
+          fi
+          (cd admin-panel && pnpm exec vite preview --host 127.0.0.1 --port 4173) > "$RUNNER_TEMP/admin-preview.log" 2>&1 &
+          trap 'kill $! || true' EXIT
+          for i in {1..30}; do
+            curl -fsS http://127.0.0.1:4173/ >/dev/null && break
+            sleep 1
+          done
+          python3 admin-panel/test/admin-realtime-browser.py
