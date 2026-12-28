@@ -3,7 +3,7 @@ import { logger } from "../lib/logger";
 import crypto from "crypto";
 import { db } from "@workspace/db";
 import { serviceCategoriesTable, auditLogTable, usersTable } from "@workspace/db/schema";
-import { and, asc, eq, ne } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, ne } from "drizzle-orm";
 import {
   requireAuth,
   requireAdmin,
@@ -13,6 +13,7 @@ import {
 import { emitToRole } from "../lib/eventBus";
 import { isInProcessCacheEnabled } from "../lib/infrastructureConfiguration";
 import { createPublicReadCache } from "../lib/publicReadCache";
+import { createCategoryRedisCache } from "../lib/categoryRedisCache";
 
 async function getAdminName(userId: string): Promise<string> {
   try {
@@ -54,19 +55,25 @@ function validateCategoryValues(input: Record<string, unknown>, creating = false
 }
 
 const categoryTtl = Number(process.env.PUBLIC_CATEGORY_CACHE_TTL_MS ?? 2500);
-const activeCategories = createPublicReadCache(async () => db
-  .select()
+const ttlMs = Number.isFinite(categoryTtl) ? Math.max(0, Math.min(30_000, categoryTtl)) : 2500;
+// Creator identity is admin metadata, not part of the public catalogue.
+const { createdBy: _createdBy, ...publicCategoryColumns } = getTableColumns(serviceCategoriesTable);
+const loadActiveCategories = async () => db
+  .select(publicCategoryColumns)
   .from(serviceCategoriesTable)
   .where(eq(serviceCategoriesTable.isActive, true))
-  .orderBy(asc(serviceCategoriesTable.sortOrder), asc(serviceCategoriesTable.name)),
-  Number.isFinite(categoryTtl) ? Math.max(0, Math.min(30_000, categoryTtl)) : 2500,
-);
+  .orderBy(asc(serviceCategoriesTable.sortOrder), asc(serviceCategoriesTable.name));
+const activeCategories = createPublicReadCache(loadActiveCategories, ttlMs);
+const sharedCategories = createCategoryRedisCache(loadActiveCategories, ttlMs);
 
-function emitCategoryChanged(action: string, category?: any) {
+async function emitCategoryChanged(action: string, category?: any) {
   activeCategories.invalidate();
+  await sharedCategories?.invalidate();
   const payload = { resource: "categories", action, category, updatedAt: new Date().toISOString() };
-  emitToRole("customer", "admin:event", payload);
-  emitToRole("provider", "admin:event", payload);
+  const publicCategory = category && typeof category === "object"
+    ? Object.fromEntries(Object.entries(category).filter(([key]) => key !== "createdBy")) : category;
+  emitToRole("customer", "admin:event", { ...payload, category: publicCategory });
+  emitToRole("provider", "admin:event", { ...payload, category: publicCategory });
   emitToRole("admin", "admin:event", payload);
 }
 
@@ -75,7 +82,7 @@ function emitCategoryChanged(action: string, category?: any) {
 // authenticated /api/admin/categories route.
 router.get("/", async (_req, res) => {
   try {
-    const { value, state } = await activeCategories.read(isInProcessCacheEnabled());
+    const { value, state } = await (sharedCategories ? sharedCategories.read() : activeCategories.read(isInProcessCacheEnabled()));
     if (state !== "bypass") res.setHeader("X-Athoo-Cache", `micro-${state}`);
     return res.json({ categories: value });
   } catch (e) {
@@ -86,9 +93,8 @@ router.get("/", async (_req, res) => {
 
 router.get("/:slug", async (req, res) => {
   try {
-    const row = await db.query.serviceCategoriesTable.findFirst({
-      where: and(eq(serviceCategoriesTable.slug, req.params.slug), eq(serviceCategoriesTable.isActive, true)),
-    });
+    const [row] = await db.select(publicCategoryColumns).from(serviceCategoriesTable)
+      .where(and(eq(serviceCategoriesTable.slug, req.params.slug), eq(serviceCategoriesTable.isActive, true))).limit(1);
     if (!row) return res.status(404).json({ error: "Category not found" });
     return res.json({ category: row });
   } catch (e) {
@@ -167,7 +173,7 @@ adminRouter.post("/", requirePermission("marketing.write"), async (req: AuthRequ
     const row = await db.query.serviceCategoriesTable.findFirst({
       where: eq(serviceCategoriesTable.id, newId),
     });
-    emitCategoryChanged("created", row);
+    await emitCategoryChanged("created", row);
     return res.status(201).json({ category: row });
   } catch (e) {
     logger.error({ err: e }, "categories.create error");
@@ -220,7 +226,7 @@ adminRouter.patch("/:id", requirePermission("marketing.write"), async (req: Auth
     const row = await db.query.serviceCategoriesTable.findFirst({
       where: eq(serviceCategoriesTable.id, cat.id),
     });
-    emitCategoryChanged("updated", row);
+    await emitCategoryChanged("updated", row);
     return res.json({ category: row });
   } catch (e) {
     logger.error({ err: e }, "categories.update error");
@@ -244,7 +250,7 @@ adminRouter.delete("/:id", requirePermission("marketing.write"), async (req: Aut
       targetId: req.params.id,
       ip: req.ip ?? null,
     });
-    emitCategoryChanged("deactivated", { id: req.params.id });
+    await emitCategoryChanged("deactivated", { id: req.params.id });
     return res.json({ success: true });
   } catch (e) {
     logger.error({ err: e }, "categories.delete error");

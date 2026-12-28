@@ -3,6 +3,7 @@ import http from "http";
 import app from "./app";
 import { logger } from "./lib/logger";
 import { startRateLimitStore, stopRateLimitStore } from "./lib/rateLimits";
+import { stopCategoryRedisCache } from "./lib/categoryRedisCache";
 import { setupWebSocket } from "./ws";
 import { startBookingSweeper, stopBookingSweeper } from "./lib/bookingSweeper";
 import { shutdownQueue, startQueueWorker } from "./lib/queue";
@@ -76,6 +77,7 @@ async function shutdown(signal: string): Promise<void> {
     realtime.terminate();
     server.closeAllConnections();
     stopRateLimitStore();
+    stopCategoryRedisCache();
     logger.error({ timeoutMs: shutdownTimeoutMs }, "shutdown exceeded drain deadline");
     process.exit(1);
   }, shutdownTimeoutMs);
@@ -94,6 +96,7 @@ async function shutdown(signal: string): Promise<void> {
     if (!queueDrained) logger.warn("background queue did not fully drain before shutdown timeout");
     realtime.terminate();
     stopRateLimitStore();
+    stopCategoryRedisCache();
     logger.info({ queueDrained }, "server closed");
     process.exit(queueDrained && !unexpected ? 0 : 1);
   } catch (error) {
@@ -101,6 +104,7 @@ async function shutdown(signal: string): Promise<void> {
     realtime.terminate();
     server.closeAllConnections();
     stopRateLimitStore();
+    stopCategoryRedisCache();
     process.exit(1);
   } finally {
     clearTimeout(deadline);

@@ -5,7 +5,7 @@ services:
     plan: free
     rootDir: .
     buildCommand: corepack enable && corepack prepare pnpm@10.33.2 --activate && pnpm install --frozen-lockfile && pnpm --filter @workspace/api-server build
-    startCommand: pnpm env:validate -- --process && pnpm db:migrate && pnpm --filter @workspace/api-server start
+    startCommand: node scripts/tools/validate-environment.mjs --process && pnpm db:migrate && pnpm --filter @workspace/api-server start
     healthCheckPath: /api/healthz/deep
     autoDeployTrigger: commit
     envVars:
@@ -183,6 +183,12 @@ services:
         value: "500"
       - key: CACHE_PROVIDER
         value: memory
+      - key: PUBLIC_CATEGORY_CACHE_PROVIDER
+        sync: false
+      - key: PUBLIC_CATEGORY_REDIS_URL
+        sync: false
+      - key: PUBLIC_CATEGORY_REDIS_HMAC_KEY
+        sync: false
       - key: MICRO_CACHE_TTL_MS
         value: "2500"
       - key: MICRO_CACHE_MAX_ITEMS

@@ -18,6 +18,7 @@ import { getReleaseIdentity } from "../lib/releaseIdentity";
 import { getInfrastructureProviderStatus } from "../lib/infrastructureConfiguration";
 import { getUploadScannerStatus } from "../lib/uploadScanner";
 import { uploadSecurityMaintenanceStats } from "../lib/uploadSecurityMaintenance";
+import { hasMetricsAccess } from "../lib/metricsAccess";
 
 const router: IRouter = Router();
 
@@ -92,13 +93,11 @@ router.get("/healthz/deep", async (_req, res) => {
 });
 
 router.get("/healthz/metrics", (req, res) => {
-  const configuredToken = String(process.env.METRICS_TOKEN || "").trim();
-  const suppliedToken = String(req.headers["x-metrics-token"] || "").trim();
-  if (process.env.NODE_ENV === "production" && (!configuredToken || suppliedToken !== configuredToken)) {
+  res.setHeader("Cache-Control", "no-store");
+  if (!hasMetricsAccess(process.env.METRICS_TOKEN, req.headers["x-metrics-token"], process.env.NODE_ENV)) {
     res.status(404).json({ error: "Not found" });
     return;
   }
-  res.setHeader("Cache-Control", "no-store");
   res.json({
     status: "ok",
     runtime: runtimeMetricsSnapshot(Number(req.query.limit || 25)),

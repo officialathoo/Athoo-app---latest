@@ -1,0 +1,72 @@
+name: ATHOO next phase verification (read-only production baseline)
+on:
+  push:
+    branches: [audit/next-phase-runtime-2026-12-28]
+    paths:
+      - ".github/workflows/phase-next-verification.yml"
+      - "api-server/**"
+      - "scripts/**"
+      - "render.yaml"
+      - ".env.production.example"
+permissions:
+  contents: read
+concurrency:
+  group: athoo-next-phase-runtime
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Verify release code
+        run: pnpm run release:verify:code
+      - name: Low-volume, read-only production baseline
+        env:
+          BASELINE_API: https://athoo-api.onrender.com
+          EXPECTED_LIVE_COMMIT: 17f3f7162191ecd20a8929faecf338cf90a1fb2a
+        run: |
+          node --input-type=module <<'JS'
+          const origin = process.env.BASELINE_API;
+          const expected = process.env.EXPECTED_LIVE_COMMIT;
+          async function read(path, timeout = 10000) {
+            const start = performance.now();
+            try {
+              const response = await fetch(origin + path, { redirect: "error", signal: AbortSignal.timeout(timeout) });
+              const body = await response.json().catch(() => null);
+              return { ms: Math.round(performance.now() - start), status: response.status, headers: response.headers, body };
+            } catch { return { ms: Math.round(performance.now() - start), status: 0, body: null }; }
+          }
+          const warm = await read("/api/healthz", 90000);
+          console.log("Cold/warm first request:", { status: warm.status, durationMs: warm.ms, commitMatches: warm.body?.release?.commitSha === expected });
+          if (warm.status !== 200 || warm.body?.release?.commitSha !== expected) throw Error("Baseline target not verified");
+          const deep = await read("/api/healthz/deep", 15000);
+          console.log("Readiness baseline:", { status: deep.status, database: deep.body?.checks?.database?.ok, databaseMs: deep.body?.checks?.database?.latencyMs, migrations: deep.body?.checks?.migrations?.ok, scannerSafe: deep.body?.checks?.uploadScanner?.productionSafe, rateLimiterReady: deep.body?.checks?.rateLimit?.ready, cacheProvider: deep.body?.checks?.cache?.provider });
+          for (const path of ["/api/healthz", "/api/categories", "/api/settings/public"]) {
+            const samples = [];
+            let errors = 0, hits = 0;
+            for (let i = 0; i < 15; i++) {
+              const r = await read(path);
+              samples.push(r.ms);
+              if (r.status !== 200) errors++;
+              if (r.headers?.get("x-athoo-cache") === "micro-hit") hits++;
+              await new Promise(r => setTimeout(r, 200));
+            }
+            samples.sort((a,b)=>a-b);
+            const p = q => samples[Math.ceil(q*samples.length)-1];
+            console.log("Performance baseline:", JSON.stringify({ path, requests: samples.length, errors, hits, p50Ms: p(.5), p95Ms: p(.95), p99Ms: p(.99), targetMet: errors === 0 && p(.95) < 100 }));
+          }
+          const unauthorized = await read("/api/me");
+          const metrics = await read("/api/healthz/metrics");
+          console.log("Authorization baseline:", { accountRoute: unauthorized.status, protectedMetrics: metrics.status, hsts: !!warm.headers?.get("strict-transport-security"), csp: !!warm.headers?.get("content-security-policy"), nosniff: warm.headers?.get("x-content-type-options") === "nosniff" });
+          JS

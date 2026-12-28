@@ -65,7 +65,7 @@ for (const key of [
   if (!new RegExp(`- key: ${key}(?:\\n|\\r\\n)`).test(render)) errors.push(`render.yaml: missing ${key}`);
 }
 if (!/pnpm install --frozen-lockfile/.test(render)) errors.push("render.yaml: build must use the frozen lockfile");
-if (!/startCommand: pnpm env:validate -- --process && pnpm db:migrate && pnpm --filter @workspace\/api-server start/.test(render)) errors.push("render.yaml: environment-validation/migration/start command is not the certified sequence");
+if (!/startCommand: node scripts\/tools\/validate-environment\.mjs --process && pnpm db:migrate && pnpm --filter @workspace\/api-server start/.test(render)) errors.push("render.yaml: environment-validation/migration/start command is not the certified sequence");
 if (!/healthCheckPath: \/api\/healthz\/deep/.test(render)) errors.push("render.yaml: deep production readiness health check is required");
 
 const rootEas = JSON.parse(read("eas.json"));

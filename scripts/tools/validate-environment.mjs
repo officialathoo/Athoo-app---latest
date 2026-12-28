@@ -2,8 +2,16 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
-const useProcessEnvironment = process.argv[2] === "--process";
-const envPath = useProcessEnvironment ? "process.env" : path.resolve(process.argv[2] || ".env");
+// pnpm may retain a leading argument separator; accept the separator, not a
+// fictitious file named "--". Reject ambiguous modes rather than guessing.
+const args = process.argv.slice(2);
+if (args[0] === "--") args.shift();
+if (args.length > 1 || (args[0]?.startsWith("-") && args[0] !== "--process")) {
+  console.error("Usage: validate-environment.mjs [--process | environment-file]");
+  process.exit(1);
+}
+const useProcessEnvironment = args[0] === "--process";
+const envPath = useProcessEnvironment ? "process.env" : path.resolve(args[0] || ".env");
 const values = new Map();
 const duplicates = new Set();
 if (useProcessEnvironment) {
@@ -16,7 +24,7 @@ if (useProcessEnvironment) {
     const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
     const match = line.match(/^([A-Z][A-Z0-9_]*)=(.*)$/);
-    if (!match) throw new Error(`Invalid environment line ${index + 1}: ${raw}`);
+    if (!match) throw new Error(`Invalid environment line ${index + 1}: expected KEY=VALUE`);
     if (values.has(match[1])) duplicates.add(match[1]);
     values.set(match[1], match[2].trim().replace(/^['"]|['"]$/g, ""));
   }
@@ -141,6 +149,21 @@ if (!new Set(["memory", "disabled"]).has(cacheProvider)) {
   errors.push("CACHE_PROVIDER must be memory or disabled; redis remains reserved until the shared adapter migration is complete");
 }
 if (cacheProvider === "memory") warnings.push("CACHE_PROVIDER=memory is certified for one API instance only");
+const categoryCacheProvider = values.get("PUBLIC_CATEGORY_CACHE_PROVIDER") || "inherit";
+if (!["inherit", "redis"].includes(categoryCacheProvider)) errors.push("PUBLIC_CATEGORY_CACHE_PROVIDER must be inherit or redis");
+if (categoryCacheProvider === "redis") {
+  try {
+    const url = new URL(values.get("PUBLIC_CATEGORY_REDIS_URL") || "");
+    if (url.protocol !== "rediss:" || !url.hostname) throw new Error("TLS required");
+  } catch { errors.push("PUBLIC_CATEGORY_REDIS_URL must use rediss://"); }
+  const key = values.get("PUBLIC_CATEGORY_REDIS_HMAC_KEY") || "";
+  if (Buffer.byteLength(key) < 32 || /CHANGE_ME|REPLACE_WITH|example|password/i.test(key)) {
+    errors.push("PUBLIC_CATEGORY_REDIS_HMAC_KEY must be a dedicated non-placeholder secret of at least 32 bytes");
+  }
+  if (!/^[a-z0-9_-]{1,48}$/.test((values.get("DEPLOYMENT_ENVIRONMENT") || values.get("NODE_ENV") || "").toLowerCase())) {
+    errors.push("Public Redis cache requires a valid deployment environment namespace");
+  }
+}
 const rateLimitStore = values.get("RATE_LIMIT_STORE") || "memory";
 if (rateLimitStore !== "memory" && rateLimitStore !== "redis") errors.push("RATE_LIMIT_STORE must be memory or redis");
 const globalLimitAlgorithm = values.get("RATE_LIMIT_GLOBAL_ALGORITHM") || "fixed-window";
