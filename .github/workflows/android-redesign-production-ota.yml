@@ -29,8 +29,8 @@ jobs:
       EXPECTED_API_COMMIT: 17f3f7162191ecd20a8929faecf338cf90a1fb2a
       PREVIOUS_OTA_SOURCE_COMMIT: 550aae37b42157f74d8b3bc12ed5e55a28b692be
       AUDITED_MOBILE_COMMIT: 3657ef1c135c945db987769fcf59275378a703bd
-      PREVIOUS_UPDATE_ID: 01a2bc36-da67-768e-bab7-0596c66d54e3
-      PREVIOUS_UPDATE_GROUP: fa6026f7-2277-42c0-8ef0-676b8cf2b4cf
+      PREVIOUS_UPDATE_ID: 01a2bc39-d986-7882-bb01-e0537ba6012e
+      PREVIOUS_UPDATE_GROUP: 41be9f3c-ff6d-4d1d-8440-e38b289beb57
       EXPO_PUBLIC_API_BASE_URL: https://athoo-api.onrender.com
       API_BASE_URL: https://athoo-api.onrender.com
       EXPO_NO_TELEMETRY: "1"
@@ -52,7 +52,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "$PREVIOUS_OTA_SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^)" = "365bc3d4eb40cefa5a0dcca305b4b768f0676a28"
+          test "$(git rev-parse HEAD^^)" = "$PREVIOUS_OTA_SOURCE_COMMIT"
+          git diff --exit-code HEAD^ HEAD -- . ':(exclude).github/workflows/android-redesign-production-ota.yml'
           diff -u <(printf '%s\n' '.github/workflows/android-redesign-production-ota.yml' 'api-server/test/mobile-operation-gate.test.ts' 'api-server/test/mobile-subscription-mutation.test.ts' 'athoo-app/components/screens/SubscriptionScreen.tsx' 'athoo-app/services/operationGate.ts') <(git diff --name-only "$PREVIOUS_OTA_SOURCE_COMMIT" HEAD)
           git diff --exit-code "$AUDITED_MOBILE_COMMIT" HEAD -- athoo-app
           git diff --exit-code "$PREVIOUS_OTA_SOURCE_COMMIT" HEAD -- athoo-app/package.json athoo-app/app.config.js pnpm-lock.yaml athoo-app/plugins athoo-app/android athoo-app/ios patches eas.json athoo-app/eas.json
@@ -128,6 +130,11 @@ jobs:
               raise SystemExit("Existing production Android OTA manifest does not match the installed runtime")
           if manifest["id"].replace("-", "").lower() != os.environ["PREVIOUS_UPDATE_ID"].replace("-", "").lower():
               raise SystemExit("Production channel changed since the reviewed OTA; do not overwrite it")
+          release = manifest.get("extra", {}).get("expoClient", {}).get("extra", {}).get("RELEASE_IDENTITY", {})
+          if (manifest.get("metadata", {}).get("updateGroup") != os.environ["PREVIOUS_UPDATE_GROUP"]
+              or release.get("commitSha") != os.environ["PREVIOUS_OTA_SOURCE_COMMIT"]
+              or release.get("version") != "2.2.0" or release.get("environment") != "production"):
+              raise SystemExit("Existing production OTA group or source identity mismatch")
           print("Verified previous production Android runtime and update:", manifest["id"])
           PY
       - name: Verify the exact previous group is an eligible rollback target
