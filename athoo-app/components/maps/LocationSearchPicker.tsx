@@ -20,6 +20,7 @@ import { getFastForegroundLocation } from "@/services/location";
 import { resolveLocationAddress, searchAddress, type PlaceSuggestion } from "@/services/maps";
 
 import { createLatestOperation } from "@/services/operationGate";
+import { validCoordinatePair } from "@/services/addressDetails";
 
 const RECENTS_KEY = "athoo:recent-locations:v2";
 const MAX_RECENTS = 6;
@@ -68,19 +69,13 @@ type Props = {
 
 type RecentLocation = LocationSelection & { selectedAt: number };
 
-function validCoordinate(latitude: unknown, longitude: unknown): boolean {
-  const lat = Number(latitude);
-  const lng = Number(longitude);
-  return Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
-}
-
 async function readRecents(): Promise<RecentLocation[]> {
   try {
     const raw = await AsyncStorage.getItem(RECENTS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as RecentLocation[];
     return Array.isArray(parsed)
-      ? parsed.filter((item) => validCoordinate(item.latitude, item.longitude) && typeof item.address === "string").slice(0, MAX_RECENTS)
+      ? parsed.filter((item) => validCoordinatePair(item.latitude, item.longitude) && typeof item.address === "string").slice(0, MAX_RECENTS)
       : [];
   } catch {
     return [];
@@ -182,7 +177,7 @@ export function LocationSearchPicker({
   }, [bias, query, tr, visible, searchOperation]);
 
   const savedOptions = useMemo(
-    () => savedLocations.filter((item) => validCoordinate(item.latitude, item.longitude)).slice(0, 8),
+    () => savedLocations.filter((item) => validCoordinatePair(item.latitude, item.longitude)).slice(0, 8),
     [savedLocations],
   );
 

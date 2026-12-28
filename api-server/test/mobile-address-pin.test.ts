@@ -1,3 +1,4 @@
+import { validCoordinatePair } from "../../athoo-app/services/addressDetails.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chooseDetailedAddress, hasUsableStreetDetail, isCoordinateAddress } from "../../athoo-app/services/addressDetails.ts";
@@ -42,4 +43,14 @@ test("selected pin sits above nearby provider and current GPS markers and its ti
     assert.equal(pin.left + pin.width / 2, 180);
     assert.equal(pin.top + pin.height, 110);
   }
+});
+
+test("legacy null, blank, boolean and malformed coordinates cannot become map pins", () => {
+  for (const invalid of [null, undefined, "", " ", false, true, NaN, Infinity, [], {}, "0x10", "invalid", 91]) {
+    assert.equal(validCoordinatePair(invalid, 73.1), false);
+  }
+  assert.equal(validCoordinatePair(33.7, 181), false);
+  assert.equal(validCoordinatePair(33.7, 73.1), true);
+  assert.equal(validCoordinatePair("33.7", "73.1"), true);
+  assert.equal(validCoordinatePair(0, 0), true);
 });

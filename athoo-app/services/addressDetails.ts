@@ -104,3 +104,14 @@ export function chooseDetailedAddress(
   const label = best.score > 0 && best.label ? best.label : `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
   return { label, hasStreetDetail: best.score >= 3, city: city || undefined, area: area || undefined, province: province || undefined, countryCode, postcode: postcode || undefined };
 }
+
+
+// The API can return legacy nullable coordinates. Null, booleans and blank
+// strings must never be coerced into a real pin at latitude/longitude zero.
+export function validCoordinatePair(latitude: unknown, longitude: unknown): boolean {
+  const numeric = (value: unknown) => typeof value === "number" ||
+    (typeof value === "string" && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim()));
+  if (!numeric(latitude) || !numeric(longitude)) return false;
+  const lat = Number(latitude), lng = Number(longitude);
+  return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+}

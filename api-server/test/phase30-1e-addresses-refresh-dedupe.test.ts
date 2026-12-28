@@ -47,3 +47,12 @@ test("Phase 30.1E preserves addresses loading, error and mutation behavior", () 
   assert.match(screen, /ActivityIndicator/);
   assert.match(screen, /Retry/);
 });
+test("address mutations share a synchronous gate and stale loads cannot replace their list", () => {
+  const screen = read("athoo-app/app/(customer)/addresses.tsx");
+  assert.match(screen, /mutationGate\.acquire\(\)/);
+  assert.match(screen, /beginMutation\("save"\)/);
+  assert.match(screen, /beginMutation\(`delete:\$\{id\}`\)/);
+  assert.match(screen, /beginMutation\(`default:\$\{id\}`\)/);
+  assert.match(screen, /version !== mutationVersion\.current\) return/);
+  assert.match(screen, /disabled=\{busy \|\| resolving \|\| loading\}/);
+});
