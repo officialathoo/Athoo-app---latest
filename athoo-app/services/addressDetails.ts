@@ -1,0 +1,106 @@
+// Device geocoders and server adapters have different result shapes. Keep the
+// confirmed coordinates untouched, preserve actual address components, and
+// never synthesize a house number or landmark that neither source returned.
+export type DeviceAddress = {
+  name?: string | null;
+  streetNumber?: string | null;
+  street?: string | null;
+  district?: string | null;
+  city?: string | null;
+  subregion?: string | null;
+  region?: string | null;
+  postalCode?: string | null;
+  isoCountryCode?: string | null;
+  formattedAddress?: string | null;
+};
+
+export type ResolvedAddress = {
+  label: string;
+  hasStreetDetail: boolean;
+  city?: string;
+  area?: string;
+  province?: string;
+  countryCode?: string;
+  postcode?: string;
+};
+
+const coordinatesOnly = /^[-+]?\d+(?:\.\d+)?,\s*[-+]?\d+(?:\.\d+)?$/;
+const streetPattern = /\b(?:street|st|road|rd|avenue|ave|lane|gali|gully|highway|boulevard|marg|shaheed|street\s*no)\b/i;
+const localityPattern = /\b(?:sector|block|phase|town|colony|mohalla|housing|village|markaz|chowk|baza[ar]+)\b/i;
+const buildingPattern = /\b(?:house|plot|flat|building|shop|apartment|unit|floor)\s*(?:no\.?\s*|#\s*)?[A-Z0-9]*\d/i;
+const landmarkPattern = /\b(?:plaza|mall|market|school|mosque|masjid|hospital|park|centre|center|landmark|near|opposite)\b/i;
+
+function clean(value: unknown): string {
+  return typeof value === "string" ? value.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 400) : "";
+}
+
+function key(value: string): string {
+  return value.toLocaleLowerCase().replace(/[\s,.;]+/g, " ").trim();
+}
+
+function uniqueParts(values: string[]): string[] {
+  const seen = new Set<string>();
+  return values.filter(value => {
+    const id = key(value);
+    if (!id || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+function textualPrecision(label: string): number {
+  if (!label || coordinatesOnly.test(label)) return 0;
+  // A numbered street is not a house number. Only rank an explicit building
+  // number or a number preceding a named street as house-level evidence.
+  if (buildingPattern.test(label) || /^\d+[A-Z]?\s+[^,]*\b(?:street|road|lane|avenue|gali)\b/i.test(label)) return 4;
+  if (streetPattern.test(label)) return 3;
+  if (landmarkPattern.test(label) || /گلی|سڑک|مسجد|اسکول|بازار/.test(label)) return 3;
+  if (localityPattern.test(label) || /سیکٹر|محلہ|گاؤں/.test(label)) return 2;
+  return 1;
+}
+
+export function hasUsableStreetDetail(label: string): boolean {
+  return textualPrecision(clean(label)) >= 3;
+}
+
+export function isCoordinateAddress(label: string): boolean {
+  return coordinatesOnly.test(clean(label));
+}
+
+export function chooseDetailedAddress(
+  serverAddress: string | null | undefined,
+  deviceAddress: DeviceAddress | null | undefined,
+  latitude: number,
+  longitude: number,
+): ResolvedAddress {
+  const g = deviceAddress || {};
+  const city = clean(g.city) || clean(g.subregion) || clean(g.region);
+  const province = clean(g.region);
+  const street = clean(g.street);
+  const number = clean(g.streetNumber);
+  const name = clean(g.name);
+  const district = clean(g.district);
+  const subregion = clean(g.subregion);
+  const area = [district, subregion, name, street].find(part => part && key(part) !== key(city) && key(part) !== key(province)) || district || subregion || name || street;
+  const countryCode = /^[A-Za-z]{2}$/.test(clean(g.isoCountryCode)) ? clean(g.isoCountryCode).toUpperCase() : undefined;
+  const postcode = clean(g.postalCode);
+  const numberAlreadyIncluded = number && (key(street) === key(number) || key(street).startsWith(key(number) + " "));
+  const streetLine = street ? (number && !numberAlreadyIncluded ? number + " " + street : street) : number;
+  const distinctName = name && ![streetLine, street, number, district, subregion, city, province, postcode].some(part => part && key(part) === key(name)) ? name : "";
+  const structured = uniqueParts([streetLine, distinctName, district, subregion, city, province, postcode]).join(", ");
+  const formatted = clean(g.formattedAddress);
+  const structuredScore = street && number ? 4 : street || distinctName ? 3 : Math.max(area && key(area) !== key(city) ? 2 : 0, textualPrecision(structured));
+  const formattedScore = textualPrecision(formatted);
+  // Prefer structured building/street data if a platform's formatted label
+  // omitted it. Otherwise retain the richer formatted address as returned.
+  const chosenDevice = formattedScore > structuredScore || (formattedScore === structuredScore && formattedScore >= 3 && formatted.length > structured.length && (!number || formatted.includes(number)) && (!street || key(formatted).includes(key(street))))
+    ? { label: formatted, score: formattedScore }
+    : { label: structured || formatted, score: structured ? structuredScore : formattedScore };
+  const server = clean(serverAddress);
+  const serverScore = textualPrecision(server);
+  const best = serverScore > chosenDevice.score || (serverScore === chosenDevice.score && (!chosenDevice.label || (serverScore <= 2 && server.length > chosenDevice.label.length && key(server).includes(key(chosenDevice.label)))))
+    ? { label: server, score: serverScore }
+    : chosenDevice;
+  const label = best.score > 0 && best.label ? best.label : `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+  return { label, hasStreetDetail: best.score >= 3, city: city || undefined, area: area || undefined, province: province || undefined, countryCode, postcode: postcode || undefined };
+}

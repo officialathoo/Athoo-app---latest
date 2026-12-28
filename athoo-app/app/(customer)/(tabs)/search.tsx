@@ -24,6 +24,8 @@ import {
   AppState,
 } from "react-native";
 import { PrivateImage } from "@/services/storage";
+import { isCoordinateAddress } from "@/services/addressDetails";
+import { createLatestOperation } from "@/services/operationGate";
 import { getProviderRouteMetricsBatch, reverseGeocode } from "@/services/maps";
 import { openExternalDirections } from "@/services/externalMaps";
 import { getFastForegroundLocation } from "@/services/location";
@@ -129,6 +131,9 @@ export default function SearchScreen() {
   const [pickedAddress, setPickedAddress] = useState("");
   const [pickedLocationSource, setPickedLocationSource] = useState<LocationSelection["source"] | null>(null);
   const [resolvingAddress, setResolvingAddress] = useState(false);
+  const addressOperation = useRef(createLatestOperation()).current;
+  const [mapFocusTarget, setMapFocusTarget] = useState<"location" | "provider">("location");
+  useEffect(() => () => addressOperation.cancel(), [addressOperation]);
   const [locationPickerVisible, setLocationPickerVisible] = useState(false);
   const [savedLocations, setSavedLocations] = useState<SavedLocationOption[]>([]);
 
@@ -196,7 +201,9 @@ export default function SearchScreen() {
   const handleLocateMe = async (notifyOnFailure = false) => {
     if (Platform.OS === "web" || locating) return;
 
+    const operation = addressOperation.begin();
     setLocating(true);
+    setResolvingAddress(false);
     setLocationError("");
     try {
       const result = await getFastForegroundLocation({
@@ -212,6 +219,7 @@ export default function SearchScreen() {
         rationaleBody: tr("Athoo uses your precise live location to show nearby providers and choose the correct service address."),
       });
 
+      if (!operation.isCurrent()) return;
       if (!result.location) {
         setUserLat(undefined);
         setUserLng(undefined);
@@ -228,6 +236,7 @@ export default function SearchScreen() {
         return;
       }
 
+      setMapFocusTarget("location");
       setLocationAccuracyMeters(result.location.accuracy);
       setLiveGpsCoordinate({
         latitude: result.location.latitude,
@@ -237,19 +246,21 @@ export default function SearchScreen() {
       setUserLng(result.location.longitude);
       setPickedLocation({ latitude: result.location.latitude, longitude: result.location.longitude });
       setPickedLocationSource("current");
-      const resolved = await resolveAddressFromCoords(result.location.latitude, result.location.longitude);
-      if (!resolved) {
+      const resolved = await resolveAddressFromCoords(result.location.latitude, result.location.longitude, operation);
+      if (!operation.isCurrent()) return;
+      if (!resolved || isCoordinateAddress(resolved)) {
         const message = tr("GPS was found, but the street address could not be resolved. Confirm the pin before continuing.");
         setLocationError(message);
         if (notifyOnFailure) showError(tr("Address not resolved"), message);
       }
     } catch {
+      if (!operation.isCurrent()) return;
       setLocationAccuracyMeters(null);
       const message = tr("Athoo could not obtain your live location. Check GPS and Precise Location, or choose the address manually.");
       setLocationError(message);
       if (notifyOnFailure) showError(tr("Location unavailable"), message);
     } finally {
-      setLocating(false);
+      if (operation.isCurrent()) setLocating(false);
     }
   };  useFocusEffect(
     useCallback(() => {
@@ -486,6 +497,7 @@ export default function SearchScreen() {
   const focusProvider = (provider: ExtendedProvider) => {
     // Selecting a worker moves only the map camera. It must never replace the
     // customer's service address with the provider's profile coordinates.
+    setMapFocusTarget("provider");
     setSelectedProvider(provider);
   };
 
@@ -505,7 +517,7 @@ export default function SearchScreen() {
   );
 
   const mapFocusCoordinate = useMemo<AthooMapCoordinate | null>(() => {
-    if (selectedProvider && isValidMapCoord(selectedProvider.latitude, selectedProvider.longitude)) {
+    if (mapFocusTarget === "provider" && selectedProvider && isValidMapCoord(selectedProvider.latitude, selectedProvider.longitude)) {
       return {
         latitude: selectedProvider.latitude!,
         longitude: selectedProvider.longitude!,
@@ -518,6 +530,7 @@ export default function SearchScreen() {
     return null;
   }, [
     pickedLocation,
+    mapFocusTarget,
     selectedProvider?.id,
     selectedProvider?.latitude,
     selectedProvider?.longitude,
@@ -526,20 +539,22 @@ export default function SearchScreen() {
   ]);
 
   const resolveAddressFromCoords = async (
-    latitude: number,
-    longitude: number
-  ): Promise<string> => {
+    latitude: number, longitude: number, operation = addressOperation.begin(),
+  ): Promise<string | null> => {
+    setPickedAddress("");
+    setResolvingAddress(true);
     try {
-      setResolvingAddress(true);
-      const resolved = (await reverseGeocode(latitude, longitude)) || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+      const resolved = (await reverseGeocode(latitude, longitude, operation.signal)) || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+      if (!operation.isCurrent()) return null;
       setPickedAddress(resolved);
       return resolved;
     } catch {
+      if (!operation.isCurrent()) return null;
       const fallback = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
       setPickedAddress(fallback);
       return fallback;
     } finally {
-      setResolvingAddress(false);
+      if (operation.isCurrent()) setResolvingAddress(false);
     }
   };
 
@@ -561,16 +576,23 @@ export default function SearchScreen() {
   };
 
   const handleCoordinateChange = async (latitude: number, longitude: number) => {
+    const operation = addressOperation.begin();
+    setLocating(false);
+    setMapFocusTarget("location");
     setLocationAccuracyMeters(null);
     setPickedLocationSource("map");
     setPickedLocation({ latitude, longitude });
     setUserLat(latitude);
     setUserLng(longitude);
-    const resolvedAddress = await resolveAddressFromCoords(latitude, longitude);
-    if (providerId) navigateBackToBooking(latitude, longitude, resolvedAddress);
+    const resolvedAddress = await resolveAddressFromCoords(latitude, longitude, operation);
+    if (providerId && resolvedAddress && operation.isCurrent()) navigateBackToBooking(latitude, longitude, resolvedAddress);
   };
 
   const applyLocationSelection = (selection: LocationSelection) => {
+    addressOperation.cancel();
+    setLocating(false);
+    setResolvingAddress(false);
+    setMapFocusTarget("location");
     setLocationAccuracyMeters(selection.accuracy ?? null);
     setPickedLocationSource(selection.source);
     if (selection.source === "current") {
@@ -596,6 +618,7 @@ export default function SearchScreen() {
 
   const bookSelectedProvider = () => {
     if (!selectedProvider) return;
+    if (resolvingAddress) { showError(tr("Address updating"), tr("Please wait until the pin address is ready.")); return; }
 
     router.replace({
       pathname: "/(customer)/book-service",
@@ -610,7 +633,7 @@ export default function SearchScreen() {
   };
 
   const usePickedAddressOnly = () => {
-    if (!pickedLocation || !pickedAddress) return;
+    if (!pickedLocation || !pickedAddress || resolvingAddress) return;
 
     router.replace({
       pathname: "/(customer)/book-service",
@@ -878,7 +901,7 @@ export default function SearchScreen() {
             <View style={styles.pickedAddressBar}>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.pickedAddressLabel, localizedText]}>{tr("Selected Address")}</Text>
-                <Text style={styles.pickedAddressText} numberOfLines={2}>
+                <Text style={styles.pickedAddressText} numberOfLines={4}>
                   {resolvingAddress ? tr("Getting address...") : pickedAddress || tr("Picked from map")}
                 </Text>
               </View>

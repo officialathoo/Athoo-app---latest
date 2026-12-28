@@ -8,6 +8,7 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
+import { LocationPin } from "./LocationPin";
 import { Icon } from "@/components/ui/Icon";
 import { OpenStreetMapPreview, type OpenMapMarker } from "@/components/maps/OpenStreetMapPreview";
 import { useSettings } from "@/context/SettingsContext";
@@ -175,6 +176,8 @@ export function AthooInteractiveMap({
   const { settings } = useSettings();
   const { height: windowHeight } = useWindowDimensions();
   const cameraRef = useRef<any>(null);
+  const selectedPinRef = useRef<any>(null);
+  const userPinRef = useRef<any>(null);
   const mapSettings = settings.map;
   const tileUrl = String(mapSettings.tileUrl || "").trim();
   const attribution = String(mapSettings.attribution || "© OpenStreetMap contributors").trim();
@@ -234,6 +237,17 @@ export function AthooInteractiveMap({
     }, 120);
     return () => clearTimeout(timer);
   }, [NativeMapLibre, cameraSignature]);
+
+  // MapLibre snapshots annotation children into a bitmap on Android. Refresh
+  // after the pin view has laid out so it is visible even on the older APK.
+  useEffect(() => {
+    if (Platform.OS !== "android" || !NativeMapLibre) return;
+    const timer = setTimeout(() => {
+      selectedPinRef.current?.refresh?.();
+      userPinRef.current?.refresh?.();
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [NativeMapLibre, selectedCoordinate?.latitude, selectedCoordinate?.longitude, userCoordinate?.latitude, userCoordinate?.longitude, theme.colors.danger, theme.colors.primary]);
 
   const moveCameraTo = (coordinate: AthooMapCoordinate, zoom = 16) => {
     cameraRef.current?.easeTo({
@@ -390,11 +404,9 @@ export function AthooInteractiveMap({
           </GeoJSONSource>
         ) : null}
 
-        {validCoordinate(userCoordinate) ? (
-          <ViewAnnotation id="athoo-live-user" lngLat={[userCoordinate.longitude, userCoordinate.latitude]} anchor="center">
-            <View style={[styles.userPulse, { borderColor: theme.colors.surface }]}>
-              <View style={[styles.userDot, { backgroundColor: theme.colors.secondary }]} />
-            </View>
+        {validCoordinate(userCoordinate) && (!validCoordinate(selectedCoordinate) || userCoordinate.latitude !== selectedCoordinate.latitude || userCoordinate.longitude !== selectedCoordinate.longitude) ? (
+          <ViewAnnotation ref={userPinRef} id="athoo-live-user" lngLat={[userCoordinate.longitude, userCoordinate.latitude]} anchor="bottom">
+            <LocationPin color={theme.colors.primary} width={29} height={37} />
           </ViewAnnotation>
         ) : null}
 
@@ -428,6 +440,7 @@ export function AthooInteractiveMap({
 
         {validCoordinate(selectedCoordinate) ? (
           <ViewAnnotation
+            ref={selectedPinRef}
             id="athoo-selected-location"
             title="Selected service location"
             lngLat={[selectedCoordinate.longitude, selectedCoordinate.latitude]}
@@ -435,9 +448,7 @@ export function AthooInteractiveMap({
             draggable={editable}
             onDragEnd={handleDragEnd}
           >
-            <View style={[styles.selectedMarker, { backgroundColor: theme.colors.danger, borderColor: theme.colors.surface }]}>
-              <Icon name="map-pin" size={18} color={theme.colors.onBrand} />
-            </View>
+            <LocationPin color={theme.colors.danger} />
           </ViewAnnotation>
         ) : null}
       </Map>
@@ -521,19 +532,6 @@ function createStyles(theme: AthooTheme) {
       shadowOffset: { width: 0, height: 3 },
       elevation: 5,
     },
-    selectedMarker: {
-      width: 38,
-      height: 38,
-      borderRadius: 19,
-      borderWidth: 3,
-      alignItems: "center",
-      justifyContent: "center",
-      shadowColor: theme.colors.text,
-      shadowOpacity: 0.24,
-      shadowRadius: 5,
-      shadowOffset: { width: 0, height: 3 },
-      elevation: 7,
-    },
     providerMarker: {
       width: 31,
       height: 31,
@@ -546,20 +544,6 @@ function createStyles(theme: AthooTheme) {
       shadowRadius: 4,
       shadowOffset: { width: 0, height: 2 },
       elevation: 5,
-    },
-    userPulse: {
-      width: 25,
-      height: 25,
-      borderRadius: 13,
-      borderWidth: 3,
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: theme.colors.infoSoft,
-    },
-    userDot: {
-      width: 10,
-      height: 10,
-      borderRadius: 5,
     },
     editHint: {
       position: "absolute",

@@ -6,7 +6,6 @@ import { LinearGradient } from "expo-linear-gradient";
 import { router, useLocalSearchParams } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { pickFromCamera, pickFromGallery } from "@/utils/mediaPicker";
-import * as Location from "expo-location";
 import React, { useEffect, useRef, useState , useMemo} from "react";
 import {
   ActivityIndicator,
@@ -31,7 +30,9 @@ import { api } from "@/services/api";
 import { uploadPickedImage, type UploadProgress } from "@/services/storage";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
-import { reverseGeocode } from "@/services/maps";
+import { createLatestOperation } from "@/services/operationGate";
+import { hasUsableStreetDetail, isCoordinateAddress, type ResolvedAddress } from "@/services/addressDetails";
+import { resolveLocationAddress } from "@/services/maps";
 import { LocationSearchPicker, type LocationSelection } from "@/components/maps/LocationSearchPicker";
 import { getFastForegroundLocation } from "@/services/location";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -214,6 +215,8 @@ export default function BookServiceScreen() {
   const [travelCharge, setTravelCharge] = useState("500");
   const [manualDetails, setManualDetails] = useState("");
   const [reversingGeo, setReversingGeo] = useState(false);
+  const addressOperation = useRef(createLatestOperation()).current;
+  useEffect(() => () => addressOperation.cancel(), [addressOperation]);
   const [gpsAccuracyText, setGpsAccuracyText] = useState("");
 
   const [promoCode, setPromoCode] = useState("");
@@ -232,34 +235,22 @@ export default function BookServiceScreen() {
     expansionQueued: boolean;
   } | null>(null);
 
-  const resolveLocationMeta = async (
-    latitude: number,
-    longitude: number,
-    source: "search" | "current" | "saved" | "recent" | "map" | "pin" | "repeat_booking",
-    accuracy?: number | null,
-  ) => {
-    try {
-      const results = await Location.reverseGeocodeAsync({ latitude, longitude });
-      const place = results[0];
-      const city = place?.city || place?.subregion || place?.region || "";
-      const area = place?.district || place?.subregion || place?.name || place?.street || "";
-      const countryCode = place?.isoCountryCode?.trim().toUpperCase() || "";
-      if (!city.trim() || !area.trim() || !countryCode) return null;
-      return {
-        city: city.trim(),
-        area: area.trim(),
-        province: place?.region?.trim() || undefined,
-        countryCode,
-        source,
-        accuracy: accuracy ?? null,
-        confirmedAt: new Date().toISOString(),
-      };
-    } catch {
-      return null;
-    }
+  type LocationSource = "search" | "current" | "saved" | "recent" | "map" | "pin" | "repeat_booking";
+  const locationMetaFromDetails = (details: ResolvedAddress, source: LocationSource, accuracy?: number | null) =>
+    details.city && details.area && details.countryCode ? {
+      city: details.city, area: details.area, province: details.province, countryCode: details.countryCode,
+      source, accuracy: accuracy ?? null, confirmedAt: new Date().toISOString(),
+    } : null;
+  const resolveLocationMeta = async (latitude: number, longitude: number, source: LocationSource, accuracy?: number | null, signal?: AbortSignal) => {
+    try { return locationMetaFromDetails(await resolveLocationAddress(latitude, longitude, signal), source, accuracy); }
+    catch { return null; }
   };
 
   const applyLocationSelection = async (selection: LocationSelection) => {
+    const operation = addressOperation.begin();
+    setLoadingAddress(false);
+    setReversingGeo(true);
+    setLocationMeta(null);
     setAddress(selection.address);
     setUserLocation({ latitude: selection.latitude, longitude: selection.longitude });
     const supplied = selection.city?.trim() && selection.area?.trim() && selection.countryCode?.trim()
@@ -272,7 +263,10 @@ export default function BookServiceScreen() {
           accuracy: selection.accuracy ?? null,
           confirmedAt: selection.confirmedAt || new Date().toISOString(),
         }
-      : await resolveLocationMeta(selection.latitude, selection.longitude, selection.source, selection.accuracy);
+      : await resolveLocationMeta(selection.latitude, selection.longitude, selection.source, selection.accuracy, operation.signal);
+    if (!operation.isCurrent()) return;
+    setReversingGeo(false);
+    operation.cancel();
     setLocationMeta(supplied);
     if (!supplied) {
       showError("Confirm service area", "Athoo could not confirm the city and area for this pin. Search the exact address or move the pin slightly and try again.");
@@ -285,6 +279,8 @@ export default function BookServiceScreen() {
   };
 
   const detectCurrentLocation = async () => {
+    const operation = addressOperation.begin();
+    setReversingGeo(false);
     setLoadingAddress(true);
     setGpsAccuracyText("Acquiring GPS…");
     try {
@@ -298,6 +294,7 @@ export default function BookServiceScreen() {
         rationaleTitle: "Location permission",
         rationaleBody: "ATHOO uses your location to auto-detect your address so the provider can find you.",
       });
+      if (!operation.isCurrent()) return;
       if (!result.location) {
         setGpsAccuracyText("");
         showError("Location Error", "Could not detect your location. Please check GPS or search your address manually.");
@@ -310,122 +307,39 @@ export default function BookServiceScreen() {
       const coords = { latitude: result.location.latitude, longitude: result.location.longitude };
       setUserLocation(coords);
 
-      const [{ label: resolved }, meta] = await Promise.all([
-        smartReverseGeocode(coords.latitude, coords.longitude),
-        resolveLocationMeta(coords.latitude, coords.longitude, "current", result.location.accuracy),
-      ]);
-      setAddress(resolved);
+      setLocationMeta(null);
+      setAddress("");
+      const details = await resolveLocationAddress(coords.latitude, coords.longitude, operation.signal);
+      if (!operation.isCurrent()) return;
+      const meta = locationMetaFromDetails(details, "current", result.location.accuracy);
+      setAddress(details.label);
       setLocationMeta(meta);
       if (!meta) showError("Confirm service area", "We found your GPS pin but could not confirm its city and area. Please search the exact address.");
     } catch {
-      setGpsAccuracyText("");
-      showError("Location Error", "Could not detect your location.");
+      if (operation.isCurrent()) { setGpsAccuracyText(""); showError("Location Error", "Could not detect your location."); }
     } finally {
-      setLoadingAddress(false);
-    }
-  };
-
-  /**
-   * Return true if a geocoded label is too vague to be a usable job address.
-   * Triggers the "please add house/street" prompt.
-   */
-  const isCityOnly = (label: string): boolean => {
-    if (!label) return true;
-    // Raw coordinate strings (e.g. "33.73621, 73.20715")
-    if (/^\d+\.\d+,\s*\d+\.\d+$/.test(label.trim())) return true;
-    if (!label.includes(",")) return true;
-    const parts = label.split(",").map((s) => s.trim()).filter(Boolean);
-    if (parts.length >= 3) return false; // road + area + city = good
-    // All parts identical → city repeated
-    const unique = new Set(parts.map((p) => p.toLowerCase()));
-    if (unique.size === 1) return true;
-    // All parts are admin-area words
-    const adminWords = /territory|province|capital|district|division|region|islamabad|lahore|karachi|rawalpindi|faisalabad|peshawar|quetta/i;
-    if (parts.every((p) => adminWords.test(p))) return true;
-    return false;
-  };
-
-  /**
-   * Reverse geocode with the best source available on the device.
-   *
-   * Priority:
-   *  1. Device OS geocoder — the device geocoder available on the operating system.
-   *     These both have real street/neighbourhood data for Pakistan.
-   *  2. Server Nominatim proxy — fallback when OS geocoder is too vague.
-   *  3. Raw coordinates — last resort; always prompts for manual entry.
-   */
-  const smartReverseGeocode = async (
-    lat: number,
-    lng: number,
-  ): Promise<{ label: string; cityOnly: boolean }> => {
-    // 1. Device OS geocoder — best on-device map data (device)
-    try {
-      const deviceLabel = await deviceReversGeocode(lat, lng);
-      if (deviceLabel && !isCityOnly(deviceLabel)) {
-        return { label: deviceLabel, cityOnly: false };
-      }
-      // Device returned only city; try server Nominatim for more detail
-      const serverLabel = await reverseGeocode(lat, lng);
-      const serverIsCoords = serverLabel ? /^\d+\.\d+/.test(serverLabel.trim()) : true;
-      if (serverLabel && !isCityOnly(serverLabel) && !serverIsCoords) {
-        return { label: serverLabel, cityOnly: false };
-      }
-      // Both sources vague — use device result (cleaner) + flag for manual prompt
-      const best = deviceLabel && !serverIsCoords ? deviceLabel : serverLabel ?? deviceLabel;
-      if (best && !serverIsCoords) return { label: best, cityOnly: true };
-      if (deviceLabel) return { label: deviceLabel, cityOnly: true };
-    } catch { /* fall through */ }
-
-    // 2. Server-only fallback
-    try {
-      const serverLabel = await reverseGeocode(lat, lng);
-      if (serverLabel && !/^\d+\.\d+/.test(serverLabel.trim())) {
-        return { label: serverLabel, cityOnly: isCityOnly(serverLabel) };
-      }
-    } catch { /* fall through */ }
-
-    // 3. Raw coordinates
-    return { label: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, cityOnly: true };
-  };
-
-  /**
-   * Build a clean label from the device's OS geocoder (the device geocoder).
-   * Skips name when it duplicates the city to avoid "Islamabad, Islamabad".
-   */
-  const deviceReversGeocode = async (lat: number, lng: number): Promise<string | null> => {
-    try {
-      const geo = await Location.reverseGeocodeAsync({ latitude: lat, longitude: lng });
-      if (!geo.length) return null;
-      const g = geo[0];
-      const parts: string[] = [];
-      if (g.streetNumber && g.street) parts.push(`${g.streetNumber} ${g.street}`);
-      else if (g.street) parts.push(g.street);
-      // Add name only if it adds info (not just the city repeated)
-      const nameIsCity = g.name && g.city && g.name.trim().toLowerCase() === g.city.trim().toLowerCase();
-      if (g.name && !nameIsCity && !/^\d/.test(g.name) && !parts.includes(g.name)) parts.push(g.name);
-      const area = g.district && g.district !== g.city ? g.district : null;
-      if (area && !parts.includes(area)) parts.push(area);
-      if (g.city && !parts.includes(g.city)) parts.push(g.city);
-      const label = [...new Set(parts.filter(Boolean))].join(", ");
-      return label.length >= 3 ? label : null;
-    } catch {
-      return null;
+      if (operation.isCurrent()) { setLoadingAddress(false); operation.cancel(); }
     }
   };
 
   const onPinDragEnd = async (e: { nativeEvent: { coordinate: { latitude: number; longitude: number } } }) => {
     const { latitude, longitude } = e.nativeEvent.coordinate;
+    const operation = addressOperation.begin();
+    setLoadingAddress(false);
     setUserLocation({ latitude, longitude });
+    setLocationMeta(null);
+    setAddress("");
     setReversingGeo(true);
     try {
-      const [{ label }, meta] = await Promise.all([
-        smartReverseGeocode(latitude, longitude),
-        resolveLocationMeta(latitude, longitude, "pin"),
-      ]);
-      setAddress(label);
-      setLocationMeta(meta);
-    } catch { /* keep old address label */ }
-    finally { setReversingGeo(false); }
+      const details = await resolveLocationAddress(latitude, longitude, operation.signal);
+      if (!operation.isCurrent()) return;
+      setAddress(details.label);
+      setLocationMeta(locationMetaFromDetails(details, "pin"));
+    } catch {
+      if (operation.isCurrent()) setAddress(`${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
+    } finally {
+      if (operation.isCurrent()) { setReversingGeo(false); operation.cancel(); }
+    }
   };
 
   const pickVideo = async (fromCamera: boolean) => {
@@ -457,7 +371,7 @@ export default function BookServiceScreen() {
     return true;
   };
 
-  const addressIsCityOnly = isCityOnly(address) && !manualDetails.trim();
+  const addressIsCityOnly = !hasUsableStreetDetail(address) && !manualDetails.trim();
 
   const validatePromo = async () => {
     const code = promoCode.trim().toUpperCase();
@@ -554,6 +468,7 @@ export default function BookServiceScreen() {
 
   const handleSubmit = async () => {
     if (submitInFlightRef.current || submittedRef.current) return;
+    if (loadingAddress || reversingGeo) { showError("Address updating", "Please wait until the pin address is ready."); return; }
     submitInFlightRef.current = true;
     try {
       if (!user) { showError("Login Required", "Please log in to continue."); return; }
@@ -829,23 +744,20 @@ export default function BookServiceScreen() {
                           key={sa.id}
                           style={[styles.savedChip, isActive && styles.savedChipActive]}
                           onPress={async () => {
+                            addressOperation.cancel();
+                            setLoadingAddress(false);
+                            setReversingGeo(false);
+                            setLocationMeta(null);
+                            setUserLocation(null);
                             setAddress(sa.address);
                             if (sa.latitude != null && sa.longitude != null) {
-                              const latitude = Number(sa.latitude);
-                              const longitude = Number(sa.longitude);
-                              setUserLocation({ latitude, longitude });
-                              const meta = sa.locationCity && sa.locationArea
-                                ? {
-                                    city: sa.locationCity,
-                                    area: sa.locationArea,
-                                    province: sa.locationProvince || undefined,
-                                    countryCode: sa.locationCountryCode || "PK",
-                                    source: "saved" as const,
-                                    accuracy: sa.locationAccuracy ?? null,
-                                    confirmedAt: new Date().toISOString(),
-                                  }
-                                : await resolveLocationMeta(latitude, longitude, "saved", sa.locationAccuracy);
-                              setLocationMeta(meta);
+                              await applyLocationSelection({
+                                latitude: Number(sa.latitude), longitude: Number(sa.longitude),
+                                address: sa.address, source: "saved", city: sa.locationCity || undefined,
+                                area: sa.locationArea || undefined, province: sa.locationProvince || undefined,
+                                countryCode: sa.locationCountryCode || (sa.locationCity && sa.locationArea ? "PK" : undefined),
+                                accuracy: sa.locationAccuracy ?? null,
+                              });
                             }
                           }}
                         >
@@ -869,7 +781,7 @@ export default function BookServiceScreen() {
             >
               <Icon name="search" size={16} color={theme.colors.textMuted} />
               <View style={{ flex: 1 }}>
-                <Text style={[styles.searchInput, !address && { color: theme.colors.textMuted }]} numberOfLines={2}>
+                <Text style={[styles.searchInput, !address && { color: theme.colors.textMuted }]} numberOfLines={3}>
                   {address || "Search street, area, landmark or city..."}
                 </Text>
               </View>
@@ -879,6 +791,9 @@ export default function BookServiceScreen() {
                   accessibilityLabel="Clear selected address"
                   onPress={(event) => {
                     event.stopPropagation();
+                    addressOperation.cancel();
+                    setLoadingAddress(false);
+                    setReversingGeo(false);
                     setAddress("");
                     setUserLocation(null);
                     setLocationMeta(null);
@@ -909,7 +824,7 @@ export default function BookServiceScreen() {
                   <Text style={styles.mapCardTitle}>Confirm Job Location</Text>
                   {reversingGeo && <ActivityIndicator size="small" color={theme.colors.primary} style={{ marginLeft: "auto" }} />}
                 </View>
-                <Text style={styles.mapCardHint}>Drag the pin to fine-tune your exact location</Text>
+                <Text style={styles.mapCardHint}>Tap the map to fine-tune your exact location</Text>
                 <View style={styles.mapWrap}>
                   <AthooMapFallback latitude={userLocation.latitude} longitude={userLocation.longitude} draggable onCoordinateChange={(latitude, longitude) => void onPinDragEnd({ nativeEvent: { coordinate: { latitude, longitude } } })} />
                 </View>
@@ -917,7 +832,7 @@ export default function BookServiceScreen() {
                   <Icon name="check-circle" size={13} color={theme.colors.success} />
                   <View style={{ flex: 1 }}>
                     <Text style={styles.addrLabel}>
-                      {reversingGeo ? "Updating address…" : "Detected address"}
+                      {reversingGeo || loadingAddress ? "Updating address…" : isCoordinateAddress(address) ? "Pinned coordinates" : "Detected address"}
                     </Text>
                     <Text style={styles.addrText}>{address}</Text>
                     <Text style={styles.coordsText}>

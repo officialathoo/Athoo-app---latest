@@ -1,6 +1,5 @@
 import { Icon } from "@/components/ui/Icon";
 import { LinearGradient } from "expo-linear-gradient";
-import * as ExpoLocation from "expo-location";
 import { router, useLocalSearchParams } from "expo-router";
 import React, { useEffect, useMemo, useState } from "react";
 import {
@@ -28,9 +27,8 @@ import { Provider } from "@/data/services";
 import { api } from "@/services/api";
 import { pickFromGallery } from "@/utils/mediaPicker";
 import { uploadPickedImage } from "@/services/storage";
-import { reverseGeocode, searchAddress } from "@/services/maps";
+import { resolveLocationAddress, searchAddress } from "@/services/maps";
 import { getFastForegroundLocation } from "@/services/location";
-import { getDistanceKm } from "@/utils/distance";
 import { useCategories } from "@/context/CategoriesContext";
 import { apiErrorToMessage } from "@/lib/apiError";
 // Helpers
@@ -180,31 +178,13 @@ export default function NegotiateScreen() {
         return;
       }
       const { latitude, longitude, accuracy } = result.location;
-      const [resolved, places] = await Promise.all([
-        reverseGeocode(latitude, longitude),
-        ExpoLocation.reverseGeocodeAsync({ latitude, longitude }).catch(() => []),
-      ]);
-      const place = places[0];
-      let city = (place?.city || place?.subregion || place?.region || "").trim();
-      let area = (place?.district || place?.subregion || place?.name || place?.street || "").trim();
-      let province = place?.region?.trim();
-      let countryCode = place?.isoCountryCode?.trim().toUpperCase() || "";
-      let addressLabel = resolved || [place?.name, place?.street, area, city].filter(Boolean).join(", ");
+      const details = await resolveLocationAddress(latitude, longitude);
+      const city = details.city || "";
+      const area = details.area || "";
+      const province = details.province;
+      const countryCode = details.countryCode || "";
+      const addressLabel = details.label;
 
-      if ((!city || !area || !countryCode) && resolved && !/^[-+]?\d+(?:\.\d+)?,\s*[-+]?\d+(?:\.\d+)?$/.test(resolved)) {
-        const suggestions = await searchAddress(resolved, { latitude, longitude }, 5).catch(() => []);
-        const nearby = suggestions.find((item) =>
-          item.city?.trim() && item.area?.trim() && item.countryCode?.trim()
-          && getDistanceKm(latitude, longitude, item.lat, item.lng) <= 0.25,
-        );
-        if (nearby) {
-          city = nearby.city!.trim();
-          area = nearby.area!.trim();
-          province = nearby.province?.trim();
-          countryCode = nearby.countryCode!.trim().toUpperCase();
-          addressLabel = nearby.label;
-        }
-      }
       if (!city || !area || !countryCode) {
         showError("Confirm service area", "We found your GPS pin but could not confirm its city and area. Search the exact address instead.");
         return;

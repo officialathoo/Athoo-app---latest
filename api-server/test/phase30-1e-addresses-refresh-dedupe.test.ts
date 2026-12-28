@@ -11,7 +11,7 @@ const read = (relative: string) =>
 test("Phase 30.1E deduplicates customer addresses focus refreshes", () => {
   const screen = read("athoo-app/app/(customer)/addresses.tsx");
 
-  assert.match(screen, /useCallback, useMemo, useRef, useState/);
+  assert.match(screen, /useCallback, useEffect, useMemo, useRef, useState/);
   assert.match(
     screen,
     /const ADDRESSES_BACKGROUND_REFRESH_MS = 60_000/,

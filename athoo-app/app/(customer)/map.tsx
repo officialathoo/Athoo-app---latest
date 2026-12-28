@@ -14,10 +14,11 @@ import { api } from "@/services/api";
 import { getFastForegroundLocation } from "@/services/location";
 import { useToast } from "@/context/ToastContext";
 import { openExternalDirections } from "@/services/externalMaps";
+import { createLatestOperation } from "@/services/operationGate";
 import { reverseGeocode } from "@/services/maps";
 import { getDistanceKm } from "@/utils/distance";
 import { router, useLocalSearchParams } from "expo-router";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -57,6 +58,8 @@ export default function CustomerMapScreen() {
   const [pickedLocation, setPickedLocation] = useState<Coordinate | null>(null);
   const [pickedAddress, setPickedAddress] = useState("");
   const [resolving, setResolving] = useState(false);
+  const addressOperation = useRef(createLatestOperation()).current;
+  useEffect(() => () => addressOperation.cancel(), [addressOperation]);
   const [userLocation, setUserLocation] = useState<Coordinate | null>(null);
   const [savedLocations, setSavedLocations] = useState<SavedLocationOption[]>([]);
   const [locationPickerVisible, setLocationPickerVisible] = useState(false);
@@ -167,25 +170,29 @@ export default function CustomerMapScreen() {
   const mapCenter = pickedLocation || userLocation;
 
   const resolveAddress = useCallback(async (latitude: number, longitude: number) => {
+    const operation = addressOperation.begin();
+    setPickedAddress("");
     setResolving(true);
     try {
-      const resolved = await reverseGeocode(latitude, longitude);
-      setPickedAddress(resolved || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
+      const resolved = await reverseGeocode(latitude, longitude, operation.signal);
+      if (operation.isCurrent()) setPickedAddress(resolved || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
     } catch {
-      setPickedAddress(`${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
+      if (operation.isCurrent()) setPickedAddress(`${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
     } finally {
-      setResolving(false);
+      if (operation.isCurrent()) { setResolving(false); operation.cancel(); }
     }
-  }, []);
+  }, [addressOperation]);
 
   const applySelection = useCallback((selection: LocationSelection) => {
+    addressOperation.cancel();
+    setResolving(false);
     const coordinates = { latitude: selection.latitude, longitude: selection.longitude };
     setPickedLocation(coordinates);
     setPickedAddress(selection.address);
-  }, []);
+  }, [addressOperation]);
 
   const handleUsePickedLocation = () => {
-    if (!pickedLocation) return;
+    if (!pickedLocation || resolving) return;
     router.replace({
       pathname: "/(customer)/book-service",
       params: {
@@ -255,7 +262,7 @@ export default function CustomerMapScreen() {
       >
         <Icon name="search" size={19} color={theme.colors.primary} />
         <View style={styles.searchTextWrap}>
-          <Text numberOfLines={1} style={[styles.searchPrimary, { color: pickedAddress ? theme.colors.text : theme.colors.textMuted, textAlign, writingDirection }]}>
+          <Text numberOfLines={3} style={[styles.searchPrimary, { color: pickedAddress ? theme.colors.text : theme.colors.textMuted, textAlign, writingDirection }]}>
             {pickedAddress || tr("Search street, area, landmark or city")}
           </Text>
           {pickedAddress ? (
@@ -273,6 +280,7 @@ export default function CustomerMapScreen() {
           </View>
         ) : (
           <OpenStreetMapPreview
+            height={298}
             latitude={mapCenter?.latitude}
             longitude={mapCenter?.longitude}
             markers={[
@@ -314,10 +322,10 @@ export default function CustomerMapScreen() {
               </Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityState={{ disabled: !pickedLocation }}
-                style={[styles.primaryBtn, { backgroundColor: theme.colors.primary }, !pickedLocation && styles.disabledBtn]}
+                accessibilityState={{ disabled: !pickedLocation || resolving }}
+                style={[styles.primaryBtn, { backgroundColor: theme.colors.primary }, (!pickedLocation || resolving) && styles.disabledBtn]}
                 onPress={handleUsePickedLocation}
-                disabled={!pickedLocation}
+                disabled={!pickedLocation || resolving}
               >
                 <Text style={styles.primaryBtnText}>{tr("Use This Location")}</Text>
               </Pressable>

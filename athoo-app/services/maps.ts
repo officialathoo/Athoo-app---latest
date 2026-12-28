@@ -9,6 +9,9 @@ import { readRoadDirections, UNAVAILABLE_ROAD_ROUTE, type DirectionsResult } fro
  */
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as ExpoLocation from "expo-location";
+import { getDistanceKm } from "@/utils/distance";
+import { chooseDetailedAddress, isCoordinateAddress, type ResolvedAddress } from "./addressDetails";
 import { api } from "./api";
 
 export type AddressPrecision = "building" | "street" | "area" | "city" | "region";
@@ -36,14 +39,14 @@ export interface PlaceCoords {
   formattedAddress: string;
 }
 
-const REVERSE_CACHE_KEY = "athoo:reverse-geocode-cache:v2";
+const REVERSE_CACHE_KEY = "athoo:reverse-geocode-cache:v3";
 const REVERSE_CACHE_MAX = 40;
 const REVERSE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 type ReverseCacheEntry = { key: string; address: string; storedAt: number };
 
 function reverseCacheId(lat: number, lng: number): string {
-  return `${lat.toFixed(4)},${lng.toFixed(4)}`;
+  return `${lat.toFixed(6)},${lng.toFixed(6)}`;
 }
 
 async function readReverseCache(id: string): Promise<string | null> {
@@ -77,6 +80,7 @@ export async function searchAddress(
   bias?: { latitude: number; longitude: number } | null,
   limit = 10,
   signal?: AbortSignal,
+  timeoutMs = 9_000,
 ): Promise<PlaceSuggestion[]> {
   const trimmed = query.replace(/\s+/g, " ").trim();
   if (trimmed.length < 3) return [];
@@ -92,7 +96,7 @@ export async function searchAddress(
           ? { lat: bias.latitude, lng: bias.longitude }
           : {}),
       },
-      timeoutMs: 9_000,
+      timeoutMs,
       signal,
     },
   );
@@ -108,7 +112,7 @@ export async function searchAddress(
     : [];
 }
 
-export async function reverseGeocode(lat: number, lng: number): Promise<string | null> {
+async function reverseServerAddress(lat: number, lng: number, signal?: AbortSignal): Promise<string | null> {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
   const cacheId = reverseCacheId(lat, lng);
   const cached = await readReverseCache(cacheId);
@@ -119,9 +123,10 @@ export async function reverseGeocode(lat: number, lng: number): Promise<string |
       auth: true,
       params: { lat, lng },
       timeoutMs: 8_000,
+      signal,
     });
     const address = typeof data.address === "string" ? data.address.trim() : "";
-    if (address) {
+    if (address && !isCoordinateAddress(address)) {
       // Mapbox temporary geocoding results must not be persisted. The backend
       // explicitly marks whether the selected provider permits local caching.
       if (data.cacheable !== false) void writeReverseCache(cacheId, address);
@@ -132,6 +137,65 @@ export async function reverseGeocode(lat: number, lng: number): Promise<string |
   }
 
   return cached;
+}
+
+/** Resolve the most detailed genuine address from existing free sources.
+ * Native geocoding has no new API key or billing requirement. Bound its wait,
+ * and let the existing authenticated API or cached address handle failures.
+ */
+let pendingNativeGeocodes = 0;
+export async function resolveLocationAddress(lat: number, lng: number, signal?: AbortSignal, includeMetadata = true): Promise<ResolvedAddress> {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+    throw new RangeError("Invalid location coordinates");
+  }
+  const device = new Promise<ExpoLocation.LocationGeocodedAddress | undefined>((resolve) => {
+    if (signal?.aborted) { resolve(undefined); return; }
+    let completed = false;
+    const finish = (value?: ExpoLocation.LocationGeocodedAddress) => {
+      if (completed) return;
+      completed = true;
+      clearTimeout(timer);
+      clearTimeout(startTimer);
+      signal?.removeEventListener("abort", onAbort);
+      resolve(value);
+    };
+    const onAbort = () => finish();
+    const timer = setTimeout(onAbort, 5_000);
+    // Rapidly moving a pin must not issue a native request for every old
+    // position. Only two native lookups can be outstanding, since the device
+    // SDK cannot cancel a lookup once it begins.
+    const startTimer = setTimeout(() => {
+      if (signal?.aborted || pendingNativeGeocodes >= 2) { finish(); return; }
+      pendingNativeGeocodes += 1;
+      void Promise.resolve().then(() => ExpoLocation.reverseGeocodeAsync({ latitude: lat, longitude: lng }))
+        .then(results => finish(results[0]), onAbort)
+        .finally(() => { pendingNativeGeocodes -= 1; });
+    }, 150);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+  const [server, address] = await Promise.all([reverseServerAddress(lat, lng, signal), device]);
+  const result = chooseDetailedAddress(server, address, lat, lng);
+  // A nearby search match can supply city/area metadata when the device
+  // lacks those fields. Never move the GPS pin or invent a building address.
+  if (includeMetadata && !signal?.aborted && (!result.city || !result.area || !result.countryCode) && !isCoordinateAddress(result.label)) {
+    try {
+      const matches = await searchAddress(result.label.slice(0, 160), { latitude: lat, longitude: lng }, 5, signal, 4_000);
+      const nearest = matches
+        .filter(item => item.city?.trim() && item.area?.trim() && item.countryCode?.trim())
+        .map(item => ({ item, distance: getDistanceKm(lat, lng, item.lat, item.lng) }))
+        .filter(match => Number.isFinite(match.distance) && match.distance <= 0.25)
+        .sort((a, b) => a.distance - b.distance)[0]?.item;
+      if (nearest) return { ...result, city: result.city || nearest.city, area: result.area || nearest.area, province: result.province || nearest.province, countryCode: result.countryCode || nearest.countryCode, postcode: result.postcode || nearest.postcode };
+    } catch {
+      // Keep the original address and let the existing form validate metadata.
+    }
+  }
+  return result;
+}
+
+export async function reverseGeocode(lat: number, lng: number, signal?: AbortSignal): Promise<string | null> {
+  const result = await resolveLocationAddress(lat, lng, signal, false);
+  return isCoordinateAddress(result.label) ? null : result.label;
 }
 
 

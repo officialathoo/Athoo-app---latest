@@ -1,5 +1,4 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import * as ExpoLocation from "expo-location";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -18,7 +17,7 @@ import { Icon } from "@/components/ui/Icon";
 import { useTheme } from "@/context/ThemeContext";
 import { useLang } from "@/context/LanguageContext";
 import { getFastForegroundLocation } from "@/services/location";
-import { reverseGeocode, searchAddress, type PlaceSuggestion } from "@/services/maps";
+import { resolveLocationAddress, searchAddress, type PlaceSuggestion } from "@/services/maps";
 
 import { createLatestOperation } from "@/services/operationGate";
 
@@ -219,28 +218,23 @@ export function LocationSearchPicker({
         setMessage(tr("We could not get an accurate location. Search for your address or place the pin on the map."));
         return;
       }
-      const [address, deviceResults] = await Promise.all([
-        reverseGeocode(result.location.latitude, result.location.longitude),
-        ExpoLocation.reverseGeocodeAsync({ latitude: result.location.latitude, longitude: result.location.longitude }).catch(() => []),
-      ]);
+      const details = await resolveLocationAddress(result.location.latitude, result.location.longitude, operation.signal);
       if (!operation.isCurrent()) return;
-      const deviceAddress = deviceResults[0];
-      const city = deviceAddress?.city || deviceAddress?.subregion || deviceAddress?.region || undefined;
-      const area = deviceAddress?.district || deviceAddress?.subregion || deviceAddress?.name || deviceAddress?.street || undefined;
-      if (!city || !area) {
+      const { city, area } = details;
+      if (!city || !area || !details.countryCode) {
         setMessage(tr("We found your pin but could not confirm its city and area. Search for the exact address or choose it on the map."));
         return;
       }
       commit({
         latitude: result.location.latitude,
         longitude: result.location.longitude,
-        address: address || [deviceAddress?.name, deviceAddress?.street, area, city].filter(Boolean).join(", "),
-        primary: address || tr("Current location"),
+        address: details.label,
+        primary: details.label,
         city,
         area,
-        province: deviceAddress?.region || undefined,
-        countryCode: deviceAddress?.isoCountryCode?.toUpperCase() || undefined,
-        postcode: deviceAddress?.postalCode || undefined,
+        province: details.province,
+        countryCode: details.countryCode,
+        postcode: details.postcode,
         source: "current",
         accuracy: result.location.accuracy,
       });
@@ -277,8 +271,8 @@ export function LocationSearchPicker({
         <Icon name="map-pin" size={18} color={theme.colors.primary} />
       </View>
       <View style={styles.resultText}>
-        <Text numberOfLines={1} style={[styles.primaryText, { color: theme.colors.text, textAlign, writingDirection }]}>{item.primary}</Text>
-        <Text numberOfLines={2} style={[styles.secondaryText, { color: theme.colors.textSecondary, textAlign, writingDirection }]}>{item.secondary || item.label}</Text>
+        <Text numberOfLines={2} style={[styles.primaryText, { color: theme.colors.text, textAlign, writingDirection }]}>{item.primary}</Text>
+        <Text numberOfLines={3} style={[styles.secondaryText, { color: theme.colors.textSecondary, textAlign, writingDirection }]}>{item.secondary || item.label}</Text>
         {item.distanceKm != null ? (
           <Text style={[styles.distanceText, { color: theme.colors.primary, textAlign, writingDirection }]}>{item.distanceKm.toFixed(1)} km {tr("away")}</Text>
         ) : null}

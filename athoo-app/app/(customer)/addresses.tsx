@@ -10,10 +10,11 @@ import { redesign } from "@/design/redesign";
 import { useToast } from "@/context/ToastContext";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { api } from "@/services/api";
-import { reverseGeocode } from "@/services/maps";
+import { hasUsableStreetDetail } from "@/services/addressDetails";
+import { createLatestOperation } from "@/services/operationGate";
+import { resolveLocationAddress } from "@/services/maps";
 import { router, useFocusEffect } from "expo-router";
-import * as ExpoLocation from "expo-location";
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -65,6 +66,8 @@ export default function AddressesScreen() {
   const [adding, setAdding] = useState(false);
   const [saving, setSaving] = useState(false);
   const [resolving, setResolving] = useState(false);
+  const addressOperation = useRef(createLatestOperation()).current;
+  useEffect(() => () => addressOperation.cancel(), [addressOperation]);
   const [pickerVisible, setPickerVisible] = useState(false);
 
   const [newLabel, setNewLabel] = useState("");
@@ -151,6 +154,8 @@ export default function AddressesScreen() {
   );
 
   const applySelection = useCallback((selection: LocationSelection) => {
+    addressOperation.cancel();
+    setResolving(false);
     setNewAddress(selection.address);
     setNewLatitude(selection.latitude);
     setNewLongitude(selection.longitude);
@@ -166,47 +171,43 @@ export default function AddressesScreen() {
     if (!newLabel.trim()) {
       setNewLabel(selection.source === "current" ? tr("Current Location") : selection.primary || tr("Saved Place"));
     }
-  }, [newLabel, tr]);
+  }, [newLabel, tr, addressOperation]);
 
   const movePin = useCallback(async (latitude: number, longitude: number) => {
+    const operation = addressOperation.begin();
     setNewLatitude(latitude);
     setNewLongitude(longitude);
+    setNewLocationMeta(null);
+    setNewAddress("");
     setResolving(true);
     try {
-      const [resolved, places] = await Promise.all([
-        reverseGeocode(latitude, longitude),
-        ExpoLocation.reverseGeocodeAsync({ latitude, longitude }).catch(() => []),
-      ]);
-      const place = places[0];
-      const city = place?.city || place?.subregion || place?.region || "";
-      const area = place?.district || place?.subregion || place?.name || place?.street || "";
-      setNewAddress(resolved || [place?.name, place?.street, area, city].filter(Boolean).join(", "));
-      setNewLocationMeta(city.trim() && area.trim() && place?.isoCountryCode?.trim() ? {
-        city: city.trim(),
-        area: area.trim(),
-        province: place?.region?.trim() || undefined,
-        countryCode: place?.isoCountryCode?.trim().toUpperCase() || "",
-        source: "pin",
-        confirmedAt: new Date().toISOString(),
+      const details = await resolveLocationAddress(latitude, longitude, operation.signal);
+      if (!operation.isCurrent()) return;
+      setNewAddress(details.label);
+      setNewLocationMeta(details.city && details.area && details.countryCode ? {
+        city: details.city, area: details.area, province: details.province, countryCode: details.countryCode,
+        source: "pin", confirmedAt: new Date().toISOString(),
       } : null);
     } catch {
-      setNewLocationMeta(null);
-      setNewAddress(`${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
+      if (operation.isCurrent()) setNewAddress(`${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
     } finally {
-      setResolving(false);
+      if (operation.isCurrent()) { setResolving(false); operation.cancel(); }
     }
-  }, []);
+  }, [addressOperation]);
 
   const resetForm = useCallback(() => {
+    addressOperation.cancel();
+    setResolving(false);
     setNewLabel("");
     setNewAddress("");
     setNewLatitude(undefined);
     setNewLongitude(undefined);
     setNewLocationMeta(null);
     setAdding(false);
-  }, []);
+  }, [addressOperation]);
 
   const handleAdd = async () => {
+    if (resolving || saving) return;
     if (!newLabel.trim()) {
       showError(tr("Add a label"), tr("Enter a short label such as Home, Office, or Shop."));
       return;
@@ -349,7 +350,7 @@ export default function AddressesScreen() {
               >
                 <Icon name="search" size={18} color={theme.colors.primary} />
                 <View style={styles.locationSearchText}>
-                  <Text numberOfLines={1} style={[styles.locationPrimary, { color: newAddress ? theme.colors.text : theme.colors.textMuted, textAlign, writingDirection }]}>
+                  <Text numberOfLines={3} style={[styles.locationPrimary, { color: newAddress ? theme.colors.text : theme.colors.textMuted, textAlign, writingDirection }]}>
                     {newAddress || tr("Search street, area, landmark or city")}
                   </Text>
                   <Text style={[styles.locationSecondary, { color: theme.colors.textSecondary, textAlign, writingDirection }]}>
@@ -384,18 +385,23 @@ export default function AddressesScreen() {
                   style={[styles.input, styles.addressDetailsInput, { backgroundColor: theme.colors.surfaceAlt, borderColor: theme.colors.border, color: theme.colors.text, textAlign, writingDirection }]}
                   value={newAddress}
                   onChangeText={setNewAddress}
+                  editable={!resolving}
                   placeholder={tr("Add house, flat, floor or nearby landmark")}
                   placeholderTextColor={theme.colors.textMuted}
                   multiline
                 />
               ) : null}
 
+              {selectedCoordinate && !resolving && !hasUsableStreetDetail(newAddress) ? (
+                <Text style={{ color: theme.colors.textSecondary, fontSize: 12, lineHeight: 18, textAlign, writingDirection }}>{tr("Add the house number, street or nearby landmark if the map could not identify it.")}</Text>
+              ) : null}
+
               <Pressable
                 accessibilityRole="button"
-                accessibilityState={{ disabled: saving }}
-                style={[styles.saveBtn, { backgroundColor: theme.colors.primary }, saving && styles.disabled]}
+                accessibilityState={{ disabled: saving || resolving }}
+                style={[styles.saveBtn, { backgroundColor: theme.colors.primary }, (saving || resolving) && styles.disabled]}
                 onPress={() => void handleAdd()}
-                disabled={saving}
+                disabled={saving || resolving}
               >
                 {saving ? <ActivityIndicator color={theme.colors.white} /> : <Text style={styles.saveBtnText}>{tr("Save Address")}</Text>}
               </Pressable>
