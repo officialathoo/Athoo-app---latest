@@ -5,6 +5,8 @@ const app = express();
 const limit = { windowMs: 2_000, limit: 2 };
 app.get("/quota", rateLimit("test-quota", limit), (_req, res) => res.sendStatus(204));
 app.get("/separate", rateLimit("test-separate", limit), (_req, res) => res.sendStatus(204));
+app.get("/bucket", rateLimit("api-ip", { ...limit, standardHeaders: true, legacyHeaders: true }), (_req, res) => res.sendStatus(204));
+app.get("/account-bucket", rateLimit("api-token", { ...limit, standardHeaders: true, legacyHeaders: true }), (_req, res) => res.sendStatus(204));
 app.use((error: Error, _req: Request, res: Response, next: NextFunction) => {
   if (error instanceof RateLimitStoreUnavailable) {
     res.sendStatus(503);

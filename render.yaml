@@ -61,6 +61,10 @@ services:
         value: "60000"
       - key: GLOBAL_RATE_LIMIT_MAX
         value: "600"
+      - key: RATE_LIMIT_GLOBAL_ALGORITHM
+        value: token-bucket
+      - key: RATE_LIMIT_LOCAL_MAX_KEYS
+        value: "10000"
       - key: UPLOAD_URL_RATE_LIMIT_MAX
         value: "120"
       - key: SLOW_REQUEST_MS

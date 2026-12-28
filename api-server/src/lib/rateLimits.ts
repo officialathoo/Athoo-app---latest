@@ -11,13 +11,16 @@ const namespace = (process.env.RATE_LIMIT_REDIS_NAMESPACE || "athoo").trim();
 const globalAlgorithm = process.env.RATE_LIMIT_GLOBAL_ALGORITHM || "fixed-window";
 const publicFallbackEnabled = process.env.RATE_LIMIT_PUBLIC_FALLBACK === "true";
 if (!["fixed-window", "token-bucket"].includes(globalAlgorithm)) throw new Error("Invalid RATE_LIMIT_GLOBAL_ALGORITHM.");
-if (globalAlgorithm === "token-bucket" && provider !== "redis") throw new Error("Token bucket mode requires RATE_LIMIT_STORE=redis.");
+const localMaxKeys = Number(process.env.RATE_LIMIT_LOCAL_MAX_KEYS || 10_000);
+if (!Number.isInteger(localMaxKeys) || localMaxKeys < 1000 || localMaxKeys > 50_000) {
+  throw new Error("RATE_LIMIT_LOCAL_MAX_KEYS must be an integer between 1000 and 50000.");
+}
 
 
 if (provider !== "memory" && provider !== "redis") {
   throw new Error("RATE_LIMIT_STORE must be memory or redis.");
 }
-if (provider === "redis" && !/^[a-z0-9_-]{1,48}$/i.test(namespace)) {
+if ((provider === "redis" || globalAlgorithm === "token-bucket") && !/^[a-z0-9_-]{1,48}$/i.test(namespace)) {
   throw new Error("RATE_LIMIT_REDIS_NAMESPACE must be 1–48 letters, digits, underscores or hyphens.");
 }
 
@@ -136,8 +139,34 @@ class AtomicBucketStore implements Store {
   }
 }
 
+/** Current single-instance deployments have a true bounded token bucket
+ * without requiring Redis. It resets on process restart and is not a shared
+ * limiter; keep credential/account lockouts in the durable database. */
+class LocalBucketStore implements Store {
+  readonly localKeys = true;
+  readonly prefix: string;
+  private readonly buckets: ReturnType<typeof createLocalTokenBuckets>;
+  private readonly key: string;
+  constructor(private readonly scope: string, private readonly capacity: number, windowMs: number) {
+    this.prefix = `rl:${namespace}:public-platform:v2:${scope}:`;
+    this.key = process.env.RATE_LIMIT_REDIS_HMAC_KEY?.trim() || process.env.JWT_SECRET || "";
+    if (!this.key) throw new Error("Token bucket requires a quota signing key.");
+    this.buckets = createLocalTokenBuckets(capacity, windowMs, localMaxKeys);
+  }
+  increment(identity: string) {
+    const result = this.buckets.consume(privateQuotaKey(namespace, this.scope, identity, this.key));
+    return {
+      totalHits: result.allowed ? Math.max(1, this.capacity - result.remaining) : this.capacity + 1,
+      resetTime: new Date(Date.now() + result.retryAfterMs),
+    };
+  }
+  decrement() {}
+  resetKey(identity: string) {
+    this.buckets.reset(privateQuotaKey(namespace, this.scope, identity, this.key));
+  }
+}
+
 export function rateLimit(scope: string, options: Partial<Options>) {
-  if (!activeRedis) return expressRateLimit(options);
   const useBucket = globalAlgorithm === "token-bucket" && (scope === "api-ip" || scope === "api-token");
   if (useBucket) {
     const capacity = options.limit ?? options.max;
@@ -145,8 +174,10 @@ export function rateLimit(scope: string, options: Partial<Options>) {
     if (typeof capacity !== "number" || !Number.isSafeInteger(capacity) || capacity < 1 || !Number.isSafeInteger(windowMs) || windowMs! < 1 || options.skipFailedRequests || options.skipSuccessfulRequests) {
       throw new Error("Global token bucket requires a static positive budget and window.");
     }
-    return expressRateLimit({ ...options, store: new AtomicBucketStore(scope, capacity, windowMs!), passOnStoreError: false });
+    const store = activeRedis ? new AtomicBucketStore(scope, capacity, windowMs!) : new LocalBucketStore(scope, capacity, windowMs!);
+    return expressRateLimit({ ...options, store, passOnStoreError: false });
   }
+  if (!activeRedis) return expressRateLimit(options);
   const store = new PrivateRedisStore({
     prefix: `rl:${namespace}:${scope}:`,
     sendCommand: async (...args: string[]) => {
@@ -205,5 +236,6 @@ export function getRateLimitStoreStatus() {
     sharedAcrossInstances: activeRedis !== null,
     globalAlgorithm,
     publicFallbackEnabled: activeRedis !== null && publicFallbackEnabled,
+    localMaxKeys: !activeRedis && globalAlgorithm === "token-bucket" ? localMaxKeys : null,
   };
 }

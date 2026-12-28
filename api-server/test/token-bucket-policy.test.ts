@@ -32,3 +32,25 @@ test("quota keys separate namespaces and scopes without exposing identities", ()
   assert.match(REDIS_TOKEN_BUCKET_LUA, /redis.call\('TIME'\)/);
   assert.match(REDIS_TOKEN_BUCKET_LUA, /redis.call\('PEXPIRE'/);
 });
+
+test("local primary buckets preserve active quotas and re-use only expired capacity", () => {
+  let clock = 0;
+  const limiter = createLocalTokenBuckets(2, 1000, 3, () => clock);
+  assert.equal(limiter.consume("a").allowed, true);
+  clock = 1;
+  assert.equal(limiter.consume("b").allowed, true);
+  clock = 2;
+  assert.equal(limiter.consume("c").allowed, true);
+  clock = 1000;
+  assert.equal(limiter.consume("a").allowed, true); // A moved to newest position.
+  assert.equal(limiter.consume("d").allowed, false);
+  clock = 2001;
+  assert.equal(limiter.consume("d").allowed, true); // Only B expired.
+  assert.equal(limiter.size(), 3);
+  assert.equal(limiter.consume("e").allowed, false); // C not expired yet.
+  clock = 2002;
+  assert.equal(limiter.consume("e").allowed, true);
+  assert.equal(limiter.size(), 3);
+  limiter.reset("a");
+  assert.equal(limiter.size(), 2);
+});

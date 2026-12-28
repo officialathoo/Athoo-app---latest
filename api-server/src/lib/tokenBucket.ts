@@ -26,8 +26,8 @@ export function privateQuotaKey(namespace: string, scope: string, identity: stri
   return `rl:${namespace}:public-platform:v2:${scope}:${digest}`;
 }
 
-/** Small, bounded outage-only fallback. Unknown identities fail closed when
- * the process cap is full; eviction never gives an active attacker fresh quota. */
+/** Bounded local token buckets. Unknown identities fail closed when the cap
+ * is full; eviction never gives an active attacker fresh quota. */
 export function createLocalTokenBuckets(capacity: number, windowMs: number, maxKeys: number, now = () => performance.now()) {
   const entries = new Map<string, { tokens: number; updated: number }>();
   return {
@@ -35,15 +35,24 @@ export function createLocalTokenBuckets(capacity: number, windowMs: number, maxK
       const time = now();
       let state = entries.get(key);
       if (!state && entries.size >= maxKeys) {
-        for (const [id, entry] of entries) if (time - entry.updated >= windowMs * 2) entries.delete(id);
+        // Entries are maintained in last-use order. At capacity, examine only
+        // the expired prefix, not the whole map for every attacker-supplied key.
+        for (const [id, entry] of entries) {
+          if (time - entry.updated < windowMs * 2) break;
+          entries.delete(id);
+          if (entries.size < maxKeys) break;
+        }
         if (entries.size >= maxKeys) return { allowed: false, remaining: 0, retryAfterMs: windowMs };
       }
       const tokens = state ? Math.min(capacity, state.tokens + Math.max(0, time - state.updated) * capacity / windowMs) : capacity;
       const allowed = tokens >= 1;
       const next = allowed ? tokens - 1 : tokens;
+      // Move a touched bucket to the newest position without discarding state.
+      if (state) entries.delete(key);
       entries.set(key, { tokens: next, updated: time });
       return { allowed, remaining: Math.floor(next), retryAfterMs: Math.max(1, Math.ceil((allowed ? capacity - next : 1 - next) * windowMs / capacity)) };
     },
+    reset: (key: string) => { entries.delete(key); },
     size: () => entries.size,
   };
 }

@@ -142,7 +142,7 @@ app.use(
     windowMs: GLOBAL_RATE_LIMIT_WINDOW_MS,
     max: GLOBAL_RATE_LIMIT_MAX,
     standardHeaders: true,
-    legacyHeaders: false,
+    legacyHeaders: true,
     skip: (req: Request) =>
       healthLimiterPaths.has(req.path.replace(/\/$/, "")) || req.method === "OPTIONS",
     message: { error: "Too many requests. Please slow down and try again." },
@@ -311,7 +311,7 @@ app.use(
     windowMs: AUTH_TOKEN_RATE_LIMIT_WINDOW_MS,
     max: AUTH_TOKEN_RATE_LIMIT_MAX,
     standardHeaders: true,
-    legacyHeaders: false,
+    legacyHeaders: true,
     skip: (req: Request) => {
       if (req.method === "OPTIONS" || healthLimiterPaths.has(req.path.replace(/\/$/, ""))) return true;
       return !/^Bearer\s+\S+$/i.test(safeString(req.headers.authorization));

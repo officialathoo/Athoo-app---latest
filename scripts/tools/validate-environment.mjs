@@ -167,7 +167,7 @@ if (categoryCacheProvider === "redis") {
 const rateLimitStore = values.get("RATE_LIMIT_STORE") || "memory";
 if (rateLimitStore !== "memory" && rateLimitStore !== "redis") errors.push("RATE_LIMIT_STORE must be memory or redis");
 const globalLimitAlgorithm = values.get("RATE_LIMIT_GLOBAL_ALGORITHM") || "fixed-window";
-if (!["fixed-window", "token-bucket"].includes(globalLimitAlgorithm) || (globalLimitAlgorithm === "token-bucket" && rateLimitStore !== "redis")) errors.push("RATE_LIMIT_GLOBAL_ALGORITHM=token-bucket requires RATE_LIMIT_STORE=redis");
+if (!["fixed-window", "token-bucket"].includes(globalLimitAlgorithm)) errors.push("RATE_LIMIT_GLOBAL_ALGORITHM must be fixed-window or token-bucket");
 for (const key of ["RATE_LIMIT_PUBLIC_FALLBACK", "RATE_LIMIT_REDIS_REQUIRE_TLS", "JWT_ACCESS_ACCEPT_HS256"]) {
   if (values.get(key) && !["true", "false"].includes(values.get(key))) errors.push(`${key} must be true or false`);
 }
@@ -266,6 +266,7 @@ validateBoundedInteger("MAX_JSON_DEPTH", 12, 4, 32);
 validateBoundedInteger("MAX_STRING_FIELD_LENGTH", 1200000, 10000, 5000000);
 validateBoundedInteger("GLOBAL_RATE_LIMIT_WINDOW_MS", 60000, 1000, 3600000);
 validateBoundedInteger("GLOBAL_RATE_LIMIT_MAX", 600, 10, 10000);
+validateBoundedInteger("RATE_LIMIT_LOCAL_MAX_KEYS", 10000, 1000, 50000);
 validateBoundedInteger("AUTH_ADMISSION_RATE_LIMIT_MAX", 120, 20, 10000);
 validateBoundedInteger("UPLOAD_URL_RATE_LIMIT_MAX", 120, 1, 2000);
 validateBoundedInteger("SLOW_REQUEST_MS", 1000, 100, 60000);
