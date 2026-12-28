@@ -19,6 +19,7 @@ import * as FileSystem from "expo-file-system/legacy";
 import { api, getToken } from "@/services/api";
 import { getDeviceId } from "@/services/deviceIdentity";
 import { normalizeStoredMediaPath } from "./storedMediaPath";
+import { optimizeCloudinaryThumbnail } from "@/utils/thumbnailUrl";
 
 // ─── Resolve API base ─────────────────────────────────────────────────────────
 
@@ -366,6 +367,9 @@ interface PrivateImageProps {
   fallback?: React.ReactNode;
   resizeMode?: "cover" | "contain" | "stretch" | "repeat" | "center";
   accessibilityLabel?: string;
+  // Disabled for virtualized offscreen cards; do not acquire an object-read grant.
+  enabled?: boolean;
+  thumbnailWidth?: number;
 }
 
 /**
@@ -381,19 +385,21 @@ export function PrivateImage({
   fallback,
   resizeMode = "cover",
   accessibilityLabel,
+  enabled = true,
+  thumbnailWidth,
 }: PrivateImageProps): React.ReactElement | null {
   const [resolved, setResolved] = useState<{ path: string; source: { uri: string; headers?: Record<string, string> } } | null>(null);
   const [failedPath, setFailedPath] = useState<string | null>(null);
   const normalizedPath = normalizeStoredMediaPath(objectPath);
   const direct = /^(?:https?:\/\/|data:)/i.test(normalizedPath);
   const source = direct && objectPath
-    ? { uri: optimizeCloudinaryImageUrl(normalizedPath) }
+    ? { uri: thumbnailWidth ? optimizeCloudinaryThumbnail(normalizedPath, thumbnailWidth) : optimizeCloudinaryImageUrl(normalizedPath) }
     : resolved?.path === objectPath ? resolved?.source : undefined;
   const failed = failedPath !== null && failedPath === objectPath;
 
   useEffect(() => {
     setFailedPath(null);
-    if (!objectPath || direct) return;
+    if (!enabled || !objectPath || direct) return;
     const base = getPrivateFileUrl(objectPath);
     if (!base) return;
     let active = true;
@@ -407,9 +413,9 @@ export function PrivateImage({
       })
       .catch(() => { if (active) setFailedPath(objectPath); });
     return () => { active = false; };
-  }, [direct, objectPath]);
+  }, [direct, objectPath, enabled]);
 
-  if (failed || !source) {
+  if (!enabled || failed || !source) {
     return fallback
       ? (fallback as React.ReactElement)
       : null;
@@ -420,6 +426,7 @@ export function PrivateImage({
     style,
     resizeMode,
     progressiveRenderingEnabled: true,
+    ...(thumbnailWidth && Platform.OS === "android" ? { resizeMethod: "resize" as const } : {}),
     fadeDuration: 120,
     accessible: Boolean(accessibilityLabel),
     accessibilityRole: accessibilityLabel ? "image" : undefined,

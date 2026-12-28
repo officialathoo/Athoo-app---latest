@@ -1,3 +1,4 @@
+import { useVisibleImageIds } from "@/hooks/useVisibleImageIds";
 import { Skeleton } from "@/components/design/Skeleton";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { Icon } from "@/components/ui/Icon";
@@ -47,6 +48,7 @@ const PROVIDER_SEARCH_DEBOUNCE_MS = 350;
 export default function ServiceProvidersScreen() {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
+  const { visibleImageIds, viewabilityConfig, onViewableItemsChanged } = useVisibleImageIds();
   const { serviceId } = useLocalSearchParams<{ serviceId: string }>();
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
@@ -434,6 +436,9 @@ export default function ServiceProvidersScreen() {
           contentContainerStyle={styles.listContent}
           data={providers}
           keyExtractor={(item) => item.id}
+          extraData={visibleImageIds}
+          viewabilityConfig={viewabilityConfig}
+          onViewableItemsChanged={onViewableItemsChanged}
           renderItem={({ item: p }) => (
             <View style={styles.cardWrap}>
               <Pressable onPress={() => handleToggleSaved(p.id)} style={styles.saveBtn}>
@@ -455,6 +460,7 @@ export default function ServiceProvidersScreen() {
 
               <ProviderCard
                 provider={p}
+                loadImage={visibleImageIds.has(p.id)}
                 onPress={() =>
                   router.push({
                     pathname: "/(customer)/provider-detail",

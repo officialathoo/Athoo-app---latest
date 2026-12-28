@@ -10,7 +10,8 @@ import router from "./routes";
 import { logger } from "./lib/logger";
 import { getPlatformSettings } from "./lib/admin";
 import { queueStats } from "./lib/queue";
-import { beginRequest, recordRequest } from "./lib/runtimeMetrics";
+import { beginRequest, recordRequest, matchedRouteLabel } from "./lib/runtimeMetrics";
+import { AUTH_ADMISSION_PATHS, authAdmissionOptions, canonicalAuthIdentity } from "./lib/authAdmission";
 import { getRuntimeEmailConfigurationStatus } from "./lib/email";
 import { getMapConfigurationStatus } from "./lib/mapConfiguration";
 import { getRuntimeMapOverrides } from "./lib/mapRuntime";
@@ -55,9 +56,11 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     completed = true;
     endActive();
     const durationMs = performance.now() - startedAt;
-    recordRequest(req.method, req.route?.path || req.path || req.originalUrl, res.statusCode, durationMs);
+    const route = matchedRouteLabel(req.baseUrl, req.route?.path);
+    const statusCode = res.writableFinished ? res.statusCode : 499;
+    recordRequest(req.method, route, statusCode, durationMs);
     if (durationMs >= Number(process.env.SLOW_REQUEST_MS || 1000)) {
-      logger.warn({ method: req.method, path: req.path, statusCode: res.statusCode, durationMs: Math.round(durationMs), requestId: req.id }, "slow request");
+      logger.warn({ method: req.method, route, statusCode, durationMs: Math.round(durationMs), requestId: req.id }, "slow request");
     }
   };
   res.once("finish", complete);
@@ -70,7 +73,7 @@ app.use(
     logger,
     serializers: {
       req(req) {
-        return { id: req.id, method: req.method, url: req.url?.split("?")[0] };
+        return { id: req.id, method: req.method };
       },
       res(res) {
         return { statusCode: res.statusCode };
@@ -156,6 +159,12 @@ app.use(
     skip: (req: Request) => req.method === "OPTIONS",
     message: { error: "Too many readiness requests. Please try again later." },
   }),
+);
+
+// Limit rotating-identity credential stuffing and OTP abuse before body parsing.
+app.use(
+  [...AUTH_ADMISSION_PATHS],
+  rateLimit("auth-admission-ip", authAdmissionOptions(boundedRuntimeInt(process.env.AUTH_ADMISSION_RATE_LIMIT_MAX, 120, 20, 10000))),
 );
 
 const BODY_LIMIT = process.env.BODY_LIMIT || "2mb";
@@ -255,15 +264,15 @@ function safeString(value: unknown): string {
 }
 
 function normalizePhone(value: unknown): string {
-  return safeString(value).replace(/\s+/g, "");
+  return canonicalAuthIdentity(value);
 }
 
 function normalizeEmail(value: unknown): string {
-  return safeString(value).toLowerCase();
+  return typeof value === "string" && value.length <= 320 ? safeString(value).toLowerCase() : "";
 }
 
 function normalizeIdentifier(value: unknown): string {
-  return safeString(value).toLowerCase();
+  return canonicalAuthIdentity(value);
 }
 
 function requestIp(req: Request): string {
@@ -278,8 +287,8 @@ function authKey(prefix: string, identity: string, req: Request): string {
 
 function sensitiveAccountKey(prefix: string, req: Request): string {
   const authorization = safeString(req.headers.authorization);
-  const deviceId = safeString(req.headers["x-athoo-device-id"]);
-  const material = `${authorization}|${deviceId}|${requestIp(req)}`;
+  // A caller must not reset this quota by changing IP or device headers.
+  const material = /^Bearer\s+\S+$/i.test(authorization) ? authorization : requestIp(req);
   const digest = crypto.createHash("sha256").update(material).digest("base64url").slice(0, 32);
   return `${prefix}:${digest}`;
 }
@@ -317,7 +326,7 @@ app.use(
     },
     handler: (req: Request, res: Response) => {
       logger.warn(
-        { path: req.path, method: req.method, ip: requestIp(req), requestId: req.id },
+        { method: req.method, requestId: req.id },
         "authenticated token rate limit exceeded",
       );
       res.status(429).json({
@@ -511,7 +520,7 @@ app.use(
   "/api/auth/forgot-password/send-otp",
   rateLimit("password-reset-send", {
     ...rateLimitConfig((req) =>
-      authKey("forgot-send-otp", normalizePhone(req.body?.phone), req),
+      authKey("forgot-send-otp", canonicalAuthIdentity(req.body?.identifier || req.body?.phone || req.body?.email), req),
     ),
     message: { error: "Too many password reset OTP requests. Please try again in 15 minutes." },
   }),

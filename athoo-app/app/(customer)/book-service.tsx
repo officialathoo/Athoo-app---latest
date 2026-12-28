@@ -222,6 +222,8 @@ export default function BookServiceScreen() {
   const [promoError, setPromoError] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
+  const submitInFlightRef = useRef(false);
+  const submittedRef = useRef(false);
   const directBookingRequestIdRef = useRef<string | null>(null);
   const broadcastRequestIdRef = useRef<string | null>(null);
   const [broadcastId, setBroadcastId] = useState<string | null>(null);
@@ -551,74 +553,75 @@ export default function BookServiceScreen() {
   };
 
   const handleSubmit = async () => {
-    if (!user) { showError("Login Required", "Please log in to continue."); return; }
-    if (!selectedCategory) { showError("Error", "No category selected."); return; }
-    if (!address.trim()) { showError("Error", "Please enter your address."); return; }
-    const hourlyInput = offerHourlyRate.trim();
-    const travelInput = travelCharge.trim();
-    const parsedOffer = hourlyInput ? Number(hourlyInput) : undefined;
-    const parsedTravelCharge = travelInput ? Number(travelInput) : 500;
-    if (parsedOffer !== undefined && (!/^\d+$/.test(hourlyInput) || !Number.isSafeInteger(parsedOffer) || parsedOffer > 10_000_000)) {
-      showError("Invalid hourly offer", "Enter a whole-rupee hourly offer between 0 and 10,000,000.");
-      return;
-    }
-    if (travelInput && (!/^\d+$/.test(travelInput) || !Number.isSafeInteger(parsedTravelCharge) || parsedTravelCharge > 1_000_000)) {
-      showError("Invalid travelling charge", "Enter a whole-rupee travelling charge between 0 and 1,000,000.");
-      return;
-    }
-    if (!userLocation) { showError("Confirm location", "Choose the service address from search, GPS, a saved place, or the map pin."); return; }
-    let verifiedLocationMeta = locationMeta;
-    if (!verifiedLocationMeta) {
-      verifiedLocationMeta = await resolveLocationMeta(
-        userLocation.latitude,
-        userLocation.longitude,
-        paramPreviousBookingId ? "repeat_booking" : "map",
-      );
-      setLocationMeta(verifiedLocationMeta);
-    }
-    if (!verifiedLocationMeta) {
-      showError("Confirm city and area", "Athoo could not verify the city and area for this service address. Search the exact address again before booking.");
-      return;
-    }
-    const dateTimeError = isPastOrTooSoon(selectedDate, selectedTime, bookingPolicy.minBookingNoticeHours * 60);
-    if (dateTimeError) {
-      showError("Invalid booking time", dateTimeError);
-      return;
-    }
-
-    // First-time live-location consent — explicit modal before the user's
-    // first ever booking so they understand the provider will be able to see
-    // their location while the job is active. Stored locally; only asked once.
-    const disclaimerAccepted = await ensureMaterialsDisclaimer();
-    if (!disclaimerAccepted) {
-      showError("Agreement required", "Please read and accept the materials & spare parts disclaimer to continue.");
-      return;
-    }
-
-    const consented = await ensureLiveLocationConsent();
-    if (!consented) {
-      showError("Consent required", "Live location sharing is needed so providers can find you. You can revisit this any time from Settings.");
-      return;
-    }
-
-    setSubmitting(true);
-
-    let videoUrl: string | undefined;
-    if (videoUri) {
-      try {
-        setUploadingVideo(true);
-        setVideoUploadProgress({ loaded: 0, percent: 0, stage: "preparing" });
-        videoUrl = await uploadPickedImage(videoUri, videoFileName, videoMimeType, setVideoUploadProgress);
-      } catch (e: any) {
-        showError("Video not uploaded", apiErrorToMessage(e, "We couldn't upload the video. You can continue without it."));
-        videoUrl = undefined;
-      } finally {
-        setUploadingVideo(false);
-        setVideoUploadProgress(null);
-      }
-    }
-
+    if (submitInFlightRef.current || submittedRef.current) return;
+    submitInFlightRef.current = true;
     try {
+      if (!user) { showError("Login Required", "Please log in to continue."); return; }
+      if (!selectedCategory) { showError("Error", "No category selected."); return; }
+      if (!address.trim()) { showError("Error", "Please enter your address."); return; }
+      const hourlyInput = offerHourlyRate.trim();
+      const travelInput = travelCharge.trim();
+      const parsedOffer = hourlyInput ? Number(hourlyInput) : undefined;
+      const parsedTravelCharge = travelInput ? Number(travelInput) : 500;
+      if (parsedOffer !== undefined && (!/^\d+$/.test(hourlyInput) || !Number.isSafeInteger(parsedOffer) || parsedOffer > 10_000_000)) {
+        showError("Invalid hourly offer", "Enter a whole-rupee hourly offer between 0 and 10,000,000.");
+        return;
+      }
+      if (travelInput && (!/^\d+$/.test(travelInput) || !Number.isSafeInteger(parsedTravelCharge) || parsedTravelCharge > 1_000_000)) {
+        showError("Invalid travelling charge", "Enter a whole-rupee travelling charge between 0 and 1,000,000.");
+        return;
+      }
+      if (!userLocation) { showError("Confirm location", "Choose the service address from search, GPS, a saved place, or the map pin."); return; }
+      setSubmitting(true);
+      let verifiedLocationMeta = locationMeta;
+      if (!verifiedLocationMeta) {
+        verifiedLocationMeta = await resolveLocationMeta(
+          userLocation.latitude,
+          userLocation.longitude,
+          paramPreviousBookingId ? "repeat_booking" : "map",
+        );
+        setLocationMeta(verifiedLocationMeta);
+      }
+      if (!verifiedLocationMeta) {
+        showError("Confirm city and area", "Athoo could not verify the city and area for this service address. Search the exact address again before booking.");
+        return;
+      }
+      const dateTimeError = isPastOrTooSoon(selectedDate, selectedTime, bookingPolicy.minBookingNoticeHours * 60);
+      if (dateTimeError) {
+        showError("Invalid booking time", dateTimeError);
+        return;
+      }
+
+      // First-time live-location consent — explicit modal before the user's
+      // first ever booking so they understand the provider will be able to see
+      // their location while the job is active. Stored locally; only asked once.
+      const disclaimerAccepted = await ensureMaterialsDisclaimer();
+      if (!disclaimerAccepted) {
+        showError("Agreement required", "Please read and accept the materials & spare parts disclaimer to continue.");
+        return;
+      }
+
+      const consented = await ensureLiveLocationConsent();
+      if (!consented) {
+        showError("Consent required", "Live location sharing is needed so providers can find you. You can revisit this any time from Settings.");
+        return;
+      }
+
+      let videoUrl: string | undefined;
+      if (videoUri) {
+        try {
+          setUploadingVideo(true);
+          setVideoUploadProgress({ loaded: 0, percent: 0, stage: "preparing" });
+          videoUrl = await uploadPickedImage(videoUri, videoFileName, videoMimeType, setVideoUploadProgress);
+        } catch (e: any) {
+          showError("Video not uploaded", apiErrorToMessage(e, "We couldn't upload the video. You can continue without it."));
+          videoUrl = undefined;
+        } finally {
+          setUploadingVideo(false);
+          setVideoUploadProgress(null);
+        }
+      }
+
       const finalAddress = [address.trim(), manualDetails.trim()].filter(Boolean).join(" — ");
 
       if (isDirectBooking && paramProviderId) {
@@ -648,6 +651,7 @@ export default function BookServiceScreen() {
           visitCharge: parsedTravelCharge,
           promoCode: appliedPromo?.code,
         });
+        submittedRef.current = true;
         directBookingRequestIdRef.current = null;
         Alert.alert(
           "Booking Sent!",
@@ -685,6 +689,7 @@ export default function BookServiceScreen() {
           promoCode: appliedPromo?.code,
           travellingCharge: parsedTravelCharge,
         });
+        submittedRef.current = true;
         broadcastRequestIdRef.current = null;
         setBroadcastDelivery(res.delivery
           ? {
@@ -698,6 +703,7 @@ export default function BookServiceScreen() {
       const msg = apiErrorToMessage(e, "We couldn't submit your request. Please try again.");
       Alert.alert("Request not submitted", msg);
     } finally {
+      submitInFlightRef.current = false;
       setSubmitting(false);
     }
   };

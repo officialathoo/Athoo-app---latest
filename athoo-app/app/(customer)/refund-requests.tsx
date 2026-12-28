@@ -62,6 +62,7 @@ export default function RefundRequestsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const submitInFlightRef = useRef(false);
   const [refundRequestId, setRefundRequestId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const loadRequestInFlightRef = useRef(false);
@@ -171,6 +172,7 @@ export default function RefundRequestsScreen() {
   }
 
   async function handleSubmit() {
+    if (submitInFlightRef.current) return;
     if (!bookingId) {
       showError(tr("Select Booking"), tr("Please select the booking you want a refund for."));
       return;
@@ -188,6 +190,7 @@ export default function RefundRequestsScreen() {
       showError(tr("Invalid Amount"), tr("Refund amount cannot exceed the available refundable total."));
       return;
     }
+    submitInFlightRef.current = true;
     setSubmitting(true);
     try {
       const requestId = refundRequestId || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -218,6 +221,7 @@ export default function RefundRequestsScreen() {
     } catch (e) {
       showError(tr("Unable to submit refund"), apiErrorToMessage(e, tr("We couldn't submit your refund request. Please try again.")));
     } finally {
+      submitInFlightRef.current = false;
       setSubmitting(false);
       setUploadProgress(null);
     }

@@ -1,3 +1,4 @@
+import { cleanPhone, validPasswordLogin } from "../lib/authAdmission";
 import { adminMfaPolicy, matchAdminTotpStep } from "../lib/adminMfa";
 import { boundedWholeAmount, MAX_HOURLY_OFFER_PKR } from "../domain/bookingAmounts";
 import { parsePlainText } from "../lib/contentSecurity";
@@ -68,15 +69,6 @@ async function findEmailLoginUser(email: string, expectedRole: "customer" | "pro
     || matches.find((candidate) => candidate.emailVerified === true)
     || matches[0]
     || null;
-}
-
-function cleanPhone(phone: string): string {
-  const digits = phone.replace(/\D/g, "");
-  let normalized = "";
-  if (digits.startsWith("92") && digits.length === 12) normalized = `0${digits.slice(2)}`;
-  else if (digits.startsWith("3") && digits.length === 10) normalized = `0${digits}`;
-  else if (digits.startsWith("0") && digits.length === 11) normalized = digits;
-  return /^03\d{9}$/.test(normalized) ? normalized : "";
 }
 
 function cleanRole(role?: string): "customer" | "provider" | null {
@@ -1364,9 +1356,9 @@ function strongAdminPassword(value: string): boolean {
 
 router.post("/admin-login", async (req, res) => {
   try {
-    const identifier = String(req.body?.identifier || "").trim();
-    const password = String(req.body?.password || "");
-    if (!identifier || !password) return res.status(400).json({ error: "Admin credentials are required" });
+    if (!validPasswordLogin(req.body)) return res.status(400).json({ error: "Valid admin credentials are required", code: "CREDENTIALS_REQUIRED" });
+    const identifier = req.body.identifier.trim();
+    const password = req.body.password;
 
     const normalizedPhone = cleanPhone(identifier);
     const normalizedEmail = identifier.toLowerCase();
@@ -1448,17 +1440,12 @@ router.post("/admin-login", async (req, res) => {
 // POST /auth/login — sign in with email/phone + password
 router.post("/login", async (req, res) => {
   try {
-    const { identifier, password, role } = req.body as {
-      identifier: string;
-      password: string;
-      role?: string;
-    };
-
-    if (!identifier || !password) {
+    if (!validPasswordLogin(req.body)) {
       res.status(400).json({ error: "Email/phone and password are required.", code: "CREDENTIALS_REQUIRED" });
       return;
     }
 
+    const { identifier, password, role } = req.body;
     const normalizedIdentifier = identifier.trim();
     const normalizedPhone = cleanPhone(normalizedIdentifier);
     const normalizedEmail = normalizedIdentifier.toLowerCase();

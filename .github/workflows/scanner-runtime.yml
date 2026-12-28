@@ -10,7 +10,7 @@ on:
       - "api-server/test/v2-2-upload-scanner-service-contract.test.ts"
       - ".github/workflows/scanner-runtime.yml"
   push:
-    branches: [main, develop]
+    branches: [main, develop, audit/next-phase-runtime-2026-12-28]
     paths:
       - "Dockerfile.scanner"
       - "services/upload-scanner/**"

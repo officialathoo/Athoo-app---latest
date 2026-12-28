@@ -5,6 +5,12 @@ on:
     paths:
       - ".github/workflows/phase-next-verification.yml"
       - "api-server/**"
+      - "athoo-app/**"
+      - "lib/**"
+      - "deploy/**"
+      - "services/upload-scanner/**"
+      - ".github/workflows/android-production-rollback.yml"
+      - "docs/runbooks/**"
       - "scripts/**"
       - "render.yaml"
       - ".env.production.example"
@@ -31,6 +37,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Verify release code
         run: pnpm run release:verify:code
+      - name: Validate optional HAProxy edge configuration (no production changes)
+        run: |
+          set -euo pipefail
+          command -v haproxy || { sudo apt-get update -qq && sudo apt-get install -y -qq haproxy; }
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -keyout "$RUNNER_TEMP/test-key.pem" -out "$RUNNER_TEMP/test-cert.pem" 2>/dev/null
+          cat "$RUNNER_TEMP/test-cert.pem" "$RUNNER_TEMP/test-key.pem" > "$RUNNER_TEMP/test-edge.pem"
+          sed "s|/etc/haproxy/certs/athoo-api.pem|$RUNNER_TEMP/test-edge.pem|; s|/run/haproxy/athoo-admin.sock|$RUNNER_TEMP/athoo-admin.sock|" deploy/haproxy/athoo-api.cfg > "$RUNNER_TEMP/athoo-api.cfg"
+          haproxy -c -f "$RUNNER_TEMP/athoo-api.cfg"
       - name: Low-volume, read-only production baseline
         env:
           BASELINE_API: https://athoo-api.onrender.com

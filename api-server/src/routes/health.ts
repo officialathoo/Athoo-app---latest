@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { eq, sql } from "drizzle-orm";
-import { db } from "@workspace/db";
+import { db, pool } from "@workspace/db";
 import { serviceAreasTable } from "@workspace/db/schema";
 import { HealthCheckResponse } from "@workspace/api-zod";
 import { getMigrationHealth } from "../lib/databaseMigrations";
@@ -101,6 +101,7 @@ router.get("/healthz/metrics", (req, res) => {
   res.json({
     status: "ok",
     runtime: runtimeMetricsSnapshot(Number(req.query.limit || 25)),
+    databasePool: { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount },
     queue: queueStats(),
     bookingSweeper: bookingSweeperStats(),
   });
