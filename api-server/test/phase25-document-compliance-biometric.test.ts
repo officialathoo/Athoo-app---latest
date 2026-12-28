@@ -126,11 +126,13 @@ test("provider and admin renewal workflows are secure, routed, counted, and deep
   assert.match(auth, /isAvailable: normalizedRole !== "provider"/);
 
   assert.match(admin, /Approve & Apply/);
+  assert.match(admin, /selected.status === "pending" && canWrite/);
+  assert.match(admin, /hasPermission\("verification\.write"\)/);
   assert.match(admin, /Rejection reason/);
   assert.match(admin, /const requestedStatus = searchParams\.get\("status"\)/);
   assert.match(sidebar, /pendingDocumentRenewals/);
-  assert.match(sidebar, /Document Renewals[\s\S]*verification\.write/);
-  assert.match(app, /Guard perm="verification\.write"><DocumentRenewalsPage/);
+  assert.match(sidebar, /Document Renewals[\s\S]*verification\.read/);
+  assert.match(app, /Guard perm="verification\.read"><DocumentRenewalsPage/);
   assert.match(routing, /admin\\\/document-renewals/);
   assert.match(routing, /"\/document-renewals"/);
   assert.match(provider, /createDocumentRenewal/);

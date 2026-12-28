@@ -234,7 +234,7 @@ export default function ProviderRegisterScreen() {
       const result = await ImagePicker.launchCameraAsync({
         mediaTypes: isVideo ? ("videos" as const) : ("images" as const),
         quality: 0.85,
-        ...(isVideo ? { videoMaxDuration: 30 } : { allowsEditing: true }),
+        ...(isVideo ? { videoMaxDuration: 30 } : { allowsEditing: false }),
       });
       if (!result.canceled && result.assets?.[0]) {
         setDocFiles(prev => ({ ...prev, [doc.id]: result.assets[0].uri }));
@@ -260,7 +260,7 @@ export default function ProviderRegisterScreen() {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: isVideo ? ("videos" as const) : ("images" as const),
         quality: 0.85,
-        ...(isVideo ? { videoMaxDuration: 30 } : { allowsEditing: true }),
+        ...(isVideo ? { videoMaxDuration: 30 } : { allowsEditing: false }),
       });
       if (!result.canceled && result.assets?.[0]) {
         setDocFiles(prev => ({ ...prev, [doc.id]: result.assets[0].uri }));
@@ -433,8 +433,8 @@ export default function ProviderRegisterScreen() {
         const failedRequired: string[] = [];
         for (const [docId, localUri] of docEntries) {
           try {
-            const ext = (localUri.split(".").pop() || "jpg").toLowerCase();
-            const contentType = ext === "mp4" || ext === "mov" ? "video/mp4" : "image/jpeg";
+            const ext = (localUri.split(/[?#]/)[0].split(".").pop() || "jpg").toLowerCase();
+            const contentType = ext === "mp4" ? "video/mp4" : ext === "mov" ? "video/quicktime" : ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : ext === "heic" || ext === "heif" ? "image/heic" : "image/jpeg";
             const objectPath = await uploadPickedImage(localUri, `${docId}.${ext}`, contentType, undefined, "private");
             await api.postDocument({
               type: docId,

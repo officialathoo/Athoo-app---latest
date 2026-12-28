@@ -31,7 +31,7 @@ test("legacy admin permission aliases resolve to canonical API permissions", () 
 
 test("admin notifications are stored and emitted through one helper", () => {
   const helper = read("api-server/src/lib/adminNotifications.ts");
-  assert.match(helper, /db\.insert\(adminNotificationsTable\)/);
+  assert.match(helper, /executor\.insert\(adminNotificationsTable\)/);
   assert.match(helper, /emitToRole\("admin", "notification:new"/);
   for (const file of ["account.ts", "subscriptions.ts", "payments.ts", "leads.ts"]) {
     assert.match(read(`api-server/src/routes/${file}`), /createAdminNotification/);

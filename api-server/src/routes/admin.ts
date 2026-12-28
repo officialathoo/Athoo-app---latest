@@ -1,3 +1,4 @@
+import { parseAdminReportRange } from "../domain/adminReportRange";
 import { createHash } from "node:crypto";
 import { invoiceVerificationPayload } from "../lib/invoiceVerification";
 import { providerCommissionIncentivesTable } from "@workspace/db/schema";
@@ -58,7 +59,7 @@ import {
   safeUserAllowlist,
 } from "../lib/admin";
 import { notifyUser, notifyUsers } from "../lib/notifications";
-import { createAdminNotification } from "../lib/adminNotifications";
+import { createAdminNotification, adminNotificationVisibility } from "../lib/adminNotifications";
 import { sendEmail, renderVerificationEmail } from "../lib/email";
 import { ADMIN_ROLES, validateAdminPermissions, hasAdminPermission } from "../lib/adminPermissions";
 import { revokeAllUserSessions } from "../lib/session";
@@ -429,7 +430,7 @@ router.get("/operations-inbox", requirePermission("dashboard.read"), async (req:
     if (hasAdminPermission(req.user!, "notifications.read") && includeType("admin_notification")) {
       const adminId = req.user!.userId;
       enqueue("admin_notification", db.select().from(adminNotificationsTable)
-        .where(or(eq(adminNotificationsTable.targetAdminId, adminId), isNull(adminNotificationsTable.targetAdminId)))
+        .where(adminNotificationVisibility(req.user!))
         .orderBy(desc(adminNotificationsTable.createdAt)).limit(perTypeLimit).then((rows) => rows.map((row) => ({
           resourceType: "admin_notification", id: row.id, status: "open", title: row.title,
           description: adminWorkPreview(row.message, 180, "Admin notification"),
@@ -456,7 +457,7 @@ router.get("/operations-inbox", requirePermission("dashboard.read"), async (req:
       }))));
     }
 
-    if (hasAdminPermission(req.user!, "verification.write")) {
+    if (hasAdminPermission(req.user!, "verification.read")) {
       if (includeType("provider_verification")) enqueue("provider_verification", db.select({
         id: usersTable.id, status: usersTable.verificationStatus, name: usersTable.name,
         publicId: usersTable.publicId, createdAt: usersTable.joinedAt,
@@ -665,7 +666,7 @@ router.post("/operations-inbox/seen", requirePermission("dashboard.read"), async
         readByAdminIds: sql`COALESCE(${adminNotificationsTable.readByAdminIds}, '[]'::jsonb) || jsonb_build_array(${adminId}::text)`,
       }).where(and(
         inArray(adminNotificationsTable.id, notificationIds),
-        or(eq(adminNotificationsTable.targetAdminId, adminId), isNull(adminNotificationsTable.targetAdminId)),
+        adminNotificationVisibility(req.user!),
         sql`NOT (COALESCE(${adminNotificationsTable.readByAdminIds}, '[]'::jsonb) @> jsonb_build_array(${adminId}::text))`,
       ));
     }
@@ -2660,24 +2661,19 @@ router.get("/notifications", requirePermission("notifications.read"), async (req
     const notifications = await db
       .select()
       .from(adminNotificationsTable)
-      .where(
-        or(
-          eq(adminNotificationsTable.targetAdminId, adminId),
-          sql`${adminNotificationsTable.targetAdminId} IS NULL`
-        )
-      )
+      .where(adminNotificationVisibility(req.user!))
       .orderBy(desc(adminNotificationsTable.createdAt))
       .limit(50);
 
     const withRead = notifications.map((n) => ({
-      ...n,
+      id: n.id, title: n.title, message: n.message, type: n.type, link: n.link, createdAt: n.createdAt,
       isRead: Array.isArray(n.readByAdminIds) ? n.readByAdminIds.includes(adminId) : false,
     }));
 
     const unreadResult = await db.execute<{ unread_count: number }>(sql`
       SELECT count(*)::int AS unread_count
       FROM admin_notifications
-      WHERE (target_admin_id = ${adminId} OR target_admin_id IS NULL)
+      WHERE ${adminNotificationVisibility(req.user!)}
         AND NOT (COALESCE(read_by_admin_ids, '[]'::jsonb) @> jsonb_build_array(${adminId}::text))
     `);
     const unreadCount = Number(unreadResult.rows[0]?.unread_count || 0);
@@ -2714,7 +2710,7 @@ router.patch("/notifications/:id/read", requirePermission("notifications.read"),
       UPDATE admin_notifications
       SET read_by_admin_ids = COALESCE(read_by_admin_ids, '[]'::jsonb) || jsonb_build_array(${adminId}::text)
       WHERE id = ${req.params.id as string}
-        AND (target_admin_id = ${adminId} OR target_admin_id IS NULL)
+        AND ${adminNotificationVisibility(req.user!)}
         AND NOT (COALESCE(read_by_admin_ids, '[]'::jsonb) @> jsonb_build_array(${adminId}::text))
       RETURNING id
     `);
@@ -2722,7 +2718,7 @@ router.patch("/notifications/:id/read", requirePermission("notifications.read"),
       const visible = await db.query.adminNotificationsTable.findFirst({
         where: and(
           eq(adminNotificationsTable.id, req.params.id as string),
-          or(eq(adminNotificationsTable.targetAdminId, adminId), isNull(adminNotificationsTable.targetAdminId)),
+          adminNotificationVisibility(req.user!),
         ),
       });
       if (!visible) return res.status(404).json({ error: "Notification not found" });
@@ -2742,7 +2738,7 @@ router.patch("/notifications/read-all", requirePermission("notifications.read"),
     await db.execute(sql`
       UPDATE admin_notifications
       SET read_by_admin_ids = COALESCE(read_by_admin_ids, '[]'::jsonb) || jsonb_build_array(${adminId}::text)
-      WHERE (target_admin_id = ${adminId} OR target_admin_id IS NULL)
+      WHERE ${adminNotificationVisibility(req.user!)}
         AND NOT (COALESCE(read_by_admin_ids, '[]'::jsonb) @> jsonb_build_array(${adminId}::text))
     `);
     return res.json({ success: true });
@@ -2760,7 +2756,7 @@ router.get("/admin-users", requireSuperAdmin, async (_req, res) => {
       .from(usersTable)
       .where(eq(usersTable.role, "admin"))
       .orderBy(desc(usersTable.joinedAt));
-    return res.json({ admins: admins.map((a) => safeUserAllowlist(a)) });
+    return res.json({ admins: admins.map((a) => safeUserAllowlist(a)), supportedRoles: ADMIN_ROLES });
   } catch (e) {
     return res.status(500).json({ error: "Failed to load admin users" });
   }
@@ -2972,31 +2968,30 @@ router.get("/finance/summary", requirePermission("finance.read"), async (_req, r
 
 router.get("/reports", requirePermission("reports.read"), async (req, res) => {
   try {
-    const fromInput = String(req.query.from || "").trim();
-    const toInput = String(req.query.to || "").trim();
-    const from = fromInput ? new Date(`${fromInput}T00:00:00.000Z`) : new Date(Date.now() - 30 * 86400000);
-    const to = toInput ? new Date(`${toInput}T23:59:59.999Z`) : new Date();
-    if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime()) || from > to) {
-      return res.status(400).json({ error: "A valid date range is required" });
-    }
-    if (to.getTime() - from.getTime() > 366 * 86400000) {
-      return res.status(400).json({ error: "Report date range cannot exceed 366 days" });
-    }
+    const range = parseAdminReportRange(req.query.from, req.query.to);
+    if (!range) return res.status(400).json({ error: "A valid report date range of up to five years is required" });
+    const { from, to, granularity } = range;
+    const bucketFormat = granularity === "month" ? sql.raw("'YYYY-MM'") : sql.raw("'YYYY-MM-DD'");
+    // All aggregate queries use one bounded read-only transaction. The global
+    // pool timeout remains a secondary safety bound and no raw rows leave it.
+    const report = await db.transaction(async tx => {
+    await tx.execute(sql`SET TRANSACTION READ ONLY`);
+    await tx.execute(sql`SET LOCAL statement_timeout = '5000ms'`);
     const completionTs = sql`coalesce(${bookingsTable.jobCompletedAt}, ${bookingsTable.updatedAt})`;
 
-    const revenueTrend = () => db.select({
-      day: sql<string>`to_char(${completionTs}, 'YYYY-MM-DD')`,
+    const revenueTrend = () => tx.select({
+      day: sql<string>`to_char(${completionTs}, ${bucketFormat})`,
       completedBookings: sql<number>`count(*)::int`,
-      jobValue: sql<number>`coalesce(sum(${completedJobValue}),0)::int`,
-      commission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::int`,
-      providerEarnings: sql<number>`coalesce(sum(${bookingsTable.providerAmount}),0)::int`,
+      jobValue: sql<number>`coalesce(sum(${completedJobValue}),0)::float8`,
+      commission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::float8`,
+      providerEarnings: sql<number>`coalesce(sum(${bookingsTable.providerAmount}),0)::float8`,
       }).from(bookingsTable)
       .where(and(eq(bookingsTable.status, "completed"), gte(completionTs, from), lte(completionTs, to)))
-      .groupBy(sql`to_char(${completionTs}, 'YYYY-MM-DD')`)
-      .orderBy(sql`to_char(${completionTs}, 'YYYY-MM-DD')`);
+      .groupBy(sql`to_char(${completionTs}, ${bucketFormat})`)
+      .orderBy(sql`to_char(${completionTs}, ${bucketFormat})`);
 
     if (req.query.view === "trend") {
-      return res.json({ revenueByDay: await revenueTrend() });
+      return { revenueByDay: await revenueTrend() };
     }
 
     const [
@@ -3009,16 +3004,16 @@ router.get("/reports", requirePermission("reports.read"), async (req, res) => {
       cashMovements,
       ledgerByDay,
     ] = await Promise.all([
-      db.select({ status: bookingsTable.status, count: sql<number>`count(*)::int` })
+      tx.select({ status: bookingsTable.status, count: sql<number>`count(*)::int` })
         .from(bookingsTable)
         .where(and(gte(bookingsTable.createdAt, from), lte(bookingsTable.createdAt, to)))
         .groupBy(bookingsTable.status),
 
-      db.select({
+      tx.select({
         service: bookingsTable.service,
         count: sql<number>`count(*)::int`,
-        jobValue: sql<number>`coalesce(sum(${completedJobValue}),0)::int`,
-        commission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::int`,
+        jobValue: sql<number>`coalesce(sum(${completedJobValue}),0)::float8`,
+        commission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::float8`,
       }).from(bookingsTable)
         .where(and(eq(bookingsTable.status, "completed"), gte(completionTs, from), lte(completionTs, to)))
         .groupBy(bookingsTable.service)
@@ -3027,48 +3022,53 @@ router.get("/reports", requirePermission("reports.read"), async (req, res) => {
 
       revenueTrend(),
 
-      db.select({
-        day: sql<string>`to_char(${usersTable.joinedAt}, 'YYYY-MM-DD')`,
+      tx.select({
+        day: sql<string>`to_char(${usersTable.joinedAt}, ${bucketFormat})`,
         customers: sql<number>`count(*) filter (where ${usersTable.role} = 'customer')::int`,
         providers: sql<number>`count(*) filter (where ${usersTable.role} = 'provider')::int`,
       }).from(usersTable)
         .where(and(gte(usersTable.joinedAt, from), lte(usersTable.joinedAt, to)))
-        .groupBy(sql`to_char(${usersTable.joinedAt}, 'YYYY-MM-DD')`)
-        .orderBy(sql`to_char(${usersTable.joinedAt}, 'YYYY-MM-DD')`),
+        .groupBy(sql`to_char(${usersTable.joinedAt}, ${bucketFormat})`)
+        .orderBy(sql`to_char(${usersTable.joinedAt}, ${bucketFormat})`),
 
-      db.select({
-        id: usersTable.id, name: usersTable.name, totalJobs: usersTable.totalJobs,
+      tx.select({
+        id: usersTable.id, name: usersTable.name, totalJobs: sql<number>`count(*)::int`,
         rating: usersTable.rating, ratingCount: usersTable.ratingCount,
-        pendingCommission: usersTable.pendingCommission, totalCommission: usersTable.totalCommission,
-      }).from(usersTable).where(eq(usersTable.role, "provider")).orderBy(desc(usersTable.totalJobs)).limit(10),
+        pendingCommission: usersTable.pendingCommission, totalCommission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::float8`,
+      }).from(bookingsTable).innerJoin(usersTable, eq(bookingsTable.providerId, usersTable.id))
+        .where(and(eq(usersTable.role, "provider"), eq(bookingsTable.status, "completed"), gte(completionTs, from), lte(completionTs, to)))
+        .groupBy(usersTable.id, usersTable.name, usersTable.rating, usersTable.ratingCount, usersTable.pendingCommission)
+        .orderBy(sql`count(*) DESC`, usersTable.id).limit(10),
 
-      db.select({ service: bookingsTable.service, count: sql<number>`count(*)::int` })
+      tx.select({ service: bookingsTable.service, count: sql<number>`count(*)::int` })
         .from(bookingsTable)
         .where(and(eq(bookingsTable.status, "completed"), gte(completionTs, from), lte(completionTs, to)))
         .groupBy(bookingsTable.service).orderBy(sql`count(*) desc`).limit(8),
 
-      db.select({ entryType: financeLedgerTable.entryType, amount: sql<number>`coalesce(sum(${financeLedgerTable.amount}),0)::int`, count: sql<number>`count(*)::int` })
+      tx.select({ entryType: financeLedgerTable.entryType, amount: sql<number>`coalesce(sum(${financeLedgerTable.amount}),0)::float8`, count: sql<number>`count(*)::int` })
         .from(financeLedgerTable)
         .where(and(gte(financeLedgerTable.occurredAt, from), lte(financeLedgerTable.occurredAt, to)))
         .groupBy(financeLedgerTable.entryType),
 
-      db.select({
-        day: sql<string>`to_char(${financeLedgerTable.occurredAt}, 'YYYY-MM-DD')`,
-        commissions: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'commission_received'),0)::int`,
-        withdrawals: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'provider_withdrawal'),0)::int`,
-        promoReimbursements: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'customer_promo_reimbursement'),0)::int`,
-        refunds: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'customer_refund'),0)::int`,
-        subscriptions: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'subscription_received'),0)::int`,
+      tx.select({
+        day: sql<string>`to_char(${financeLedgerTable.occurredAt}, ${bucketFormat})`,
+        commissions: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'commission_received'),0)::float8`,
+        withdrawals: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'provider_withdrawal'),0)::float8`,
+        promoReimbursements: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'customer_promo_reimbursement'),0)::float8`,
+        refunds: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'customer_refund'),0)::float8`,
+        subscriptions: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'subscription_received'),0)::float8`,
       }).from(financeLedgerTable)
         .where(and(gte(financeLedgerTable.occurredAt, from), lte(financeLedgerTable.occurredAt, to)))
-        .groupBy(sql`to_char(${financeLedgerTable.occurredAt}, 'YYYY-MM-DD')`)
-        .orderBy(sql`to_char(${financeLedgerTable.occurredAt}, 'YYYY-MM-DD')`),
+        .groupBy(sql`to_char(${financeLedgerTable.occurredAt}, ${bucketFormat})`)
+        .orderBy(sql`to_char(${financeLedgerTable.occurredAt}, ${bucketFormat})`),
     ]);
 
-    return res.json({
+    return {
       bookingsByStatus, bookingsByService, revenueByDay, newUsersByDay, topProviders, topServices,
-      cashMovements, ledgerByDay, period: { from: from.toISOString(), to: to.toISOString() },
+      cashMovements, ledgerByDay, granularity, providerRankingScope: "period", period: { from: from.toISOString(), to: to.toISOString() },
+    };
     });
+    return res.json(report);
   } catch (e) {
     logger.error({ err: e }, "reports error");
     return res.status(500).json({ error: "Failed to generate reports" });
@@ -3080,6 +3080,8 @@ router.get("/reports", requirePermission("reports.read"), async (req, res) => {
 router.get("/export/:type", requirePermission("export.read"), async (req: AuthRequest, res) => {
   try {
     const type = String(req.params.type || "");
+    const resourcePerm: Record<string, string> = { users: "users.read", providers: "users.read", bookings: "bookings.read", finance: "finance.read", support: "support.read" };
+    if (resourcePerm[type] && !hasAdminPermission((req as AuthRequest).user!, resourcePerm[type])) return res.status(403).json({ error: "Export permission is required for this data" });
     const fromInput = String(req.query.from || "").trim();
     const toInput = String(req.query.to || "").trim();
     const from = fromInput ? new Date(`${fromInput}T00:00:00.000Z`) : new Date(Date.now() - 30 * 86400000);
@@ -3531,6 +3533,7 @@ router.get("/sidebar-counts", requirePermission("dashboard.read"), async (req: A
   try {
     const startedAt = Date.now();
     const adminId = req.user!.userId;
+    const can = (permission: string) => hasAdminPermission(req.user!, permission);
 
     // Keep the badge snapshot authoritative while avoiding fourteen separate
     // Neon round trips on every admin route change. PostgreSQL can execute the
@@ -3552,29 +3555,29 @@ router.get("/sidebar-counts", requirePermission("dashboard.read"), async (req: A
       unread_notifications: number;
     }>(sql`
       SELECT
-        (SELECT count(*)::int FROM users WHERE role = 'provider' AND verification_status = 'pending') AS pending_verifications,
-        (SELECT count(*)::int FROM provider_document_update_requests WHERE status = 'pending') AS pending_document_renewals,
-        (SELECT count(*)::int FROM commission_payments WHERE status = 'pending') AS pending_commission_payments,
-        (SELECT count(*)::int FROM withdrawal_requests WHERE status = 'pending') AS pending_withdrawals,
-        (SELECT count(*)::int FROM refund_requests WHERE status = 'pending') AS pending_refunds,
-        (SELECT count(*)::int FROM support_tickets WHERE status IN ('open', 'in_progress')) AS open_support_tickets,
-        (SELECT count(*)::int FROM hourly_rate_requests WHERE status = 'pending') AS pending_rate_requests,
-        (SELECT count(*)::int FROM user_subscriptions WHERE status = 'pending') AS pending_subscriptions,
-        (SELECT count(*)::int FROM service_add_requests WHERE status = 'pending') AS pending_service_requests,
-        (SELECT count(*)::int FROM account_deletion_requests WHERE status = 'pending') AS pending_deletion_requests,
-        (SELECT count(*)::int FROM users
+        CASE WHEN ${can("verification.read")} THEN (SELECT count(*)::int FROM users WHERE role = 'provider' AND verification_status IN ('pending', 'in_process')) ELSE 0 END AS pending_verifications,
+        CASE WHEN ${can("verification.read")} THEN (SELECT count(*)::int FROM provider_document_update_requests WHERE status = 'pending') ELSE 0 END AS pending_document_renewals,
+        CASE WHEN ${can("finance.read")} THEN (SELECT count(*)::int FROM commission_payments WHERE status = 'pending') ELSE 0 END AS pending_commission_payments,
+        CASE WHEN ${can("finance.read")} THEN (SELECT count(*)::int FROM withdrawal_requests WHERE status = 'pending') ELSE 0 END AS pending_withdrawals,
+        CASE WHEN ${can("finance.read")} THEN (SELECT count(*)::int FROM refund_requests WHERE status = 'pending') ELSE 0 END AS pending_refunds,
+        CASE WHEN ${can("complaints.read")} THEN (SELECT count(*)::int FROM support_tickets WHERE status IN ('open', 'in_progress')) ELSE 0 END AS open_support_tickets,
+        CASE WHEN ${can("verification.read")} THEN (SELECT count(*)::int FROM hourly_rate_requests WHERE status = 'pending') ELSE 0 END AS pending_rate_requests,
+        CASE WHEN ${can("finance.read")} THEN (SELECT count(*)::int FROM user_subscriptions WHERE status = 'pending') ELSE 0 END AS pending_subscriptions,
+        CASE WHEN ${can("operations.read")} THEN (SELECT count(*)::int FROM service_add_requests WHERE status = 'pending') ELSE 0 END AS pending_service_requests,
+        CASE WHEN ${can("operations.read")} THEN (SELECT count(*)::int FROM account_deletion_requests WHERE status = 'pending') ELSE 0 END AS pending_deletion_requests,
+        CASE WHEN ${can("users.read")} THEN (SELECT count(*)::int FROM users
           WHERE inactivity_state = 'review'
             AND account_status = 'active'
             AND is_deactivated = false
-            AND is_blocked = false) AS inactive_accounts_for_review,
-        (SELECT count(*)::int FROM report_issues WHERE status IN ('open', 'under_review')) AS open_reported_issues,
-        (SELECT count(*)::int FROM negotiations
+            AND is_blocked = false) ELSE 0 END AS inactive_accounts_for_review,
+        CASE WHEN ${can("support.read")} THEN (SELECT count(*)::int FROM report_issues WHERE status IN ('open', 'under_review')) ELSE 0 END AS open_reported_issues,
+        CASE WHEN ${can("operations.read")} THEN (SELECT count(*)::int FROM negotiations
           WHERE status IN ('customer_offer', 'provider_counter')
             AND expires_at IS NOT NULL
-            AND expires_at <= CURRENT_TIMESTAMP) AS overdue_negotiations,
-        (SELECT count(*)::int FROM admin_notifications
-          WHERE (target_admin_id = ${adminId} OR target_admin_id IS NULL)
-            AND NOT (COALESCE(read_by_admin_ids, '[]'::jsonb) @> jsonb_build_array(${adminId}::text))) AS unread_notifications
+            AND expires_at <= CURRENT_TIMESTAMP) ELSE 0 END AS overdue_negotiations,
+        CASE WHEN ${can("notifications.read")} THEN (SELECT count(*)::int FROM admin_notifications
+          WHERE ${adminNotificationVisibility(req.user!)}
+            AND NOT (COALESCE(read_by_admin_ids, '[]'::jsonb) @> jsonb_build_array(${adminId}::text))) ELSE 0 END AS unread_notifications
     `);
     const row = result.rows[0];
     const count = (value: unknown) => Number(value || 0);

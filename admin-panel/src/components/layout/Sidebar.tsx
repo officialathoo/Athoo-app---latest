@@ -9,9 +9,10 @@ import {
   Briefcase, Zap, Globe, Flag, TrendingUp, Phone, History, Ban, FileText,
   UserPlus, Mail, BookOpenCheck,
 } from "lucide-react";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import { api } from "@/lib/api";
-import { adminRealtime } from "@/lib/adminRealtime";
+import { useQuery } from "@tanstack/react-query";
+import { ADMIN_LIVE_POLL_MS, SIDEBAR_COUNTS_KEY, visibleSidebarCounts } from "@/lib/adminLiveState";
 import type { AdminUser, SidebarCounts } from "@/lib/types";
 import { hasAdminUiPermission } from "@/lib/permissions";
 
@@ -37,7 +38,7 @@ const NAV_SECTIONS: NavSection[] = [
     id: "main",
     label: "Operations",
     items: [
-      { to: "/", label: "Dashboard", icon: LayoutDashboard, exact: true },
+      { to: "/", label: "Dashboard", icon: LayoutDashboard, exact: true, perm: "dashboard.read" },
       { to: "/operations-inbox", label: "Operations Inbox", icon: Inbox, perm: "dashboard.read" },
       { to: "/live-jobs", label: "Live Jobs", icon: Zap, perm: "operations.read" },
       { to: "/users", label: "Users", icon: Users, perm: "users.read" },
@@ -45,14 +46,14 @@ const NAV_SECTIONS: NavSection[] = [
       { to: "/providers", label: "Providers", icon: UserCog, perm: "users.read" },
       { to: "/bookings", label: "Bookings", icon: ClipboardList, perm: "operations.read" },
       { to: "/negotiations", label: "Negotiations", icon: MessageCircle, perm: "operations.read" },
-      { to: "/verification", label: "Verification", icon: ShieldCheck, perm: "verification.write" },
-      { to: "/document-renewals", label: "Document Renewals", icon: FileText, perm: "verification.write" },
+      { to: "/verification", label: "Verification", icon: ShieldCheck, perm: "verification.read" },
+      { to: "/document-renewals", label: "Document Renewals", icon: FileText, perm: "verification.read" },
       { to: "/requests", label: "Requests", icon: Inbox, perm: "operations.read" },
       { to: "/complaints", label: "Complaints", icon: MessageSquareWarning, perm: "complaints.read" },
       { to: "/chat-moderation", label: "Chat Moderation", icon: MessageCircle, perm: "complaints.read" },
       { to: "/reviews", label: "Review Moderation", icon: Star, perm: "complaints.read" },
       { to: "/reported-issues", label: "Reported Issues", icon: Flag, perm: "support.read" },
-      { to: "/rate-requests", label: "Rate Requests", icon: TrendingUp, perm: "verification.write" },
+      { to: "/rate-requests", label: "Rate Requests", icon: TrendingUp, perm: "verification.read" },
     ],
   },
   {
@@ -63,8 +64,8 @@ const NAV_SECTIONS: NavSection[] = [
       { to: "/finance", label: "Finance Overview", icon: Wallet, perm: "finance.read" },
       { to: "/invoices", label: "Invoices", icon: FileText, perm: "finance.read" },
       { to: "/commission", label: "Commission", icon: Receipt, perm: "finance.read" },
-      { to: "/withdrawals", label: "Withdrawals", icon: ArrowUpFromLine, perm: "finance.write" },
-      { to: "/refunds", label: "Refunds", icon: RotateCcw, perm: "finance.write" },
+      { to: "/withdrawals", label: "Withdrawals", icon: ArrowUpFromLine, perm: "finance.read" },
+      { to: "/refunds", label: "Refunds", icon: RotateCcw, perm: "finance.read" },
       { to: "/payment-accounts", label: "Payment Accounts", icon: Building2, perm: "finance.read" },
       { to: "/plans?tab=subs&status=pending", label: "Subscription Reviews", icon: Crown, perm: "finance.read" },
     ],
@@ -76,8 +77,8 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { to: "/leads", label: "Leads & Waitlist", icon: UserPlus, perm: "users.read" },
       { to: "/marketing", label: "Banners & Popups", icon: Image, perm: "marketing.read" },
-      { to: "/broadcasts", label: "Broadcasts", icon: Megaphone, perm: "broadcast.write" },
-      { to: "/promotions", label: "Promotions", icon: Tag, perm: "promotions.write" },
+      { to: "/broadcasts", label: "Broadcasts", icon: Megaphone, perm: "broadcasts.read" },
+      { to: "/promotions", label: "Promotions", icon: Tag, perm: "promotions.read" },
       { to: "/faqs", label: "Help & FAQs", icon: HelpCircle, perm: "marketing.read" },
     ],
   },
@@ -118,6 +119,7 @@ const NAV_SECTIONS: NavSection[] = [
 ];
 
 const ROLE_BADGES: Record<string, { label: string; color: string; icon: React.ReactNode }> = {
+  custom: { label: "Custom access", color: "bg-slate-700 text-slate-200 border-slate-600", icon: <Shield size={10} /> },
   super_admin: { label: "Super Admin", color: "bg-purple-500/20 text-purple-300 border-purple-500/30", icon: <Crown size={10} /> },
   ops: { label: "Operations", color: "bg-blue-500/20 text-blue-300 border-blue-500/30", icon: <Settings2 size={10} /> },
   finance: { label: "Finance", color: "bg-green-500/20 text-green-300 border-green-500/30", icon: <DollarSign size={10} /> },
@@ -135,30 +137,15 @@ export function Sidebar({ admin, onLogout }: SidebarProps) {
   const [location] = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
-  const [sidebarCounts, setSidebarCounts] = useState<SidebarCounts | null>(null);
-
-  const fetchCounts = useCallback(async () => {
-    try {
-      const res = await api<{ counts: SidebarCounts }>("/api/admin/sidebar-counts");
-      if (res?.counts) setSidebarCounts(res.counts);
-    } catch { /* non-fatal */ }
-  }, []);
-
-  useEffect(() => {
-    fetchCounts();
-    const interval = setInterval(fetchCounts, 60_000);
-    // React instantly to the same realtime stream the notification bell uses,
-    // so counters (withdrawals, refunds, verifications, tickets) don't sit
-    // stale for up to a minute after an admin action or a new item arrives.
-    adminRealtime.connect();
-    const off = adminRealtime.on((msg) => {
-      if (msg.type === "notification:new" || msg.type === "admin:event") fetchCounts();
-    });
-    return () => {
-      clearInterval(interval);
-      off();
-    };
-  }, [fetchCounts]);
+  const countsQuery = useQuery({
+    queryKey: SIDEBAR_COUNTS_KEY,
+    queryFn: ({ signal }) => api<{ counts: SidebarCounts }>("/api/admin/sidebar-counts", { signal }),
+    enabled: hasAdminUiPermission(admin, "dashboard.read"),
+    refetchInterval: ADMIN_LIVE_POLL_MS,
+    refetchOnWindowFocus: true,
+    staleTime: 5_000,
+  });
+  const sidebarCounts = visibleSidebarCounts(countsQuery.data?.counts, admin);
 
   const countMap: Record<string, number> = {
     "/operations-inbox": (sidebarCounts?.pendingVerifications || 0) + (sidebarCounts?.pendingDocumentRenewals || 0) + (sidebarCounts?.pendingCommissionPayments || 0) + (sidebarCounts?.pendingWithdrawals || 0) + (sidebarCounts?.pendingRefunds || 0) + (sidebarCounts?.openSupportTickets || 0) + (sidebarCounts?.pendingRateRequests || 0) + (sidebarCounts?.pendingSubscriptions || 0) + (sidebarCounts?.pendingServiceRequests || 0) + (sidebarCounts?.pendingDeletionRequests || 0) + (sidebarCounts?.inactiveAccountsForReview || 0) + (sidebarCounts?.openReportedIssues || 0) + (sidebarCounts?.overdueNegotiations || 0) + (sidebarCounts?.unreadNotifications || 0),
@@ -286,6 +273,7 @@ export function Sidebar({ admin, onLogout }: SidebarProps) {
         </div>
       )}
 
+      {countsQuery.isError && <button className="mx-3 mt-2 rounded-lg border border-amber-700/60 px-3 py-2 text-left text-xs text-amber-200" onClick={() => void countsQuery.refetch()} type="button">Badge counts unavailable · Retry</button>}
       {/* Nav */}
       <nav
         ref={(el) => {

@@ -107,19 +107,25 @@ const EMPTY_BANNER: BannerFormData = {
   linkTarget: "", targetAudience: "all", isActive: true, sortOrder: "0", expiresAt: "",
 };
 
-function BannerPreview({ title, subtitle, imageUrl, bgColorFrom, bgColorTo }: Pick<Banner, "title" | "subtitle" | "imageUrl" | "bgColorFrom" | "bgColorTo">) {
+function BannerPreview({ title, subtitle, imageUrl, bgColorFrom, bgColorTo, linkType }: Pick<Banner, "title" | "subtitle" | "imageUrl" | "bgColorFrom" | "bgColorTo" | "linkType">) {
   const media = imageUrl?.trim();
+  const [failedImage, setFailedImage] = useState("");
+  const safeColor = (value: string, fallback: string) => /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
+  const gradient = `linear-gradient(135deg, ${safeColor(bgColorFrom, "#1A6EE0")}, ${safeColor(bgColorTo, "#0D4BA0")})`;
   return (
-    <div className="flex min-h-24 items-center gap-3 p-4" style={{ background: `linear-gradient(135deg, ${bgColorFrom}, ${bgColorTo})` }}>
-      <div className="min-w-0 flex-1 rounded-lg bg-slate-950/85 px-3 py-2 text-white [overflow-wrap:anywhere]">
-        <p className="text-sm font-semibold">{title || "Banner Title"}</p>
-        {subtitle && <p className="mt-1 text-xs text-slate-100">{subtitle}</p>}
+    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <div className="h-[3px]" style={{ background: gradient }} />
+      <div className="flex min-h-[106px] items-center gap-3 p-3.5">
+        <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+          <p className="text-base font-semibold leading-snug text-slate-900">{title || "Banner title"}</p>
+          {subtitle && <p className="mt-1 text-xs leading-relaxed text-slate-600">{subtitle}</p>}
+          {linkType !== "none" && <span className="mt-2 inline-block text-xs font-semibold text-blue-700">View details ›</span>}
+        </div>
+        <div className="relative flex h-[76px] w-[76px] shrink-0 items-center justify-center overflow-hidden rounded-xl" style={{ background: gradient }}>
+          <span className="flex h-11 w-11 items-center justify-center rounded-full bg-slate-950/75 text-white"><Image size={22} /></span>
+          {media && /^https:\/\//i.test(media) && failedImage !== media && <img src={media} alt="" loading="lazy" referrerPolicy="no-referrer" className="absolute inset-0 h-full w-full object-cover" onError={() => setFailedImage(media)} />}
+        </div>
       </div>
-      {media && /^https:\/\//i.test(media) && (
-        <img src={media} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-16 w-16 shrink-0 rounded-lg object-cover sm:w-24"
-          onError={(event) => { event.currentTarget.style.visibility = "hidden"; }}
-          onLoad={(event) => { event.currentTarget.style.visibility = "visible"; }} />
-      )}
     </div>
   );
 }
@@ -170,7 +176,7 @@ function BannerModal({ mode, initial, categories, onClose, onSave, saving }: {
               placeholder="https://..." />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">Background Gradient</label>
+            <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">Accent Gradient</label>
             <AdvancedGradientPicker
               from={form.bgColorFrom}
               to={form.bgColorTo}

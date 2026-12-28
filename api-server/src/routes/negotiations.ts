@@ -1,3 +1,4 @@
+import { createAdminNotification } from "../lib/adminNotifications";
 import { bookingWindowError } from "../domain/booking-schedule";
 import { MAX_HOURLY_OFFER_PKR, MAX_TRAVEL_CHARGE_PKR } from "../domain/bookingAmounts";
 import crypto from "crypto";
@@ -695,6 +696,7 @@ router.patch("/:id/accept", requireAuth, async (req: AuthRequest, res: Response)
       emitToUser(neg.customerId, "booking:updated", { booking });
       emitToUser(neg.providerId, "booking:new", { booking });
       emitToRole("admin", "admin:event", { type: "booking:new" });
+      await createAdminNotification({ title: "New negotiated booking", message: "A negotiation was converted into a booking.", type: "booking", link: `/admin/bookings/${booking.id}` }, `booking:${booking.id}`).catch(error => logger.warn({ err: error }, "Admin notification delivery failed"));
 
       notifyUser({
         userId: neg.customerId,

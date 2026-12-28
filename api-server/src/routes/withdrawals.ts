@@ -1,3 +1,4 @@
+import { persistAdminNotification, publishAdminNotification } from "../lib/adminNotifications";
 import { FinanceLedgerConflictError, recordFinanceLedgerEntry, isUniqueConflict } from "../lib/financeLedger";
 import { parsePlainText } from "../lib/contentSecurity";
 import { sameFinancialRequest } from "../domain/financialRequestIdentity";
@@ -148,7 +149,8 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       }
 
       await tx.insert(withdrawalRequestsTable).values(row);
-      return { ok: true as const, existing: null };
+      const adminNotice = await persistAdminNotification(tx, { title: "New withdrawal request", message: "A provider submitted a withdrawal request for review.", type: "withdrawal", link: `/admin/withdrawals/${row.id}` }, `withdrawal:${row.id}`);
+      return { ok: true as const, existing: null, adminNotice };
     });
 
     if (!result.ok) {
@@ -160,7 +162,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     }
 
     if (!result.existing) {
-      emitToRole("admin", "notification:new", { type: "withdrawal" });
+      publishAdminNotification("adminNotice" in result ? result.adminNotice : undefined);
     }
 
     res.status(result.existing ? 200 : 201).json({ withdrawal: result.existing || row, duplicate: Boolean(result.existing) });

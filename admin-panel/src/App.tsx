@@ -8,7 +8,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { Header } from "@/components/layout/Header";
 import { LoginPage } from "@/pages/LoginPage";
-import { useAdmin } from "@/hooks/useAdmin";
+import { AdminSessionContext, useAdminSession } from "@/hooks/useAdmin";
+import { AdminLiveBridge } from "@/components/layout/AdminLiveBridge";
 import { Loader2, Lock } from "lucide-react";
 
 // Code-split every route, including the chart-heavy dashboard.
@@ -82,7 +83,7 @@ function AccessDenied() {
   );
 }
 
-const AdminPermissionContext = createContext<ReturnType<typeof useAdmin>["admin"]>(null);
+const AdminPermissionContext = createContext<ReturnType<typeof useAdminSession>["admin"]>(null);
 
 function Guard({ perm, children }: { perm: string; children: React.ReactNode }) {
   const admin = useContext(AdminPermissionContext);
@@ -103,7 +104,6 @@ function SuperAdminGuard({ children }: { children: React.ReactNode }) {
 // browser is idle, so first navigation into each area renders instantly.
 const IDLE_PREFETCH: { key: unknown[]; perm: string; load: () => Promise<unknown> }[] = [
   { key: ["admin", "dashboard"], perm: "dashboard.read", load: () => api<{ dashboard: unknown }>("/api/admin/dashboard") },
-  { key: ["sidebar-counts"], perm: "dashboard.read", load: () => api<{ counts: unknown }>("/api/admin/sidebar-counts") },
   { key: ["support-tickets", "all", "all", "", "", "", "", 1], perm: "support.read", load: () => api<{ tickets: unknown }>("/api/admin/support", { params: { status: "all", priority: "all", page: 1, limit: 25 } }) },
   { key: ["report-issues", "all"], perm: "support.read", load: () => api<{ reports: unknown }>("/api/admin/report-issues") },
 ];
@@ -124,7 +124,8 @@ function IdlePrefetch({ admin, enabled }: { admin: any; enabled: boolean }) {
 }
 
 function AppShell() {
-  const { token, admin, loading, login, logout, refresh, sessionError } = useAdmin();
+  const session = useAdminSession();
+  const { token, admin, loading, login, logout, refresh, sessionError } = session;
   const [location] = useLocation();
   const search = useSearch();
 
@@ -137,7 +138,7 @@ function AppShell() {
   }
 
   if (!token) {
-    return <LoginPage onLogin={login} />;
+    return <LoginPage onLogin={async (...args) => { queryClient.clear(); await login(...args); }} />;
   }
 
   if (!admin && sessionError) {
@@ -159,7 +160,8 @@ function AppShell() {
     <div className="flex h-screen bg-slate-50 overflow-hidden">
       <a href="#admin-main-content" className="skip-link">Skip to main content</a>
       <IdlePrefetch admin={admin} enabled={Boolean(token)} />
-      <Sidebar admin={admin} onLogout={logout} />
+      <AdminLiveBridge admin={admin} />
+      <Sidebar admin={admin} onLogout={async () => { await logout(); queryClient.clear(); }} />
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         <Header pathname={location} />
         <main id="admin-main-content" tabIndex={-1} className="flex-1 overflow-y-auto p-4 sm:p-6">
@@ -188,10 +190,10 @@ function AppShell() {
                 <Guard perm="operations.read"><NegotiationsPage key={search} /></Guard>
               </Route>
               <Route path="/verification">
-                <Guard perm="verification.write"><VerificationPage key={search} /></Guard>
+                <Guard perm="verification.read"><VerificationPage key={search} /></Guard>
               </Route>
               <Route path="/document-renewals">
-                <Guard perm="verification.write"><DocumentRenewalsPage /></Guard>
+                <Guard perm="verification.read"><DocumentRenewalsPage /></Guard>
               </Route>
               <Route path="/finance">
                 <Guard perm="finance.read"><FinancePage /></Guard>
@@ -200,19 +202,19 @@ function AppShell() {
                 <Guard perm="finance.read"><CommissionPaymentsPage /></Guard>
               </Route>
               <Route path="/withdrawals">
-                <Guard perm="finance.write"><WithdrawalsPage key={search} /></Guard>
+                <Guard perm="finance.read"><WithdrawalsPage key={search} /></Guard>
               </Route>
               <Route path="/refunds">
-                <Guard perm="finance.write"><RefundsPage key={search} /></Guard>
+                <Guard perm="finance.read"><RefundsPage key={search} /></Guard>
               </Route>
               <Route path="/requests">
                 <Guard perm="operations.read"><RequestsPage /></Guard>
               </Route>
               <Route path="/broadcasts">
-                <Guard perm="broadcast.write"><BroadcastsPage /></Guard>
+                <Guard perm="broadcasts.read"><BroadcastsPage /></Guard>
               </Route>
               <Route path="/complaints">
-                <Guard perm="complaints.write"><ComplaintsPage key={search} /></Guard>
+                <Guard perm="complaints.read"><ComplaintsPage key={search} /></Guard>
               </Route>
               <Route path="/chat-moderation">
                 <Guard perm="complaints.read"><ChatModerationPage /></Guard>
@@ -227,7 +229,7 @@ function AppShell() {
                 <Guard perm="marketing.read"><FaqsPage /></Guard>
               </Route>
               <Route path="/promotions">
-                <Guard perm="promotions.write"><PromotionsPage key={search} /></Guard>
+                <Guard perm="promotions.read"><PromotionsPage key={search} /></Guard>
               </Route>
               <Route path="/reports">
                 <Guard perm="reports.read"><ReportsPage /></Guard>
@@ -258,7 +260,7 @@ function AppShell() {
                 <Guard perm="support.read"><ReportedIssuesPage /></Guard>
               </Route>
               <Route path="/rate-requests">
-                <Guard perm="verification.write"><RateRequestsPage /></Guard>
+                <Guard perm="verification.read"><RateRequestsPage /></Guard>
               </Route>
               <Route path="/emergency-contacts"><Guard perm="settings.read"><EmergencyContactsPage /></Guard></Route>
               <Route path="/push-notifications"><GuardAny perms={["notifications.read", "notifications.write"]}><PushNotificationsPage /></GuardAny></Route>
@@ -285,7 +287,7 @@ function AppShell() {
       </div>
     </div>
   );
-  return <AdminPermissionContext.Provider value={admin}>{shell}</AdminPermissionContext.Provider>;
+  return <AdminSessionContext.Provider value={session}><AdminPermissionContext.Provider value={admin}>{shell}</AdminPermissionContext.Provider></AdminSessionContext.Provider>;
 }
 
 function App() {

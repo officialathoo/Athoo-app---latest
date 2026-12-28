@@ -1,3 +1,4 @@
+import { persistAdminNotification, publishAdminNotification } from "../lib/adminNotifications";
 import { parsePlainText } from "../lib/contentSecurity";
 import { UPLOADED_VIDEO_TYPES } from "../lib/uploadContentPolicy";
 import { calculateBillingDiscount } from "../domain/billingPromotions";
@@ -941,7 +942,8 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
         }
       }
 
-      return { booking: insertedBooking, duplicate: false as const };
+      const adminNotice = await persistAdminNotification(tx, { title: "New booking", message: "A customer created a booking request.", type: "booking", link: `/admin/bookings/${insertedBooking.id}` }, `booking:${insertedBooking.id}`);
+      return { booking: insertedBooking, duplicate: false as const, adminNotice };
     });
 
     if (!createResult.booking) {
@@ -961,7 +963,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     emitToUser(providerId, "booking:new", { booking: sanitizeBookingForViewer(createdBooking, "provider", providerId) });
     emitToUser(userId, "booking:updated", { booking: sanitizeBookingForViewer(createdBooking, "customer", userId) });
     // Broadcast to all admin sockets so the live admin dashboard updates without polling.
-    emitToRole("admin", "admin:event", { type: "booking:new" });
+    publishAdminNotification("adminNotice" in createResult ? createResult.adminNotice : undefined);
     notifyUser({
       userId: providerId,
       title: "New booking request",

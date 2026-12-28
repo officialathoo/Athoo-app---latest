@@ -1,3 +1,4 @@
+import { persistAdminNotification, publishAdminNotification } from "../lib/adminNotifications";
 import { cleanPhone, validPasswordLogin } from "../lib/authAdmission";
 import { adminMfaPolicy, matchAdminTotpStep } from "../lib/adminMfa";
 import { boundedWholeAmount, MAX_HOURLY_OFFER_PKR } from "../domain/bookingAmounts";
@@ -1009,8 +1010,13 @@ router.post("/register", async (req, res) => {
       emailVerified: false,
     };
 
-    await db.insert(usersTable).values(newUser);
-    await db.insert(emailPreferencesTable).values({ userId: newUser.id }).onConflictDoNothing({ target: emailPreferencesTable.userId });
+    const adminNotice = await db.transaction(async tx => {
+      await tx.insert(usersTable).values(newUser);
+      await tx.insert(emailPreferencesTable).values({ userId: newUser.id }).onConflictDoNothing({ target: emailPreferencesTable.userId });
+      return normalizedRole === "provider" && !autoApproved
+        ? persistAdminNotification(tx, { title: "New provider verification", message: "A provider registered and requires verification.", type: "verification", link: `/admin/verification/${newUser.id}` }, `provider-registration:${newUser.id}`) : undefined;
+    });
+    publishAdminNotification(adminNotice);
 
     let emailVerification: Awaited<ReturnType<typeof sendEmailChallenge>> | null = null;
     if (normalizedEmail) {

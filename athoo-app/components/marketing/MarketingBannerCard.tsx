@@ -48,30 +48,39 @@ export function MarketingBannerCard({ banner, audience }: { banner: MarketingBan
   };
 
   return (
-    <Pressable disabled={!navigable} accessibilityRole={navigable ? "button" : undefined} onPress={() => void open()}
-      style={({ pressed }) => [styles.card, { borderRadius: theme.radius.md, opacity: pressed ? 0.9 : 1 }]}>
+    <Pressable disabled={!navigable} accessibilityRole={navigable ? "button" : undefined} accessibilityLabel={banner.title} onPress={() => void open()}
+      style={({ pressed }) => [styles.card, { borderRadius: theme.radius.md, borderColor: theme.colors.border, backgroundColor: theme.colors.surface, opacity: pressed ? 0.88 : 1 }]}>
       <LinearGradient colors={[colorOr(banner.bgColorFrom, "#1A6EE0"), colorOr(banner.bgColorTo, "#0D4BA0")]}
-        start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.content}>
+        start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.accent} />
+      <View style={[styles.content, { flexDirection: writingDirection === "rtl" ? "row-reverse" : "row" }]}>
         <View style={styles.copy}>
-          <Text style={[styles.title, { textAlign, writingDirection }]}>{banner.title}</Text>
-          {banner.subtitle ? <Text style={[styles.subtitle, { textAlign, writingDirection }]}>{banner.subtitle}</Text> : null}
+          <Text style={[styles.title, { color: theme.colors.text, textAlign, writingDirection }]}>{banner.title}</Text>
+          {banner.subtitle ? <Text style={[styles.subtitle, { color: theme.colors.textSecondary, textAlign, writingDirection }]}>{banner.subtitle}</Text> : null}
+          {navigable ? <View style={[styles.action, { flexDirection: writingDirection === "rtl" ? "row-reverse" : "row" }]}>
+             <Text style={[styles.actionText, { color: theme.colors.primary }]}>{tr("View details")}</Text>
+             <Icon name={external ? "external-link" : "chevron-right"} size={14} color={theme.colors.primary} />
+          </View> : null}
         </View>
-        <View style={styles.media}>
+        <LinearGradient colors={[colorOr(banner.bgColorFrom, "#1A6EE0"), colorOr(banner.bgColorTo, "#0D4BA0")]}
+          start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.media}>
           <PrivateImage objectPath={banner.imageUrl} style={styles.image}
-            fallback={<Icon name={banner.iconName || "star"} size={22} color="#FFF" />} />
-        </View>
-        {navigable ? <Icon name={external ? "external-link" : "chevron-right"} size={16} color="#FFF" /> : null}
-      </LinearGradient>
+            fallback={<View style={styles.iconBacking}><Icon name={banner.iconName || "star"} size={27} color="#FFF" /></View>} />
+        </LinearGradient>
+      </View>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  card: { overflow: "hidden" },
-  content: { flexDirection: "row", minHeight: 92, alignItems: "center", padding: 12, gap: 8 },
-  copy: { flex: 1, minWidth: 0, padding: 8, gap: 4, borderRadius: 8, backgroundColor: "rgba(15, 23, 42, 0.82)" },
-  title: { color: "#FFF", fontWeight: "700", fontSize: 15 },
-  subtitle: { color: "#F1F5F9", fontSize: 12, lineHeight: 17 },
-  media: { width: 68, height: 64, flexShrink: 0, alignItems: "center", justifyContent: "center", backgroundColor: "#334155", borderRadius: 8, overflow: "hidden" },
+  card: { overflow: "hidden", borderWidth: 1 },
+  accent: { height: 3 },
+  content: { minHeight: 106, alignItems: "center", padding: 14, gap: 12 },
+  copy: { flex: 1, minWidth: 0, gap: 5 },
+  title: { fontWeight: "700", fontSize: 16, lineHeight: 22 },
+  subtitle: { fontSize: 13, lineHeight: 18 },
+  action: { alignItems: "center", gap: 4, marginTop: 2 },
+  actionText: { fontWeight: "600", fontSize: 12 },
+  media: { width: 76, height: 76, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 12, overflow: "hidden" },
+  iconBacking: { width: 46, height: 46, alignItems: "center", justifyContent: "center", borderRadius: 23, backgroundColor: "rgba(15,23,42,0.75)" },
   image: { width: "100%", height: "100%" },
 });

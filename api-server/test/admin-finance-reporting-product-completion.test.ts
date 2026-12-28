@@ -44,12 +44,13 @@ test("reports and exports use completed jobs, ledger data, audit evidence, and C
   const finance = read("admin-panel/src/pages/FinancePage.tsx");
   assert.match(admin, /entryType: financeLedgerTable\.entryType/);
   assert.match(admin, /eq\(bookingsTable\.status, "completed"\)/);
-  assert.match(admin, /Report date range cannot exceed 366 days/);
+  assert.match(admin, /parseAdminReportRange\(req.query.from, req.query.to\)/);
+  assert.match(admin, /SET LOCAL statement_timeout/);
   assert.match(admin, /Export exceeds \$\{maxRows\} rows/);
   assert.match(admin, /data_exported/);
   assert.match(admin, /const csvCell/);
   assert.match(admin, /text = `\'\$\{text\}`/);
-  assert.match(reports, /getToken\(\)/);
+  assert.match(reports, /downloadAdminExport\(/);
   assert.match(reports, /Completed Job Value/);
   assert.match(finance, /\/api\/admin\/finance\/summary/);
   assert.doesNotMatch(finance, /mark-commission-paid/);

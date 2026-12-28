@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { api, currency, getApiBase, getToken } from "@/lib/api";
+import { api, currency, downloadAdminExport } from "@/lib/api";
 import { useQuery } from "@tanstack/react-query";
 import {
   AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend
 } from "recharts";
 import { TrendingUp, Download, Calendar, Loader2, BarChart2, Users, Wallet, ArrowDownLeft, ArrowUpRight, RotateCcw, BadgeCheck } from "lucide-react";
+import { validateReportRange, splitReportRange, aggregateRows } from "@/lib/reportRange";
 import { usePermissions } from "@/hooks/usePermissions";
 
 interface ReportData {
@@ -16,9 +17,51 @@ interface ReportData {
   topProviders: { id: string; name: string; totalJobs: number; rating: number; ratingCount: number; pendingCommission: number; totalCommission: number }[];
   topServices: { service: string; count: number }[];
   cashMovements: { entryType: string; amount: number; count: number }[];
-  ledgerByDay: { day: string; commissions: number; withdrawals: number; refunds: number; subscriptions: number }[];
+  ledgerByDay: { day: string; commissions: number; withdrawals: number; refunds: number; subscriptions: number; promoReimbursements?: number }[];
+  granularity?: "day" | "month";
+  providerRankingScope?: "period" | "lifetime";
+  legacyPartialRankings?: boolean;
   period: { from: string; to: string };
 }
+
+async function loadReport(from: string, to: string, signal: AbortSignal): Promise<ReportData> {
+  const range = splitReportRange(from, to);
+  const fetchOne = (dates: { from: string; to: string }) => api<ReportData>("/api/admin/reports", { params: dates, signal });
+  try {
+    return await fetchOne({ from, to });
+  } catch (error) {
+    if (signal.aborted || range.length < 2 || (error as { status?: number }).status !== 400 || !/366 days/i.test(String((error as Error).message))) throw error;
+  }
+  // Sequential requests bound load on the current free API. All additive
+  // totals are exact; top-N service rankings from individual years cannot
+  // be merged exactly, so do not display a fabricated overall ranking.
+  const parts: ReportData[] = [];
+  for (const dates of range) {
+    if (signal.aborted) throw signal.reason;
+    parts.push(await fetchOne(dates));
+  }
+  const monthly = (day: string) => day.slice(0, 7);
+  return {
+    bookingsByStatus: aggregateRows(parts.flatMap(p => p.bookingsByStatus), "status", ["count"]),
+    bookingsByService: [],
+    revenueByDay: aggregateRows(parts.flatMap(p => p.revenueByDay), "day", ["completedBookings", "jobValue", "commission", "providerEarnings"], monthly),
+    newUsersByDay: aggregateRows(parts.flatMap(p => p.newUsersByDay), "day", ["customers", "providers"], monthly),
+    topProviders: parts.at(-1)?.topProviders ?? [], topServices: [],
+    cashMovements: aggregateRows(parts.flatMap(p => p.cashMovements), "entryType", ["amount", "count"]),
+    ledgerByDay: aggregateRows(parts.flatMap(p => p.ledgerByDay), "day", ["commissions", "withdrawals", "refunds", "subscriptions", "promoReimbursements"], monthly),
+    period: { from: parts[0].period.from, to: parts.at(-1)!.period.to },
+    granularity: "month", providerRankingScope: "lifetime", legacyPartialRankings: true,
+  };
+}
+
+const REPORT_VIEWS = [
+  { id: "overview", label: "Overview", tables: [] },
+  { id: "bookings", label: "Bookings & services", tables: ["Bookings by Status", "Bookings by Service", "Top Services"] },
+  { id: "finance", label: "Finance & cash flow", tables: ["Revenue", "Cash Movements", "Ledger by Day"] },
+  { id: "growth", label: "Customer & provider growth", tables: ["New Users"] },
+  { id: "providers", label: "Provider performance", tables: ["Top Providers"] },
+] as const;
+type ReportView = typeof REPORT_VIEWS[number]["id"];
 
 const STATUS_COLORS: Record<string, string> = {
   completed: "#22c55e",
@@ -35,16 +78,16 @@ function daysAgo(n: number) { const d = new Date(); d.setDate(d.getDate() - n); 
 
 type ReportTable = { name: string; header: string[]; rows: (string | number)[][] };
 
-function reportTables(report: ReportData): ReportTable[] {
-  return [
+function reportTables(report: ReportData, view: ReportView = "overview"): ReportTable[] {
+  const tables: ReportTable[] = [
     {
       name: "Revenue",
-      header: ["Day", "Completed Jobs", "Job Value", "Commission", "Provider Earnings"],
+      header: [report.granularity === "month" ? "Month" : "Day", "Completed Jobs", "Job Value", "Commission", "Provider Earnings"],
       rows: report.revenueByDay.map((r) => [r.day, r.completedBookings, r.jobValue, r.commission, r.providerEarnings]),
     },
     {
       name: "New Users",
-      header: ["Day", "Customers", "Providers"],
+      header: [report.granularity === "month" ? "Month" : "Day", "Customers", "Providers"],
       rows: report.newUsersByDay.map((r) => [r.day, r.customers, r.providers]),
     },
     {
@@ -59,7 +102,7 @@ function reportTables(report: ReportData): ReportTable[] {
     },
     {
       name: "Top Providers",
-      header: ["Provider", "Jobs", "Rating", "Rating Count", "Pending Commission", "Total Commission"],
+      header: ["Provider", report.providerRankingScope === "period" ? "Period Jobs" : "Lifetime Jobs", "Current Rating", "Rating Count", "Current Pending Commission", report.providerRankingScope === "period" ? "Period Commission" : "Lifetime Commission"],
       rows: report.topProviders.map((r) => [
         r.name, r.totalJobs, r.ratingCount > 0 ? (r.rating / 10).toFixed(1) : "", r.ratingCount, r.pendingCommission, r.totalCommission,
       ]),
@@ -76,10 +119,13 @@ function reportTables(report: ReportData): ReportTable[] {
     },
     {
       name: "Ledger by Day",
-      header: ["Day", "Commissions", "Withdrawals", "Refunds", "Subscriptions"],
-      rows: report.ledgerByDay.map((r) => [r.day, r.commissions, r.withdrawals, r.refunds, r.subscriptions]),
+      header: [report.granularity === "month" ? "Month" : "Day", "Commissions", "Withdrawals", "Refunds", "Subscriptions", "Promo Reimbursements"],
+      rows: report.ledgerByDay.map((r) => [r.day, r.commissions, r.withdrawals, r.refunds, r.subscriptions, r.promoReimbursements ?? 0]),
     },
   ];
+  const selected = REPORT_VIEWS.find(item => item.id === view);
+  return tables.filter(table => (view === "overview" || (selected?.tables as readonly string[])?.includes(table.name)) &&
+    (!report.legacyPartialRankings || !["Bookings by Service", "Top Services"].includes(table.name)));
 }
 
 function xmlText(value: unknown): string {
@@ -110,8 +156,8 @@ function excelSheet(name: string, header: string[], rows: ReportTable["rows"]): 
   return `<Worksheet ss:Name="${xmlText(sanitizeSheetName(name))}"><Table>${headerRow}${body}</Table></Worksheet>`;
 }
 
-function buildExcel(report: ReportData): string {
-  const sheets = reportTables(report).map((t) => excelSheet(t.name, t.header, t.rows)).join("");
+function buildExcel(report: ReportData, view: ReportView): string {
+  const sheets = reportTables(report, view).map((t) => excelSheet(t.name, t.header, t.rows)).join("");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <?mso-application progid="Excel.Sheet"?>
 <Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
@@ -124,7 +170,7 @@ function buildExcel(report: ReportData): string {
 </Workbook>`;
 }
 
-function buildReportHtml(report: ReportData): string {
+function buildReportHtml(report: ReportData, view: ReportView): string {
   const escape = (s: unknown) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const totalRevenue = report.revenueByDay.reduce((a, d) => a + (d.jobValue || 0), 0);
   const totalCommission = report.revenueByDay.reduce((a, d) => a + (d.commission || 0), 0);
@@ -134,7 +180,7 @@ function buildReportHtml(report: ReportData): string {
     `<table><thead><tr>${header.map((h) => `<th>${escape(h)}</th>`).join("")}</tr></thead><tbody>${rows
       .map((row) => `<tr>${row.map((cell) => `<td>${escape(cell)}</td>`).join("")}</tr>`)
       .join("")}</tbody></table>`;
-  const sections = reportTables(report)
+  const sections = reportTables(report, view)
     .map((t) => `<section><h2>${escape(t.name)}</h2>${renderTable(t)}</section>`)
     .join("");
   return `<!doctype html><html><head><meta charset="utf-8"/>
@@ -187,10 +233,22 @@ export function ReportsPage() {
   const canExport = hasPermission("export.read");
   const [from, setFrom] = useState(() => toDate(daysAgo(30)));
   const [to, setTo] = useState(() => toDate(new Date()));
+  const [draftFrom, setDraftFrom] = useState(from);
+  const [draftTo, setDraftTo] = useState(to);
+  const [view, setView] = useState<ReportView>("overview");
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const rangeError = validateReportRange(draftFrom, draftTo);
+  const exportPermissions: Record<string, string> = { bookings: "bookings.read", users: "users.read", finance: "finance.read", providers: "users.read", support: "support.read" };
+  const isLongRange = splitReportRange(from, to).length > 1;
+  function preset(days: number) {
+    const end = toDate(new Date()), start = toDate(daysAgo(days - 1));
+    setDraftFrom(start); setDraftTo(end); setFrom(start); setTo(end);
+  }
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["admin-reports", from, to],
-    queryFn: () => api<ReportData>(`/api/admin/reports?from=${from}&to=${to}`),
+    queryFn: ({ signal }) => loadReport(from, to, signal),
     staleTime: 60000,
   });
 
@@ -201,39 +259,30 @@ export function ReportsPage() {
   const totalBookings = report?.revenueByDay.reduce((a, d) => a + (d.completedBookings || 0), 0) || 0;
   const totalNewUsers = report?.newUsersByDay.reduce((a, d) => a + (d.customers || 0) + (d.providers || 0), 0) || 0;
 
-  function handleExport(type: string) {
-    const base = getApiBase();
-    const token = getToken();
-    const url = `${base}/api/admin/export/${type}?from=${from}&to=${to}`;
-    const a = document.createElement("a");
-    a.href = url;
-    a.setAttribute("download", `${type}-report.csv`);
-    // Include auth header via fetch and blob
-    fetch(url, { headers: { Authorization: `Bearer ${token}` } })
-      .then(async (r) => {
-        if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error || `Export failed (${r.status})`);
-        return r.blob();
-      })
-      .then(blob => {
-        const blobUrl = URL.createObjectURL(blob);
-        a.href = blobUrl;
-        a.click();
-        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 30_000);
-      })
-      .catch((error) => window.alert(error.message || "Export failed"));
+  async function handleExport(type: string) {
+    if (!canExport || !hasPermission(exportPermissions[type]) || exporting || isLongRange) return;
+    setExporting(true);
+    try {
+      const blob = await downloadAdminExport(type, from, to);
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl; a.download = `athoo-${type}-${from}-${to}.csv`; a.click();
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 30_000);
+    } catch (error) { window.alert((error as Error).message || "Export failed"); }
+    finally { setExporting(false); }
   }
 
   function handleExportExcel() {
-    if (!report) { window.alert("Report data is not ready yet. Please wait for it to load."); return; }
-    downloadBlob(buildExcel(report), "application/vnd.ms-excel", `athoo-analytics-${from}-${to}.xls`);
+    if (!canExport || !report) { window.alert("Report data is not ready yet. Please wait for it to load."); return; }
+    downloadBlob(buildExcel(report, view), "application/vnd.ms-excel", `athoo-${view}-${from}-${to}.xls`);
   }
 
   function handleExportPdf() {
-    if (!report) { window.alert("Report data is not ready yet. Please wait for it to load."); return; }
+    if (!canExport || !report) { window.alert("Report data is not ready yet. Please wait for it to load."); return; }
     const win = window.open("", "_blank", "width=900,height=700");
     if (!win) { window.alert("Pop-up blocked. Please allow pop-ups to export the PDF."); return; }
     win.document.open();
-    win.document.write(buildReportHtml(report));
+    win.document.write(buildReportHtml(report, view));
     win.document.close();
     win.focus();
     setTimeout(() => win.print(), 350);
@@ -250,18 +299,20 @@ export function ReportsPage() {
         <div className="flex items-center gap-2 flex-wrap">
           <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm shadow-sm">
             <Calendar size={15} className="text-slate-400" />
-            <input type="date" value={from} onChange={e => setFrom(e.target.value)} className="outline-none text-slate-700 text-sm" />
+            <input type="date" aria-label="Report start date" value={draftFrom} onChange={e => setDraftFrom(e.target.value)} className="outline-none text-slate-700 text-sm" />
             <span className="text-slate-400">→</span>
-            <input type="date" value={to} onChange={e => setTo(e.target.value)} className="outline-none text-slate-700 text-sm" />
+            <input type="date" aria-label="Report end date" value={draftTo} onChange={e => setDraftTo(e.target.value)} className="outline-none text-slate-700 text-sm" />
           </div>
-          {canExport && <div className="relative group">
-            <button className="flex items-center gap-2 px-3 py-2 bg-slate-800 text-white text-sm rounded-xl hover:bg-slate-700 transition-colors shadow-sm">
+          <button type="button" disabled={Boolean(rangeError)} onClick={() => { setFrom(draftFrom); setTo(draftTo); }} className="rounded-lg bg-blue-700 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">Apply dates</button>
+          {canExport && <div className="relative">
+            <button type="button" onClick={() => setExportOpen(value => !value)} aria-expanded={exportOpen} className="flex items-center gap-2 px-3 py-2 bg-slate-800 text-white text-sm rounded-xl hover:bg-slate-700 transition-colors shadow-sm">
               <Download size={15} /> Export
             </button>
-            <div className="absolute right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-lg z-10 py-1 w-48 hidden group-hover:block max-h-96 overflow-y-auto">
+            {exportOpen && <div className="absolute right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-lg z-10 py-1 w-56 max-h-96 overflow-y-auto">
               <div className="px-4 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">CSV</div>
-              {["bookings", "users", "finance", "providers", "support"].map(t => (
-                <button key={t} onClick={() => handleExport(t)} className="block w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 capitalize">
+              {isLongRange && <p className="px-4 py-2 text-xs text-slate-500">Raw CSV is limited to one year; choose Excel/PDF for multi-year aggregates.</p>}
+              {Object.keys(exportPermissions).filter(t => hasPermission(exportPermissions[t])).map(t => (
+                <button key={t} disabled={isLongRange || exporting} onClick={() => void handleExport(t)} className="block w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 capitalize">
                   Export {t}
                 </button>
               ))}
@@ -273,18 +324,35 @@ export function ReportsPage() {
               <button onClick={handleExportPdf} className="block w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50">
                 Export PDF
               </button>
-            </div>
+            </div>}
           </div>}
         </div>
       </div>
-
+      {rangeError && <p role="alert" className="text-sm text-red-700">{rangeError}</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        {[{label:"30 days",days:30},{label:"90 days",days:90},{label:"1 year",days:365},{label:"2 years",days:730},{label:"5 years",days:1825}].map(item => <button key={item.days} type="button" onClick={() => preset(item.days)} className="rounded-lg border bg-white px-3 py-1.5 text-sm hover:bg-blue-50">{item.label}</button>)}
+        <span className="ml-auto text-xs text-slate-500">UTC · {from} to {to}</span>
+      </div>
+      <div role="tablist" aria-label="Report categories" className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-white p-1.5">
+        {REPORT_VIEWS.map(item => <button type="button" key={item.id} role="tab" aria-selected={view === item.id} onClick={() => setView(item.id)} className={`rounded-lg px-3 py-2 text-sm font-medium ${view === item.id ? "bg-blue-700 text-white" : "text-slate-600 hover:bg-slate-50"}`}>{item.label}</button>)}
+      </div>
+      {report?.legacyPartialRankings && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Multi-year totals and monthly trends are complete. Exact service rankings across years require the updated reporting API; they are omitted rather than estimated. Provider ranking is lifetime.</div>}
       {isLoading ? (
         <div className="flex items-center justify-center h-64 text-slate-400">
           <Loader2 size={24} className="animate-spin mr-2" /> Generating report...
         </div>
       ) : error ? (
         <div className="bg-red-50 border border-red-200 rounded-xl p-6 text-red-700 text-sm">
-          {(error as Error).message}
+          {(error as Error).message} <button type="button" className="ml-2 underline" onClick={() => void refetch()}>Retry</button>
+        </div>
+      ) : report && view !== "overview" ? (
+        <div className="space-y-4" role="tabpanel">
+          {view === "providers" && <p className="text-sm text-slate-500">{report.providerRankingScope === "period" ? "Completed jobs within selected dates; rating and pending commission are current." : "Lifetime performance; not filtered by the selected dates."}</p>}
+          {reportTables(report, view).map(table => <section key={table.name} className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+            <h3 className="border-b p-4 text-sm font-semibold text-slate-900">{table.name}</h3>
+            <div className="overflow-x-auto"><table className="w-full text-sm"><thead className="bg-slate-50"><tr>{table.header.map(header => <th key={header} className="px-4 py-3 text-left text-xs font-medium text-slate-600 whitespace-nowrap">{header}</th>)}</tr></thead>
+              <tbody className="divide-y">{table.rows.length ? table.rows.map((row, index) => <tr key={index}>{row.map((cell, col) => <td key={col} className="px-4 py-3 text-slate-700 break-words">{typeof cell === "number" ? cell.toLocaleString() : cell}</td>)}</tr>) : <tr><td colSpan={table.header.length} className="p-6 text-center text-slate-500">No records in this period.</td></tr>}</tbody></table></div>
+          </section>)}
         </div>
       ) : (
         <>
@@ -328,7 +396,7 @@ export function ReportsPage() {
             <ResponsiveContainer width="100%" height={260}>
               <AreaChart data={report?.revenueByDay || []} margin={{ top: 5, right: 20, left: 10, bottom: 5 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                <XAxis dataKey="day" tick={{ fontSize: 11, fill: "#94a3b8" }} tickFormatter={v => v.slice(5)} />
+                <XAxis dataKey="day" tick={{ fontSize: 11, fill: "#94a3b8" }} tickFormatter={v => report?.granularity === "month" ? v : v.slice(5)} />
                 <YAxis yAxisId="left" tick={{ fontSize: 11, fill: "#94a3b8" }} tickFormatter={v => `Rs.${(v/1000).toFixed(0)}k`} />
                 <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 11, fill: "#94a3b8" }} />
                 <Tooltip formatter={(v, name) => [name === "jobValue" || name === "commission" ? currency(Number(v)) : v, name]} />
@@ -375,7 +443,7 @@ export function ReportsPage() {
               <ResponsiveContainer width="100%" height={180}>
                 <BarChart data={report?.newUsersByDay || []} margin={{ top: 5, right: 10, left: -10, bottom: 5 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                  <XAxis dataKey="day" tick={{ fontSize: 10, fill: "#94a3b8" }} tickFormatter={v => v.slice(5)} />
+                  <XAxis dataKey="day" tick={{ fontSize: 10, fill: "#94a3b8" }} tickFormatter={v => report?.granularity === "month" ? v : v.slice(5)} />
                   <YAxis tick={{ fontSize: 10, fill: "#94a3b8" }} />
                   <Tooltip />
                   <Legend />
@@ -390,7 +458,7 @@ export function ReportsPage() {
             {/* Top Providers */}
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               <div className="p-5 border-b border-slate-100">
-                <h3 className="text-sm font-semibold text-slate-900">Top Providers by Jobs</h3>
+                <h3 className="text-sm font-semibold text-slate-900">Top Providers by Jobs</h3><p className="text-xs text-slate-500 mt-1">{report?.providerRankingScope === "period" ? "Selected period" : "Lifetime performance"}</p>
               </div>
               <table className="w-full text-sm">
                 <thead>
@@ -427,6 +495,7 @@ export function ReportsPage() {
                 <h3 className="text-sm font-semibold text-slate-900">Top Services</h3>
               </div>
               <div className="p-5 space-y-3">
+                {!report?.bookingsByService.length && <p className="text-sm text-slate-500">{report?.legacyPartialRankings ? "Multi-year ranking is unavailable on the current API." : "No completed services in this period."}</p>}
                 {(report?.bookingsByService || []).slice(0, 8).map((s, i) => {
                   const max = report?.bookingsByService[0]?.count || 1;
                   return (

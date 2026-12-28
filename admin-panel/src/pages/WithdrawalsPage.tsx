@@ -1,3 +1,4 @@
+import { usePermissions } from "@/hooks/usePermissions";
 import { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, currency, formatDate } from "@/lib/api";
@@ -32,6 +33,8 @@ const STATUS_COLORS: Record<string, string> = {
 };
 
 export function WithdrawalsPage() {
+  const { hasPermission } = usePermissions();
+  const canWrite = hasPermission("finance.write");
   const focusId = new URLSearchParams(window.location.search).get("focus") || "";
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -214,7 +217,7 @@ export function WithdrawalsPage() {
                         onClick={() => { setSelected(w); setActionNote(""); setPayRef(w.paymentReference || ""); }}
                         className="text-xs text-blue-600 hover:text-blue-800 font-medium"
                       >
-                        {w.status === "pending" ? "Review" : "View"}
+                        {w.status === "pending" && canWrite ? "Review" : "View"}
                       </button>
                     </td>
                   </tr>
@@ -306,7 +309,7 @@ export function WithdrawalsPage() {
                 </div>
               )}
 
-              {selected.status === "pending" && (
+              {canWrite && selected.status === "pending" && (
                 <div className="space-y-3 border-t border-slate-100 pt-4">
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1.5">Payment Reference (for approval)</label>
@@ -329,14 +332,14 @@ export function WithdrawalsPage() {
                   </div>
                   <div className="flex gap-3">
                     <button
-                      disabled={actionMut.isPending}
+                      disabled={!canWrite || actionMut.isPending}
                       onClick={() => actionMut.mutate({ id: selected.id, action: "approve", note: actionNote || undefined, ref: payRef || undefined })}
                       className="flex-1 flex items-center justify-center gap-2 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium disabled:opacity-50"
                     >
                       {actionMut.isPending ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />} Approve
                     </button>
                     <button
-                      disabled={actionMut.isPending || !actionNote.trim()}
+                      disabled={!canWrite || actionMut.isPending || !actionNote.trim()}
                       onClick={() => actionMut.mutate({ id: selected.id, action: "reject", note: actionNote })}
                       className="flex-1 flex items-center justify-center gap-2 py-2.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-sm font-medium disabled:opacity-50"
                     >
@@ -346,7 +349,7 @@ export function WithdrawalsPage() {
                 </div>
               )}
 
-              {selected.status === "approved" && (
+              {canWrite && selected.status === "approved" && (
                 <div className="space-y-3 border-t border-slate-100 pt-4">
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1.5">Payment Reference</label>
@@ -358,7 +361,7 @@ export function WithdrawalsPage() {
                     />
                   </div>
                   <button
-                    disabled={actionMut.isPending}
+                    disabled={!canWrite || actionMut.isPending}
                     onClick={() => actionMut.mutate({ id: selected.id, action: "paid", ref: payRef || undefined })}
                     className="w-full flex items-center justify-center gap-2 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-medium disabled:opacity-50"
                   >

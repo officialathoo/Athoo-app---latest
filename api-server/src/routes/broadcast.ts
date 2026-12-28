@@ -1,3 +1,4 @@
+import { createAdminNotification } from "../lib/adminNotifications";
 import { parsePlainText } from "../lib/contentSecurity";
 import { UPLOADED_VIDEO_TYPES } from "../lib/uploadContentPolicy";
 import { BroadcastPromotionError, claimBroadcastPromo, prepareBroadcastPromo } from "../lib/promotionEligibility";
@@ -528,6 +529,7 @@ async function deliverAcceptedBroadcast(
   // their feed. Offline devices reconcile on their next foreground GET.
   emitToRole("provider", "broadcast:accepted" as EventName, { requestId: request.id });
   emitToRole("admin", "admin:event" as EventName, { type: "booking:new" });
+  await createAdminNotification({ title: "New broadcast booking", message: "A broadcast request was converted into a booking.", type: "booking", link: `/admin/bookings/${booking.id}` }, `booking:${booking.id}`).catch(error => logger.warn({ err: error }, "Admin notification delivery failed"));
 
   notifyUser({
     userId: booking.customerId,

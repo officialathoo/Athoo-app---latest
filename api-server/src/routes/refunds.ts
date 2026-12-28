@@ -1,3 +1,4 @@
+import { persistAdminNotification, publishAdminNotification } from "../lib/adminNotifications";
 import { parsePlainText } from "../lib/contentSecurity";
 import { FinanceLedgerConflictError, recordFinanceLedgerEntry, isUniqueConflict } from "../lib/financeLedger";
 import { normalizeStoredObjectPath } from "../lib/storageSecurity";
@@ -233,12 +234,13 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
         action: "refund.self_requested", target: "refund_request", targetId: inserted.id,
         details: { bookingId, amount, hasEvidence: Boolean(evidenceUrl) }, ip: req.ip ?? null,
       });
-      return { refund: inserted, duplicate: false };
+      const adminNotice = await persistAdminNotification(tx, { title: "New refund request", message: "A customer submitted a refund for review.", type: "refund", link: `/admin/refunds/${inserted.id}` }, `refund:${inserted.id}`);
+      return { refund: inserted, duplicate: false, adminNotice };
     });
 
     if (!outcome.duplicate) {
       const row = outcome.refund;
-      emitToRole("admin", "admin:event", { type: "refund_requested" });
+      publishAdminNotification("adminNotice" in outcome ? outcome.adminNotice : undefined);
       notifyUser({
         userId: row.providerId,
         title: "Refund / dispute opened",
