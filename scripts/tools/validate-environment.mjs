@@ -275,6 +275,7 @@ validateBoundedInteger("MAX_UPLOAD_BYTES", 209715200, 1048576, 524288000);
 validateBoundedInteger("SIGNED_UPLOAD_TTL_SECONDS", 900, 60, 3600);
 validateBoundedInteger("SIGNED_READ_TTL_SECONDS", 900, 60, 3600);
 validateBoundedInteger("QUEUE_POLL_MS", 1000, 250, 60000);
+validateBoundedInteger("QUEUE_STATS_REFRESH_MS", 5000, 1000, 60000);
 validateBoundedInteger("QUEUE_CONCURRENCY", 4, 1, 20);
 validateBoundedInteger("QUEUE_STALE_LOCK_MINUTES", 15, 1, 120);
 validateBoundedInteger("QUEUE_COMPLETED_RETENTION_DAYS", 14, 1, 365);

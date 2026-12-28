@@ -5,12 +5,13 @@ const enabled = process.env.PUBLIC_CATEGORY_CACHE_PROVIDER === "redis";
 const url = process.env.PUBLIC_CATEGORY_REDIS_URL?.trim() ?? "";
 const secret = process.env.PUBLIC_CATEGORY_REDIS_HMAC_KEY?.trim() ?? "";
 const environment = (process.env.DEPLOYMENT_ENVIRONMENT || process.env.NODE_ENV || "development").toLowerCase();
+const requiresTls = ["production", "staging"].includes(process.env.NODE_ENV || "");
 let client: ReturnType<typeof createClient> | undefined;
 let reconnectAfter = 0;
 
 function clientForCache() {
   if (!enabled) return null;
-  if (!url || Buffer.byteLength(secret) < 32 || (!/^rediss:\/\//.test(url) && process.env.NODE_ENV === "production")) {
+  if (!url || Buffer.byteLength(secret) < 32 || (!/^rediss:\/\//.test(url) && requiresTls)) {
     throw new Error("Public category Redis cache requires a TLS URL and a dedicated signing key.");
   }
   if (client?.isReady) return client;
@@ -30,7 +31,7 @@ function clientForCache() {
 export function createCategoryRedisCache<T>(load: () => Promise<T>, ttlMs: number) {
   if (!enabled) return null;
   // Validate at startup, without attempting a network connection until needed.
-  if (!url || Buffer.byteLength(secret) < 32 || (process.env.NODE_ENV === "production" && !url.startsWith("rediss://"))) {
+  if (!url || Buffer.byteLength(secret) < 32 || (requiresTls && !url.startsWith("rediss://"))) {
     throw new Error("Invalid public category Redis cache configuration.");
   }
   return createSignedPublicReadCache({

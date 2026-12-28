@@ -169,6 +169,8 @@ services:
         value: postgres
       - key: QUEUE_POLL_MS
         value: "1000"
+      - key: QUEUE_STATS_REFRESH_MS
+        value: "5000"
       - key: QUEUE_CONCURRENCY
         value: "4"
       - key: QUEUE_STALE_LOCK_MINUTES

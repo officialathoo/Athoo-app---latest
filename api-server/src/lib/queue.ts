@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { pool } from "@workspace/db";
 import { logger } from "./logger";
 import { getQueueProviderConfiguration } from "./infrastructureConfiguration";
+import { createQueuePollScheduler } from "./queuePollScheduler";
 
 type JobHandler<T = unknown> = (payload: T) => Promise<void> | void;
 type QueueOptions = { attempts?: number; delayMs?: number; dedupeKey?: string };
@@ -10,7 +11,8 @@ type ClaimedJob = { id: string; name: string; payload: unknown; attempts: number
 const handlers = new Map<string, JobHandler>();
 let accepting = true;
 let workerRunning = false;
-let pollTimer: NodeJS.Timeout | null = null;
+let lastStatsAt = 0;
+let statsDirty = true;
 let activeJobs = 0;
 let lastError: string | null = null;
 let lastPollAt: string | null = null;
@@ -20,6 +22,7 @@ let reclaimedJobs = 0;
 let cleanedJobs = 0;
 
 const pollMs = () => Math.max(250, Number(process.env.QUEUE_POLL_MS || 1000));
+const statsRefreshMs = () => Math.max(1000, Math.min(60_000, Number(process.env.QUEUE_STATS_REFRESH_MS || 5000)));
 const concurrency = () => Math.max(1, Math.min(20, Number(process.env.QUEUE_CONCURRENCY || 4)));
 const workerId = () => process.env.RENDER_INSTANCE_ID || process.env.HOSTNAME || `pid-${process.pid}`;
 const staleLockMinutes = () => Math.max(1, Math.min(120, Number(process.env.QUEUE_STALE_LOCK_MINUTES || 15)));
@@ -45,7 +48,8 @@ export async function enqueueJob(name: string, payload: unknown, opts: QueueOpti
      RETURNING id`,
     [id, name, JSON.stringify(payload ?? null), maxAttempts, availableAt, opts.dedupeKey || null],
   );
-  schedulePoll(0);
+  statsDirty = true;
+  scheduler.wake();
   return result.rows[0]!.id;
 }
 
@@ -64,6 +68,7 @@ export function queueStats() {
     running: workerRunning,
     activeJobs,
     lastPollAt,
+    statsAsOf: lastStatsAt ? new Date(lastStatsAt).toISOString() : null,
     lastError,
     handlers: [...handlers.keys()],
     reclaimedJobs,
@@ -76,7 +81,8 @@ export function queueStats() {
 
 export async function clearFailedJobs(): Promise<number> {
   const result = await pool.query(`DELETE FROM background_jobs WHERE status = 'failed'`);
-  void refreshStats();
+  statsDirty = true;
+  scheduler.wake();
   return result.rowCount || 0;
 }
 
@@ -92,51 +98,50 @@ export function startQueueWorker(): void {
   if (workerRunning) return;
   accepting = true;
   workerRunning = true;
-  schedulePoll(0);
+  scheduler.start();
   logger.info({ provider: provider.provider, concurrency: concurrency() }, "durable queue worker started");
 }
 
 export async function shutdownQueue(timeoutMs = 10_000): Promise<boolean> {
   accepting = false;
   workerRunning = false;
-  if (pollTimer) clearTimeout(pollTimer);
-  pollTimer = null;
+  scheduler.stop();
   const deadline = Date.now() + timeoutMs;
-  while (activeJobs > 0 && Date.now() < deadline) {
+  while ((activeJobs > 0 || scheduler.isPolling()) && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  return activeJobs === 0;
+  return activeJobs === 0 && !scheduler.isPolling();
 }
 
-function schedulePoll(delay = pollMs()): void {
-  if (!workerRunning || pollTimer) return;
-  pollTimer = setTimeout(() => {
-    pollTimer = null;
-    void pollQueue();
-  }, delay);
-  pollTimer.unref?.();
-}
+const scheduler = createQueuePollScheduler({
+  poll: pollQueue,
+  delay: pollMs,
+  onError: error => logger.error({ err: error }, "queue poll scheduler failed"),
+});
 
 async function pollQueue(): Promise<void> {
   if (!workerRunning) return;
   lastPollAt = new Date().toISOString();
   try {
     const slots = Math.max(0, concurrency() - activeJobs);
+    let jobsClaimed = 0;
     if (Date.now() - lastMaintenanceAt > 60_000) {
       await maintainQueue();
       lastMaintenanceAt = Date.now();
     }
-    if (slots > 0) {
+    if (workerRunning && slots > 0) {
       const jobs = await claimJobs(slots);
-      for (const job of jobs) void executeJob(job);
+      jobsClaimed = jobs.length;
+      for (const job of jobs) void executeJob(job).catch(error => logger.error({ err: error, jobId: job.id }, "queue job finalization failed; stale lock recovery will retry"));
     }
-    await refreshStats();
+    if (jobsClaimed > 0 || statsDirty || Date.now() - lastStatsAt >= statsRefreshMs()) {
+      statsDirty = false;
+      try { await refreshStats(); } catch (error) { statsDirty = true; throw error; }
+    }
     lastError = null;
   } catch (error) {
     lastError = error instanceof Error ? error.message : String(error);
     logger.error({ err: error }, "durable queue poll failed");
-  } finally {
-    schedulePoll();
   }
 }
 
@@ -190,7 +195,8 @@ async function executeJob(job: ClaimedJob): Promise<void> {
     logger.error({ err: error, jobName: job.name, jobId: job.id, attempts, failed }, "durable queue job failed");
   } finally {
     activeJobs -= 1;
-    schedulePoll(0);
+    statsDirty = true;
+    scheduler.wake();
   }
 }
 
@@ -226,4 +232,5 @@ async function refreshStats(): Promise<void> {
     if (row.status in snapshot) snapshot[row.status] = Number(row.count);
   }
   lastSnapshot = snapshot;
+  lastStatsAt = Date.now();
 }
