@@ -1,10 +1,12 @@
+import { parsePlainText } from "../lib/contentSecurity";
+import { FinanceLedgerConflictError, recordFinanceLedgerEntry, isUniqueConflict } from "../lib/financeLedger";
 import { normalizeStoredObjectPath } from "../lib/storageSecurity";
 import { isCleanOwnedUploadObjectPath } from "../lib/verifiedUploads";
 import crypto from "crypto";
 import { logger } from "../lib/logger";
 import { Router, type Response } from "express";
 import { db } from "@workspace/db";
-import { refundRequestsTable, bookingsTable, usersTable, auditLogTable, financeLedgerTable, invoicesTable } from "@workspace/db/schema";
+import { refundRequestsTable, bookingsTable, usersTable, auditLogTable, invoicesTable } from "@workspace/db/schema";
 import { and, eq, desc, gte, ilike, inArray, lte, or, sql } from "drizzle-orm";
 import { requireAuth, requireAdmin, requirePermission, type AuthRequest } from "../middlewares/auth";
 import { emitToUser, emitToRole } from "../lib/eventBus";
@@ -253,7 +255,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       res.status(e.status).json({ error: e.message, code: e.code });
       return;
     }
-    if (String(e?.code) === "23505") {
+    if (isUniqueConflict(e)) {
       res.status(409).json({ error: "A refund request is already open for this booking", code: "REFUND_ALREADY_OPEN" });
       return;
     }
@@ -350,9 +352,15 @@ refundsAdminRouter.get("/", requireAuth, requireAdmin, requirePermission("financ
 refundsAdminRouter.patch("/:id", requireAuth, requireAdmin, requirePermission("finance.write"), async (req: AuthRequest, res: Response) => {
   try {
     const id = String(req.params.id || "");
-    const action = String(req.body?.action || "").toLowerCase();
-    const note = String(req.body?.resolutionNote || req.body?.note || "").trim() || null;
-    const paymentReference = String(req.body?.paymentReference || "").trim() || null;
+    const action = parsePlainText(req.body?.action, { min: 1, max: 20 })?.toLowerCase();
+    const parsedNote = parsePlainText(req.body?.resolutionNote ?? req.body?.note ?? "", { max: 1000, multiline: true });
+    const parsedReference = parsePlainText(req.body?.paymentReference ?? "", { max: 120 });
+    if (!action || parsedNote === null || parsedReference === null) {
+      res.status(400).json({ error: "Invalid refund resolution details" });
+      return;
+    }
+    const note = parsedNote || null;
+    const paymentReference = parsedReference || null;
     const adminId = req.user?.userId || "admin";
     const row = await db.query.refundRequestsTable.findFirst({ where: eq(refundRequestsTable.id, id) });
     if (!row) {
@@ -403,12 +411,12 @@ refundsAdminRouter.patch("/:id", requireAuth, requireAdmin, requirePermission("f
         details: { bookingId: row.bookingId, amount: row.amountRequested, note, paymentReference }, ip: req.ip ?? null,
       });
       if (status === "paid") {
-        await tx.insert(financeLedgerTable).values({
+        await recordFinanceLedgerEntry(tx, {
           id: crypto.randomUUID(), entryType: "customer_refund", referenceType: "refund_request", referenceId: id,
           bookingId: row.bookingId, providerId: row.providerId, customerId: row.customerId,
           amount: row.amountRequested, paymentReference: paymentReference || row.paymentReference,
           note, createdBy: adminId, occurredAt: new Date(),
-        }).onConflictDoNothing({ target: [financeLedgerTable.referenceType, financeLedgerTable.referenceId] });
+        });
       }
       return true;
     });
@@ -434,7 +442,8 @@ refundsAdminRouter.patch("/:id", requireAuth, requireAdmin, requirePermission("f
     emitToUser(row.providerId, "notification:new", { refundId: id, status });
     res.json({ ok: true, status });
   } catch (e: any) {
-    if (String(e?.code) === "23505") {
+    if (e instanceof FinanceLedgerConflictError) { res.status(409).json({ error: e.message, code: "LEDGER_RECONCILIATION_REQUIRED" }); return; }
+    if (isUniqueConflict(e)) {
       res.status(409).json({ error: "This refund payment reference has already been used" });
       return;
     }

@@ -1,3 +1,4 @@
+import { createOperationGate, createPayloadRetryIdentity } from "@/services/operationGate";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { AthooTheme } from "@/design/theme";
 import { redesign } from "@/design/redesign";
@@ -76,6 +77,8 @@ export function CustomerSubscriptionScreen() {
   const [plans, setPlans] = useState<Plan[]>([]);
   const [activeSub, setActiveSub] = useState<Sub | null>(null);
   const [history, setHistory] = useState<Sub[]>([]);
+  const [confirmedSubmissionPending, setConfirmedSubmissionPending] = useState(false);
+  const hasPendingSubscription = confirmedSubmissionPending || activeSub?.status === "pending" || history.some(item => item.status === "pending");
   const [paymentAccounts, setPaymentAccounts] = useState<PaymentAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [billing, setBilling] = useState<"monthly" | "yearly">("monthly");
@@ -87,7 +90,10 @@ export function CustomerSubscriptionScreen() {
   const [subscribing, setSubscribing] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const requestIdRef = useRef<string | null>(null);
+  const subscriptionGate = useRef(createOperationGate()).current;
+  const requestIdentity = useRef(createPayloadRetryIdentity()).current;
+  const reloadAfterCurrent = useRef(false);
+  const loadGeneration = useRef(0);
   const loadRequestInFlightRef = useRef(false);
   const subscriptionLoadedRef = useRef(false);
   const subscriptionLastLoadedAtRef = useRef(0);
@@ -99,8 +105,12 @@ export function CustomerSubscriptionScreen() {
 
   const load = useCallback(async (
     mode: "initial" | "retry" | "background" | "mutation" = "initial"
-  ) => {
-    if (loadRequestInFlightRef.current) return;
+  ): Promise<void> => {
+    if (loadRequestInFlightRef.current) {
+      if (mode === "mutation") { reloadAfterCurrent.current = true; loadGeneration.current++; }
+      return;
+    }
+    const generation = loadGeneration.current;
     loadRequestInFlightRef.current = true;
 
     const showLoader =
@@ -114,20 +124,26 @@ export function CustomerSubscriptionScreen() {
         api.getMySubscription(),
         api.getPaymentAccounts().catch(() => ({ accounts: [] })),
       ]);
+      if (generation !== loadGeneration.current) return;
       const allPlans: Plan[] = (plansRes as any).plans ?? [];
       setPlans(allPlans.filter((p) => p.audience === "customer" || p.audience === "both"));
       setActiveSub(subRes.active ?? null);
       setHistory(subRes.history ?? []);
+      setConfirmedSubmissionPending(false);
       setPaymentAccounts((accountsRes.accounts ?? []) as PaymentAccount[]);
       subscriptionLoadedRef.current = true;
       subscriptionLastLoadedAtRef.current = Date.now();
     } catch (e: any) {
-      if (mode !== "background") {
+      if (mode !== "background" && generation === loadGeneration.current) {
         setError(apiErrorToMessage(e, tr("We couldn't load subscription plans. Please try again.")));
       }
     } finally {
       loadRequestInFlightRef.current = false;
       if (showLoader) setLoading(false);
+      if (reloadAfterCurrent.current) {
+        reloadAfterCurrent.current = false;
+        void load("mutation");
+      }
     }
   }, [tr]);
 
@@ -144,14 +160,16 @@ export function CustomerSubscriptionScreen() {
   );
 
   async function pickScreenshot() {
-    const result = await pickImageWithSourceChoice(
-      { mediaTypes: "images" as const, quality: 0.7, allowsEditing: false, aspect: [4, 3] },
-      { title: tr("Add payment screenshot"), message: tr("Take a new photo or choose one from your gallery."), camera: tr("Camera"), gallery: tr("Gallery"), cancel: tr("Cancel") },
-    );
-    if (!result || result.canceled || !result.assets?.[0]) return;
-    const asset = result.assets[0];
+    const release = subscriptionGate.acquire();
+    if (!release) return;
     setUploadingScreenshot(true);
     try {
+      const result = await pickImageWithSourceChoice(
+        { mediaTypes: "images" as const, quality: 0.7, allowsEditing: false, aspect: [4, 3] },
+        { title: tr("Add payment screenshot"), message: tr("Take a new photo or choose one from your gallery."), camera: tr("Camera"), gallery: tr("Gallery"), cancel: tr("Cancel") },
+      );
+      if (!result || result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
       const ext = (asset.uri.split(".").pop() || "jpg").toLowerCase();
       const contentType = ext === "png" ? "image/png" : "image/jpeg";
       const objectPath = await uploadPickedImage(asset.uri, `premium-payment-screenshot.${ext}`, contentType, undefined, "private");
@@ -160,11 +178,12 @@ export function CustomerSubscriptionScreen() {
       showError(tr("Upload Failed"), apiErrorToMessage(e, tr("We couldn't upload the screenshot. Please try again.")));
     } finally {
       setUploadingScreenshot(false);
+      release();
     }
   }
 
   async function handleSubscribe() {
-    if (!selectedPlan) return;
+    if (!selectedPlan || hasPendingSubscription || subscriptionGate.isActive()) return;
     if (paymentRequired && !paymentAccountReady) {
       Alert.alert(tr("Payment account unavailable"), tr("No Athoo payment account is available right now. Please contact Athoo Support before paying."));
       return;
@@ -177,45 +196,51 @@ export function CustomerSubscriptionScreen() {
       Alert.alert(tr("Payment screenshot required"), tr("Please add a payment screenshot before submitting."));
       return;
     }
-    if (!requestIdRef.current) requestIdRef.current = `subscription-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const release = subscriptionGate.acquire();
+    if (!release) return;
     setSubscribing(true);
     try {
-      await api.subscribeToPlan({
-        planId: selectedPlan.id,
-        billingPeriod: billing,
+      const payload = { planId: selectedPlan.id, billingPeriod: billing,
         paymentReference: paymentRequired ? payRef.trim() : undefined,
-        screenshotUrl: paymentRequired ? screenshot ?? undefined : undefined,
-        clientRequestId: requestIdRef.current,
-      });
+        screenshotUrl: paymentRequired ? screenshot ?? undefined : undefined };
+      const clientRequestId = requestIdentity.get(JSON.stringify(payload),
+        () => `subscription-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+      await api.subscribeToPlan({ ...payload, clientRequestId });
+      setConfirmedSubmissionPending(true);
       showSuccess(tr("Request submitted"), tr("Your subscription request is pending admin approval."));
-      requestIdRef.current = null;
+      requestIdentity.clear();
       setShowModal(false);
       setPayRef("");
       setScreenshot(null);
-      await load();
+      await load("mutation");
     } catch (e: any) {
       showError(tr("Unable to submit request"), apiErrorToMessage(e, tr("We couldn't submit your subscription request. Please try again.")));
     } finally {
       setSubscribing(false);
+      release();
     }
   }
 
   async function handleCancel() {
+    if (subscriptionGate.isActive()) return;
     Alert.alert(tr("Cancel Subscription"), tr("Are you sure you want to cancel your current plan?"), [
       { text: tr("Keep Plan"), style: "cancel" },
       {
         text: tr("Cancel Plan"),
         style: "destructive",
         onPress: async () => {
+          const release = subscriptionGate.acquire();
+          if (!release) return;
           setCancelling(true);
           try {
             await api.cancelMySubscription();
-            showSuccess(tr("Subscription cancelled"), tr("Your subscription has been cancelled."));
-            await load();
+            showSuccess(tr("Cancellation scheduled"), tr("You keep your Premium benefits until the current period ends."));
+            await load("mutation");
           } catch (e: any) {
             showError(tr("Unable to cancel subscription"), apiErrorToMessage(e, tr("We couldn't cancel your subscription. Please try again.")));
           } finally {
             setCancelling(false);
+            release();
           }
         },
       },
@@ -299,7 +324,7 @@ export function CustomerSubscriptionScreen() {
                     <Text style={styles.activeBannerSub}>Expires {formatDate(activeSub.expiresAt)} · {activeSub.billingPeriod}</Text>
                   </View>
                 </View>
-                <Pressable style={styles.cancelBtn} onPress={handleCancel} disabled={cancelling}>
+                <Pressable style={styles.cancelBtn} onPress={handleCancel} disabled={cancelling || subscribing || uploadingScreenshot}>
                   {cancelling ? <ActivityIndicator size="small" color={theme.colors.danger} /> : <Text style={styles.cancelBtnText}>{tr("Cancel")}</Text>}
                 </Pressable>
               </View>
@@ -321,7 +346,7 @@ export function CustomerSubscriptionScreen() {
             </AnimatedCard>
           )}
 
-          {activeSub && activeSub.status === "pending" && (
+          {hasPendingSubscription && (
             <AnimatedCard delay={80}>
               <View style={styles.pendingBanner}>
                 <Icon name="clock" size={18} color={theme.colors.warning} />
@@ -393,10 +418,11 @@ export function CustomerSubscriptionScreen() {
                       </View>
                     )}
 
-                    {!isActive && (!activeSub || activeSub.status !== "pending") && (
+                    {!isActive && !hasPendingSubscription && (
                       <Pressable
                         style={styles.subscribeBtn}
-                        onPress={() => { setSelectedPlan(plan); setShowModal(true); }}
+                        disabled={subscribing || cancelling || uploadingScreenshot}
+                        onPress={() => { if (!subscriptionGate.isActive()) { setSelectedPlan(plan); setShowModal(true); } }}
                       >
                         <Icon name="crown" size={16} color={theme.colors.onBrand} />
                         <Text style={styles.subscribeBtnText}>{tr("Subscribe for {{amount}}/{{period}}", { amount: formatCurrency(price), period: billing === "monthly" ? tr("month") : tr("year") })}</Text>
@@ -440,12 +466,12 @@ export function CustomerSubscriptionScreen() {
       )}
 
       {/* Subscribe Modal */}
-      <Modal visible={showModal} animationType="slide" transparent onRequestClose={() => { setShowModal(false); setPayRef(""); setScreenshot(null); }}>
+      <Modal visible={showModal} animationType="slide" transparent onRequestClose={() => { if (!subscriptionGate.isActive()) { setShowModal(false); setPayRef(""); setScreenshot(null); } }}>
         <View style={styles.modalOverlay}>
           <View style={styles.modalBox}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>{tr("Subscribe")} — {selectedPlan?.name}</Text>
-              <Pressable onPress={() => { setShowModal(false); setPayRef(""); setScreenshot(null); }} style={styles.modalCloseBtn} accessibilityRole="button" accessibilityLabel={tr("Close")}>
+              <Pressable disabled={subscribing || uploadingScreenshot} onPress={() => { if (!subscriptionGate.isActive()) { setShowModal(false); setPayRef(""); setScreenshot(null); } }} style={styles.modalCloseBtn} accessibilityRole="button" accessibilityLabel={tr("Close")}>
                 <Icon name="x" size={20} color={theme.colors.textSecondary} />
               </Pressable>
             </View>
@@ -497,12 +523,14 @@ export function CustomerSubscriptionScreen() {
                   style={styles.refInput}
                   value={payRef}
                   onChangeText={setPayRef}
+                  editable={!subscribing && !uploadingScreenshot}
+                  maxLength={120}
                   placeholder={tr("e.g. EP1234567890")}
                   placeholderTextColor={theme.colors.textMuted}
                   autoCapitalize="characters"
                 />
                 <Text style={styles.inputLabel}>{tr("Payment Screenshot")}</Text>
-                <Pressable style={styles.photoBtn} onPress={pickScreenshot} disabled={uploadingScreenshot} accessibilityRole="button" accessibilityLabel={tr("Add payment screenshot")} accessibilityState={{ disabled: uploadingScreenshot }}>
+                <Pressable style={styles.photoBtn} onPress={pickScreenshot} disabled={uploadingScreenshot || subscribing} accessibilityRole="button" accessibilityLabel={tr("Add payment screenshot")} accessibilityState={{ disabled: uploadingScreenshot || subscribing }}>
                   {uploadingScreenshot ? (
                     <View style={styles.photoBtnInner}>
                       <ActivityIndicator size="small" color={theme.colors.primary} />
@@ -511,7 +539,7 @@ export function CustomerSubscriptionScreen() {
                   ) : screenshot ? (
                     <View style={styles.photoPreviewRow}>
                       <PrivateImage objectPath={screenshot} style={styles.photoPreview} />
-                      <Pressable style={styles.photoRemove} onPress={() => setScreenshot(null)}>
+                      <Pressable style={styles.photoRemove} disabled={subscribing || uploadingScreenshot} onPress={() => { if (!subscriptionGate.isActive()) setScreenshot(null); }}>
                         <Icon name="x" size={14} color={theme.colors.danger} />
                         <Text style={styles.photoRemoveText}>{tr("Remove & replace")}</Text>
                       </Pressable>
@@ -561,6 +589,8 @@ export function ProviderSubscriptionScreen() {
   const [plans, setPlans] = useState<Plan[]>([]);
   const [activeSub, setActiveSub] = useState<Sub | null>(null);
   const [history, setHistory] = useState<Sub[]>([]);
+  const [confirmedSubmissionPending, setConfirmedSubmissionPending] = useState(false);
+  const hasPendingSubscription = confirmedSubmissionPending || activeSub?.status === "pending" || history.some(item => item.status === "pending");
   const [paymentAccounts, setPaymentAccounts] = useState<PaymentAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [billing, setBilling] = useState<"monthly" | "yearly">("monthly");
@@ -572,7 +602,10 @@ export function ProviderSubscriptionScreen() {
   const [subscribing, setSubscribing] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const requestIdRef = useRef<string | null>(null);
+  const subscriptionGate = useRef(createOperationGate()).current;
+  const requestIdentity = useRef(createPayloadRetryIdentity()).current;
+  const reloadAfterCurrent = useRef(false);
+  const loadGeneration = useRef(0);
   const loadRequestInFlightRef = useRef(false);
   const subscriptionLoadedRef = useRef(false);
   const subscriptionLastLoadedAtRef = useRef(0);
@@ -584,8 +617,12 @@ export function ProviderSubscriptionScreen() {
 
   const load = useCallback(async (
     mode: "initial" | "retry" | "background" | "mutation" = "initial"
-  ) => {
-    if (loadRequestInFlightRef.current) return;
+  ): Promise<void> => {
+    if (loadRequestInFlightRef.current) {
+      if (mode === "mutation") { reloadAfterCurrent.current = true; loadGeneration.current++; }
+      return;
+    }
+    const generation = loadGeneration.current;
     loadRequestInFlightRef.current = true;
 
     const showLoader =
@@ -599,20 +636,26 @@ export function ProviderSubscriptionScreen() {
         api.getMySubscription(),
         api.getPaymentAccounts().catch(() => ({ accounts: [] })),
       ]);
+      if (generation !== loadGeneration.current) return;
       const allPlans: Plan[] = (plansRes as any).plans ?? [];
       setPlans(allPlans.filter((p) => p.audience === "provider" || p.audience === "both"));
       setActiveSub(subRes.active ?? null);
       setHistory(subRes.history ?? []);
+      setConfirmedSubmissionPending(false);
       setPaymentAccounts((accountsRes.accounts ?? []) as PaymentAccount[]);
       subscriptionLoadedRef.current = true;
       subscriptionLastLoadedAtRef.current = Date.now();
     } catch (e: any) {
-      if (mode !== "background") {
+      if (mode !== "background" && generation === loadGeneration.current) {
         setError(apiErrorToMessage(e, tr("We couldn't load subscription plans. Please try again.")));
       }
     } finally {
       loadRequestInFlightRef.current = false;
       if (showLoader) setLoading(false);
+      if (reloadAfterCurrent.current) {
+        reloadAfterCurrent.current = false;
+        void load("mutation");
+      }
     }
   }, [tr]);
 
@@ -629,14 +672,16 @@ export function ProviderSubscriptionScreen() {
   );
 
   async function pickScreenshot() {
-    const result = await pickImageWithSourceChoice(
-      { mediaTypes: "images" as const, quality: 0.7, allowsEditing: false, aspect: [4, 3] },
-      { title: tr("Add payment screenshot"), message: tr("Take a new photo or choose one from your gallery."), camera: tr("Camera"), gallery: tr("Gallery"), cancel: tr("Cancel") },
-    );
-    if (!result || result.canceled || !result.assets?.[0]) return;
-    const asset = result.assets[0];
+    const release = subscriptionGate.acquire();
+    if (!release) return;
     setUploadingScreenshot(true);
     try {
+      const result = await pickImageWithSourceChoice(
+        { mediaTypes: "images" as const, quality: 0.7, allowsEditing: false, aspect: [4, 3] },
+        { title: tr("Add payment screenshot"), message: tr("Take a new photo or choose one from your gallery."), camera: tr("Camera"), gallery: tr("Gallery"), cancel: tr("Cancel") },
+      );
+      if (!result || result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
       const ext = (asset.uri.split(".").pop() || "jpg").toLowerCase();
       const contentType = ext === "png" ? "image/png" : "image/jpeg";
       const objectPath = await uploadPickedImage(asset.uri, `premium-payment-screenshot.${ext}`, contentType, undefined, "private");
@@ -645,11 +690,12 @@ export function ProviderSubscriptionScreen() {
       showError(tr("Upload Failed"), apiErrorToMessage(e, tr("We couldn't upload the screenshot. Please try again.")));
     } finally {
       setUploadingScreenshot(false);
+      release();
     }
   }
 
   async function handleSubscribe() {
-    if (!selectedPlan) return;
+    if (!selectedPlan || hasPendingSubscription || subscriptionGate.isActive()) return;
     if (paymentRequired && !paymentAccountReady) {
       Alert.alert(tr("Payment account unavailable"), tr("No Athoo payment account is available right now. Please contact Athoo Support before paying."));
       return;
@@ -662,45 +708,51 @@ export function ProviderSubscriptionScreen() {
       Alert.alert(tr("Payment screenshot required"), tr("Please add a payment screenshot before submitting."));
       return;
     }
-    if (!requestIdRef.current) requestIdRef.current = `subscription-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const release = subscriptionGate.acquire();
+    if (!release) return;
     setSubscribing(true);
     try {
-      await api.subscribeToPlan({
-        planId: selectedPlan.id,
-        billingPeriod: billing,
+      const payload = { planId: selectedPlan.id, billingPeriod: billing,
         paymentReference: paymentRequired ? payRef.trim() : undefined,
-        screenshotUrl: paymentRequired ? screenshot ?? undefined : undefined,
-        clientRequestId: requestIdRef.current,
-      });
+        screenshotUrl: paymentRequired ? screenshot ?? undefined : undefined };
+      const clientRequestId = requestIdentity.get(JSON.stringify(payload),
+        () => `subscription-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+      await api.subscribeToPlan({ ...payload, clientRequestId });
+      setConfirmedSubmissionPending(true);
       showSuccess(tr("Request submitted"), tr("Your subscription request is pending admin approval."));
-      requestIdRef.current = null;
+      requestIdentity.clear();
       setShowModal(false);
       setPayRef("");
       setScreenshot(null);
-      await load();
+      await load("mutation");
     } catch (e: any) {
       showError(tr("Unable to submit request"), apiErrorToMessage(e, tr("We couldn't submit your subscription request. Please try again.")));
     } finally {
       setSubscribing(false);
+      release();
     }
   }
 
   async function handleCancel() {
+    if (subscriptionGate.isActive()) return;
     Alert.alert(tr("Cancel Subscription"), tr("Are you sure you want to cancel your current plan?"), [
       { text: tr("Keep Plan"), style: "cancel" },
       {
         text: tr("Cancel Plan"),
         style: "destructive",
         onPress: async () => {
+          const release = subscriptionGate.acquire();
+          if (!release) return;
           setCancelling(true);
           try {
             await api.cancelMySubscription();
-            showSuccess(tr("Subscription cancelled"), tr("Your subscription has been cancelled."));
-            await load();
+            showSuccess(tr("Cancellation scheduled"), tr("You keep your Premium benefits until the current period ends."));
+            await load("mutation");
           } catch (e: any) {
             showError(tr("Unable to cancel subscription"), apiErrorToMessage(e, tr("We couldn't cancel your subscription. Please try again.")));
           } finally {
             setCancelling(false);
+            release();
           }
         },
       },
@@ -760,7 +812,7 @@ export function ProviderSubscriptionScreen() {
                     <Text style={styles.activeBannerSub}>Expires {formatDate(activeSub.expiresAt)} · {activeSub.billingPeriod}</Text>
                   </View>
                 </View>
-                <Pressable style={styles.cancelBtn} onPress={handleCancel} disabled={cancelling}>
+                <Pressable style={styles.cancelBtn} onPress={handleCancel} disabled={cancelling || subscribing || uploadingScreenshot}>
                   {cancelling ? <ActivityIndicator size="small" color={theme.colors.onBrand} /> : <Text style={styles.cancelBtnText}>{tr("Cancel")}</Text>}
                 </Pressable>
               </LinearGradient>
@@ -782,7 +834,7 @@ export function ProviderSubscriptionScreen() {
             </AnimatedCard>
           )}
 
-          {activeSub && activeSub.status === "pending" && (
+          {hasPendingSubscription && (
             <AnimatedCard delay={60}>
               <View style={styles.pendingBanner}>
                 <Icon name="clock" size={18} color={theme.colors.warning} />
@@ -855,10 +907,11 @@ export function ProviderSubscriptionScreen() {
                       </View>
                     )}
 
-                    {!isActive && (!activeSub || activeSub.status !== "pending") && (
+                    {!isActive && !hasPendingSubscription && (
                       <Pressable
                         style={styles.subscribeBtn}
-                        onPress={() => { setSelectedPlan(plan); setShowModal(true); }}
+                        disabled={subscribing || cancelling || uploadingScreenshot}
+                        onPress={() => { if (!subscriptionGate.isActive()) { setSelectedPlan(plan); setShowModal(true); } }}
                       >
                         <Icon name="crown" size={16} color={theme.colors.onBrand} />
                         <Text style={styles.subscribeBtnText}>Subscribe for {formatCurrency(price)}/{billing === "monthly" ? "mo" : "yr"}</Text>
@@ -904,12 +957,12 @@ export function ProviderSubscriptionScreen() {
       )}
 
       {/* Subscribe Modal */}
-      <Modal visible={showModal} animationType="slide" transparent onRequestClose={() => { setShowModal(false); setPayRef(""); setScreenshot(null); }}>
+      <Modal visible={showModal} animationType="slide" transparent onRequestClose={() => { if (!subscriptionGate.isActive()) { setShowModal(false); setPayRef(""); setScreenshot(null); } }}>
         <View style={styles.modalOverlay}>
           <View style={styles.modalBox}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>{tr("Subscribe to {{plan}}", { plan: selectedPlan?.name ?? "" })}</Text>
-              <Pressable onPress={() => { setShowModal(false); setPayRef(""); setScreenshot(null); }} style={styles.modalCloseBtn} accessibilityRole="button" accessibilityLabel={tr("Close")}>
+              <Pressable disabled={subscribing || uploadingScreenshot} onPress={() => { if (!subscriptionGate.isActive()) { setShowModal(false); setPayRef(""); setScreenshot(null); } }} style={styles.modalCloseBtn} accessibilityRole="button" accessibilityLabel={tr("Close")}>
                 <Icon name="x" size={20} color={theme.colors.textSecondary} />
               </Pressable>
             </View>
@@ -965,13 +1018,15 @@ export function ProviderSubscriptionScreen() {
                   style={styles.refInput}
                   value={payRef}
                   onChangeText={setPayRef}
+                  editable={!subscribing && !uploadingScreenshot}
+                  maxLength={120}
                   placeholder={tr("e.g. EP1234567890")}
                   placeholderTextColor={theme.colors.textMuted}
                   autoCapitalize="characters"
                 />
 
                 <Text style={styles.inputLabel}>{tr("Payment Screenshot")}</Text>
-                <Pressable style={styles.photoBtn} onPress={pickScreenshot} disabled={uploadingScreenshot} accessibilityRole="button" accessibilityLabel={tr("Add payment screenshot")} accessibilityState={{ disabled: uploadingScreenshot }}>
+                <Pressable style={styles.photoBtn} onPress={pickScreenshot} disabled={uploadingScreenshot || subscribing} accessibilityRole="button" accessibilityLabel={tr("Add payment screenshot")} accessibilityState={{ disabled: uploadingScreenshot || subscribing }}>
                   {uploadingScreenshot ? (
                     <View style={styles.photoBtnInner}>
                       <ActivityIndicator size="small" color={theme.colors.primary} />
@@ -980,7 +1035,7 @@ export function ProviderSubscriptionScreen() {
                   ) : screenshot ? (
                     <View style={styles.photoPreviewRow}>
                       <PrivateImage objectPath={screenshot} style={styles.photoPreview} />
-                      <Pressable style={styles.photoRemove} onPress={() => setScreenshot(null)}>
+                      <Pressable style={styles.photoRemove} disabled={subscribing || uploadingScreenshot} onPress={() => { if (!subscriptionGate.isActive()) setScreenshot(null); }}>
                         <Icon name="x" size={14} color={theme.colors.danger} />
                         <Text style={styles.photoRemoveText}>{tr("Remove & replace")}</Text>
                       </Pressable>

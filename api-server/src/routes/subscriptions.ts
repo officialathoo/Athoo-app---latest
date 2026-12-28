@@ -1,5 +1,7 @@
-import { normalizeStoredObjectPath } from "../lib/storageSecurity";
-import { isCleanOwnedUploadObjectPath } from "../lib/verifiedUploads";
+import { createSubscriptionRequest, approveSubscriptionRequest, scheduleSubscriptionCancellation } from "../lib/subscriptionRequests";
+import { parseSubscriptionRequest, SubscriptionRequestError } from "../domain/subscriptionRequest";
+import { parsePlainText } from "../lib/contentSecurity";
+import { FinanceLedgerConflictError, isUniqueConflict } from "../lib/financeLedger";
 import { Router } from "express";
 import { logger } from "../lib/logger";
 import { notifyUser } from "../lib/notifications";
@@ -11,7 +13,6 @@ import {
   userSubscriptionsTable,
   usersTable,
   auditLogTable,
-  financeLedgerTable,
 } from "@workspace/db/schema";
 import { and, asc, desc, eq, ilike, ne } from "drizzle-orm";
 import {
@@ -84,65 +85,19 @@ router.get("/me", async (req: AuthRequest, res) => {
 // SUBSCRIBE — creates a pending payment row, admin approves to activate
 router.post("/subscribe", async (req: AuthRequest, res) => {
   try {
-    const { planId, billingPeriod, paymentReference, screenshotUrl, clientRequestId } = req.body ?? {};
-    const requestId = String(clientRequestId || "").trim();
-    if (!requestId || requestId.length > 100) return res.status(400).json({ error: "clientRequestId is required" });
-    const existingRequest = await db.query.userSubscriptionsTable.findFirst({ where: and(eq(userSubscriptionsTable.userId, req.user!.userId), eq(userSubscriptionsTable.clientRequestId, requestId)) });
-    if (existingRequest) return res.json({ subscriptionId: existingRequest.id, duplicate: true });
-    const plan = await db.query.subscriptionPlansTable.findFirst({
-      where: eq(subscriptionPlansTable.id, String(planId ?? "")),
-    });
-    if (!plan || !plan.isActive) return res.status(404).json({ error: "Plan not found" });
-    if (plan.audience !== "both" && plan.audience !== req.user!.role) {
-      return res.status(403).json({ error: "This plan is not available for your account type" });
-    }
-    const period = billingPeriod === "yearly" ? "yearly" : "monthly";
-    const amount = period === "yearly" ? plan.priceYearly ?? 0 : plan.priceMonthly ?? 0;
-    if (amount > 0 && !String(paymentReference || "").trim()) {
-      return res.status(400).json({ error: "Payment reference is required" });
-    }
-    if (amount > 0 && !String(screenshotUrl || "").trim()) {
-      return res.status(400).json({ error: "Payment screenshot is required" });
-    }
-    const normalizedScreenshotUrl = normalizeStoredObjectPath(screenshotUrl);
-    if (normalizedScreenshotUrl && !(await isCleanOwnedUploadObjectPath(normalizedScreenshotUrl, req.user!.userId, ["private"]))) {
-      return res.status(400).json({ error: "Payment screenshot must be uploaded through your private Athoo storage and pass security scanning before use" });
-    }
-    const pending = await db.query.userSubscriptionsTable.findFirst({ where: and(eq(userSubscriptionsTable.userId, req.user!.userId), eq(userSubscriptionsTable.status, "pending")) });
-    if (pending) return res.status(409).json({ error: "You already have a pending subscription payment" });
-    const newId = id();
-    await db.insert(userSubscriptionsTable).values({
-      id: newId,
-      userId: req.user!.userId,
-      planId: plan.id,
-      billingPeriod: period,
-      status: "pending",
-      amount,
-      paymentReference: paymentReference ? String(paymentReference) : null,
-      screenshotUrl: normalizedScreenshotUrl || null,
-      clientRequestId: requestId,
-    });
+    const input = parseSubscriptionRequest(req.body);
+    const result = await createSubscriptionRequest(req.user!.userId, input);
+    if (result.duplicate) return res.json({ subscriptionId: result.subscriptionId, duplicate: true });
     await createAdminNotification({
       title: "New subscription payment",
-      message: `User submitted a ${period} payment for plan "${plan.name}"`,
+      message: `User submitted a ${input.billingPeriod} payment for plan "${result.planName}"`,
       type: "premium",
-      link: `/admin/subscriptions/${newId}`,
-    });
-    return res.status(201).json({ subscriptionId: newId });
-  } catch (e: any) {
-    if (e?.code === "23505") {
-      const requestId = String(req.body?.clientRequestId || "").trim();
-      if (requestId) {
-        const existing = await db.query.userSubscriptionsTable.findFirst({
-          where: and(
-            eq(userSubscriptionsTable.userId, req.user!.userId),
-            eq(userSubscriptionsTable.clientRequestId, requestId),
-          ),
-        });
-        if (existing) return res.json({ subscriptionId: existing.id, duplicate: true });
-      }
-      return res.status(409).json({ error: "A subscription request is already pending" });
-    }
+      link: `/admin/subscriptions/${result.subscriptionId}`,
+    }).catch((error) => logger.warn({ err: error }, "Subscription admin notification failed"));
+    return res.status(201).json({ subscriptionId: result.subscriptionId });
+  } catch (e) {
+    if (e instanceof SubscriptionRequestError) return res.status(e.status).json({ error: e.message, ...(e.code ? { code: e.code } : {}) });
+    if (isUniqueConflict(e)) return res.status(409).json({ error: "A subscription request is already pending" });
     logger.error({ err: e }, "subscriptions.subscribe error");
     return res.status(500).json({ error: "Failed to subscribe" });
   }
@@ -154,22 +109,8 @@ router.post("/cancel", async (req: AuthRequest, res) => {
     // already paid for stay active until the existing expiry date, with no
     // automatic refund. We only mark the row so the expiry sweep finalizes it
     // to "cancelled" (instead of "expired") once premiumExpiresAt passes.
-    const alreadyScheduled = await db.query.userSubscriptionsTable.findFirst({
-      where: and(eq(userSubscriptionsTable.userId, req.user!.userId), eq(userSubscriptionsTable.status, "cancellation_scheduled")),
-    });
-    if (alreadyScheduled) {
-      return res.json({ success: true, effectiveAt: alreadyScheduled.expiresAt });
-    }
-    const [scheduled] = await db
-      .update(userSubscriptionsTable)
-      .set({ status: "cancellation_scheduled", updatedAt: new Date() })
-      .where(
-        and(
-          eq(userSubscriptionsTable.userId, req.user!.userId),
-          eq(userSubscriptionsTable.status, "active"),
-        ),
-      )
-      .returning();
+    const { scheduled, duplicate } = await scheduleSubscriptionCancellation(req.user!.userId);
+    if (duplicate && scheduled) return res.json({ success: true, effectiveAt: scheduled.expiresAt });
     if (!scheduled) {
       // No active subscription to cancel (idempotent no-op rather than an error).
       return res.json({ success: true });
@@ -359,96 +300,50 @@ adminRouter.get("/:id", requirePermission("finance.read"), async (req, res) => {
 
 adminRouter.post("/:id/approve", requirePermission("finance.write"), async (req: AuthRequest, res) => {
   try {
-    const sub = await db.query.userSubscriptionsTable.findFirst({
-      where: eq(userSubscriptionsTable.id, req.params.id),
-    });
-    if (!sub) return res.status(404).json({ error: "Subscription not found" });
-    if (sub.status !== "pending") return res.status(409).json({ error: "Only pending subscriptions can be approved" });
-    if (sub.amount > 0 && !sub.paymentReference) return res.status(400).json({ error: "Payment reference is missing" });
-    const plan = await db.query.subscriptionPlansTable.findFirst({ where: eq(subscriptionPlansTable.id, sub.planId) });
-    if (!plan || !plan.isActive) return res.status(409).json({ error: "This plan is no longer active" });
-    const subscriber = await db.query.usersTable.findFirst({ where: eq(usersTable.id, sub.userId) });
-    if (!subscriber || !["customer", "provider"].includes(subscriber.role)) {
-      return res.status(409).json({ error: "Subscriber account is unavailable" });
-    }
-    if (plan.audience !== "both" && plan.audience !== subscriber.role) {
-      return res.status(409).json({ error: "Plan audience no longer matches the subscriber" });
-    }
-    const startedAt = new Date();
-    const expiresAt = new Date(
-      startedAt.getTime() +
-        (sub.billingPeriod === "yearly" ? 365 : 30) * 24 * 60 * 60 * 1000,
-    );
-    await db.transaction(async (tx) => {
-      await tx.update(userSubscriptionsTable).set({ status: "expired", updatedAt: new Date() })
-        .where(and(eq(userSubscriptionsTable.userId, sub.userId), eq(userSubscriptionsTable.status, "active")));
-      await tx.update(userSubscriptionsTable).set({ status: "cancelled", updatedAt: new Date() })
-        .where(and(eq(userSubscriptionsTable.userId, sub.userId), eq(userSubscriptionsTable.status, "cancellation_scheduled")));
-      const activated = await tx.update(userSubscriptionsTable).set({
-          status: "active",
-          startedAt,
-          expiresAt,
-          reviewedBy: req.user!.userId,
-          reviewedAt: new Date(),
-          updatedAt: new Date(),
-        }).where(and(eq(userSubscriptionsTable.id, sub.id), eq(userSubscriptionsTable.status, "pending"))).returning();
-      if (activated.length === 0) throw new Error("SUBSCRIPTION_CONFLICT");
-      await tx
-        .update(usersTable)
-        .set({
-          isPremium: true,
-          premiumPlanId: sub.planId,
-          premiumExpiresAt: expiresAt,
-          premiumReminderSentAt: null,
-          updatedAt: new Date(),
-        })
-        .where(eq(usersTable.id, sub.userId));
-      if (sub.amount > 0) {
-        await tx.insert(financeLedgerTable).values({
-          id: id(), entryType: "subscription_received", referenceType: "user_subscription",
-          referenceId: sub.id, customerId: subscriber.role === "customer" ? sub.userId : null,
-          providerId: subscriber.role === "provider" ? sub.userId : null, amount: sub.amount,
-          paymentReference: sub.paymentReference, note: `${plan.name} (${sub.billingPeriod})`,
-          createdBy: req.user!.userId, occurredAt: new Date(),
-        }).onConflictDoNothing({ target: [financeLedgerTable.referenceType, financeLedgerTable.referenceId] });
-      }
+    const { sub, planName } = await approveSubscriptionRequest(req.params.id, {
+      id: req.user!.userId, name: await getAdminName(req.user!.userId), ip: req.ip ?? null,
     });
     notifyUser({
       userId: sub.userId,
       title: "Premium activated",
-      body: `Your ${plan.name} subscription is now active.`,
+      body: `Your ${planName} subscription is now active.`,
       type: "premium",
       link: "/premium",
       data: { subscriptionId: sub.id, planId: sub.planId },
     
       email: { category: "transactional" },
     }).catch(() => undefined);
-    await auditSubscription(req, "subscription.approve", sub.id, { userId: sub.userId, planId: sub.planId, amount: sub.amount });
     return res.json({ success: true });
   } catch (e) {
-    if (e instanceof Error && e.message === "SUBSCRIPTION_CONFLICT") return res.status(409).json({ error: "Subscription was already processed" });
+    if (e instanceof FinanceLedgerConflictError) return res.status(409).json({ error: e.message, code: "LEDGER_RECONCILIATION_REQUIRED" });
+    if (e instanceof SubscriptionRequestError) return res.status(e.status).json({ error: e.message });
     logger.error({ err: e }, "subscriptions.approve error");
     return res.status(500).json({ error: "Failed to approve" });
   }
 });
 
 adminRouter.post("/:id/reject", requirePermission("finance.write"), async (req: AuthRequest, res) => {
-  const reason = String(req.body?.reason ?? "").trim();
-  if (reason.length < 5 || reason.length > 500) return res.status(400).json({ error: "Rejection reason must be 5-500 characters" });
+  const reason = parsePlainText(req.body?.reason, { min: 5, max: 500, multiline: true });
+  if (!reason) return res.status(400).json({ error: "Rejection reason must be 5-500 characters" });
   const sub = await db.query.userSubscriptionsTable.findFirst({
     where: eq(userSubscriptionsTable.id, req.params.id),
   });
   if (!sub) return res.status(404).json({ error: "Subscription not found" });
   if (sub.status !== "pending") return res.status(409).json({ error: "Only pending subscriptions can be rejected" });
-  const rejected = await db.update(userSubscriptionsTable).set({
-      status: "rejected",
-      rejectionNote: reason || null,
-      reviewedBy: req.user!.userId,
-      reviewedAt: new Date(),
-      updatedAt: new Date(),
+  const adminName = await getAdminName(req.user!.userId);
+  const rejected = await db.transaction(async (tx) => {
+    const changed = await tx.update(userSubscriptionsTable).set({
+      status: "rejected", rejectionNote: reason, reviewedBy: req.user!.userId,
+      reviewedAt: new Date(), updatedAt: new Date(),
     }).where(and(eq(userSubscriptionsTable.id, sub.id), eq(userSubscriptionsTable.status, "pending"))).returning();
-  if (rejected.length === 0) return res.status(409).json({ error: "Subscription was already processed" });
-  await auditSubscription(req, "subscription.reject", sub.id, { userId: sub.userId, reason });
+    if (!changed.length) return false;
+    await tx.insert(auditLogTable).values({
+      id: id(), adminId: req.user!.userId, adminName, action: "subscription.reject", target: "subscription",
+      targetId: sub.id, details: { userId: sub.userId, reason }, ip: req.ip ?? null,
+    });
+    return true;
+  });
+  if (!rejected) return res.status(409).json({ error: "Subscription was already processed" });
   notifyUser({
     userId: sub.userId,
     title: "Subscription rejected",

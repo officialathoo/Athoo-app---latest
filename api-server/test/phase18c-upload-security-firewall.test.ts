@@ -119,7 +119,7 @@ test("database migration and storage routes enforce quarantine before serving", 
 
 test("all current media persistence paths require a clean owner-bound record", () => {
   for (const route of ["account", "auth", "me", "refunds", "payments", "subscriptions", "support", "chat", "bookings", "broadcast"]) {
-    const source = read(`api-server/src/routes/${route}.ts`);
+    const source = read(`api-server/src/routes/${route}.ts`) + (route === "subscriptions" ? read("api-server/src/lib/subscriptionRequests.ts") : "");
     assert.match(source, /isCleanOwnedUploadObjectPath|validateCleanOwnedUploadObjectPaths/, `${route} must verify clean uploads`);
   }
 });

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createLatestOperation, createOperationGate, parseWholeRupees } from "../../athoo-app/services/operationGate.ts";
+import { createLatestOperation, createOperationGate, createPayloadRetryIdentity, parseWholeRupees } from "../../athoo-app/services/operationGate.ts";
 
 test("100 concurrent taps acquire only one lease; stale release cannot unlock a new mutation", async () => {
   const gate = createOperationGate();
@@ -42,4 +42,16 @@ test("monetary input never silently strips decimal, negative, exponent or punctu
   assert.equal(parseWholeRupees("49", 50), undefined);
   assert.equal(parseWholeRupees("50", 50), 50);
   assert.equal(parseWholeRupees("10000001", 50, 10000000), undefined);
+});
+
+test("subscription retry identity is stable only while canonical payload is unchanged", () => {
+  const retry = createPayloadRetryIdentity();
+  let sequence = 0;
+  const make = () => String(++sequence);
+  assert.equal(retry.get("plan-a/monthly/receipt-a", make), "1");
+  assert.equal(retry.get("plan-a/monthly/receipt-a", make), "1");
+  assert.equal(retry.get("plan-a/yearly/receipt-a", make), "2");
+  assert.equal(retry.get("plan-a/yearly/receipt-b", make), "3");
+  retry.clear();
+  assert.equal(retry.get("plan-a/yearly/receipt-b", make), "4");
 });

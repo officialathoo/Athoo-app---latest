@@ -33,8 +33,8 @@ test("marketing content separates read and write permission and uses soft lifecy
 });
 
 test("subscription plans and reviews have split permissions, retry safety and conditional processing", () => {
-  const source = read("api-server/src/routes/subscriptions.ts");
-  assert.match(source, /clientRequestId is required/);
+  const source = read("api-server/src/routes/subscriptions.ts") + read("api-server/src/lib/subscriptionRequests.ts");
+  assert.match(read("api-server/src/domain/subscriptionRequest.ts"), /clientRequestId is required/);
   assert.match(source, /requirePermission\("settings\.read"\)/);
   assert.match(source, /requirePermission\("settings\.write"\)/);
   assert.match(source, /requirePermission\("finance\.read"\)/);
