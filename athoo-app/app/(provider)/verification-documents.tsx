@@ -208,21 +208,26 @@ export default function VerificationDocumentsScreen() {
       throw new Error(`Please allow ${source === "camera" ? "camera" : "photo library"} access and try again.`);
     }
     return source === "camera"
-      ? ImagePicker.launchCameraAsync({ mediaTypes: "images", quality: 0.85, allowsEditing: true, aspect: item.cameraOnly ? [1, 1] : [4, 3] })
-      : ImagePicker.launchImageLibraryAsync({ mediaTypes: "images", quality: 0.85, allowsEditing: true, aspect: [4, 3] });
+      ? ImagePicker.launchCameraAsync({ mediaTypes: "images", quality: 0.85, allowsEditing: false })
+      : ImagePicker.launchImageLibraryAsync({ mediaTypes: "images", quality: 0.85, allowsEditing: false });
   }, []);
 
+  const uploadGate = useRef(false);
   const uploadSelected = useCallback(async (
     item: RequiredItem,
     validity: { issuedAt: string; expiresAt: string; lifetime: boolean },
     source: "camera" | "gallery",
   ) => {
-    if (uploadingType) return;
+    if (uploadGate.current) return;
+    uploadGate.current = true;
     try {
       setUploadingType(item.type);
       const result = await pickImage(item, source);
       if (result.canceled || !result.assets?.[0]?.uri) return;
-      const objectPath = await uploadPickedImage(result.assets[0].uri, `${item.type}.jpg`, "image/jpeg", undefined, "private");
+      const asset = result.assets[0];
+      const ext = (asset.fileName || asset.uri.split(/[?#]/)[0]).split(".").pop()?.toLowerCase() || "jpg";
+      const mime = asset.mimeType || (ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : ext === "heic" || ext === "heif" ? "image/heic" : "image/jpeg");
+      const objectPath = await uploadPickedImage(asset.uri, `${item.type}.${ext}`, mime, undefined, "private");
       const existing = byType.get(item.type);
       const shouldRenew = item.expiring && Boolean(
         user?.documentSuspendedAt ||
@@ -249,6 +254,7 @@ export default function VerificationDocumentsScreen() {
     } catch (error) {
       Alert.alert("Upload failed", apiErrorToMessage(error, "We couldn't upload this document. Please try again."));
     } finally {
+      uploadGate.current = false;
       setUploadingType(null);
     }
   }, [byType, load, pickImage, uploadingType, user?.documentSuspendedAt, user?.verificationStatus]);
