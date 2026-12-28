@@ -76,6 +76,7 @@ export async function searchAddress(
   query: string,
   bias?: { latitude: number; longitude: number } | null,
   limit = 10,
+  signal?: AbortSignal,
 ): Promise<PlaceSuggestion[]> {
   const trimmed = query.replace(/\s+/g, " ").trim();
   if (trimmed.length < 3) return [];
@@ -92,6 +93,7 @@ export async function searchAddress(
           : {}),
       },
       timeoutMs: 9_000,
+      signal,
     },
   );
   return Array.isArray(data.results)

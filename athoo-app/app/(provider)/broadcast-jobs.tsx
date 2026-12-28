@@ -24,6 +24,7 @@ import type { AthooTheme } from "@/design/theme";
 import { api, realtime } from "@/services/api";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
+import { createOperationGate, parseWholeRupees } from "@/services/operationGate";
 import { apiErrorToMessage } from "@/lib/apiError";
 
 function TimeLeft({ expiresAt }: { expiresAt: string }) {
@@ -61,6 +62,7 @@ export default function BroadcastJobsScreen() {
   const [messageInput, setMessageInput] = useState<{ [id: string]: string }>({});
   const [travelInput, setTravelInput] = useState<{ [id: string]: string }>({});
   const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const submissionGate = useRef(createOperationGate()).current;
   const [playingVideoUrl, setPlayingVideoUrl] = useState<string | null>(null);
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -168,18 +170,20 @@ export default function BroadcastJobsScreen() {
   };
 
   const handleCounter = async (requestId: string) => {
-    const priceStr = offerInput[requestId] || defaultProviderRate || "";
+    const priceStr = offerInput[requestId] ?? defaultProviderRate;
     const msg = messageInput[requestId] || "";
-    const parsedOffer = priceStr.trim() ? parseInt(priceStr, 10) : undefined;
+    const parsedOffer = parseWholeRupees(priceStr, 50, 10_000_000);
+    const release = submissionGate.acquire();
+    if (!release) return;
 
     setSubmittingId(requestId);
     try {
       const req = requests.find((r) => r.id === requestId);
       const myResponse = myResponseForRequest(req);
       const travelStr = travelInput[requestId] ?? String(req?.travellingCharge ?? 500);
-      const parsedTravel = parseInt(String(travelStr).replace(/[^0-9]/g, ""), 10);
-      if (!parsedOffer || parsedOffer <= 0 || !Number.isFinite(parsedTravel)) {
-        showError("Invalid counter", "Enter valid whole-rupee hourly and travel amounts.");
+      const parsedTravel = parseWholeRupees(String(travelStr), 0, 1_000_000);
+      if (parsedOffer === undefined || parsedTravel === undefined) {
+        showError("Invalid counter", "Enter a whole-rupee hourly amount of Rs. 50 to 10,000,000 and travel amount of Rs. 0 to 1,000,000.");
         return;
       }
       if (parsedOffer === req?.customerOffer && parsedTravel === Number(req?.travellingCharge || 0)) {
@@ -203,12 +207,15 @@ export default function BroadcastJobsScreen() {
     } catch (e: any) {
       showError("Unable to submit response", apiErrorToMessage(e, "We couldn't submit your response. Please try again."));
     } finally {
+      release();
       setSubmittingId(null);
     }
   };
 
   const handleAccept = async (req: any) => {
-    if (!req?.customerOffer || submittingId) return;
+    if (!req?.customerOffer) return;
+    const release = submissionGate.acquire();
+    if (!release) return;
     const myResponse = myResponseForRequest(req);
     const requestKey = responseRequestId(req.id, Number(myResponse?.revision || 0) + 1, "accept");
     setSubmittingId(req.id);
@@ -233,6 +240,7 @@ export default function BroadcastJobsScreen() {
       showError("Unable to accept job", apiErrorToMessage(e, "This job may have been accepted by another provider. Refresh and try again."));
       void load("mutation");
     } finally {
+      release();
       setSubmittingId(null);
     }
   };
@@ -244,11 +252,17 @@ export default function BroadcastJobsScreen() {
         text: "Withdraw",
         style: "destructive",
         onPress: async () => {
+          const release = submissionGate.acquire();
+          if (!release) return;
+          setSubmittingId(requestId);
           try {
             await api.withdrawBroadcastResponse(requestId);
             void load("mutation");
           } catch (e: any) {
             showError("Unable to withdraw", apiErrorToMessage(e, "We couldn't withdraw your response. Please try again."));
+          } finally {
+            release();
+            setSubmittingId(null);
           }
         },
       },
@@ -452,7 +466,7 @@ export default function BroadcastJobsScreen() {
                   {myResp.message ? (
                     <Text style={styles.myRespMsg}>"{myResp.message}"</Text>
                   ) : null}
-                  <Pressable style={styles.withdrawBtn} onPress={() => handleWithdraw(req.id)}>
+                  <Pressable style={styles.withdrawBtn} onPress={() => handleWithdraw(req.id)} disabled={Boolean(submittingId)}>
                     <Icon name="x" size={13} color={theme.colors.danger} />
                     <Text style={styles.withdrawText}>Withdraw Response</Text>
                   </Pressable>
@@ -474,7 +488,7 @@ export default function BroadcastJobsScreen() {
                         <Pressable
                           style={[styles.acceptOfferBtn, isSubmitting && styles.submitBtnDisabled]}
                           onPress={() => handleAccept(req)}
-                          disabled={isSubmitting}
+                          disabled={Boolean(submittingId)}
                         >
                           {isSubmitting ? (
                             <ActivityIndicator size="small" color={theme.colors.onBrand} />
@@ -483,7 +497,7 @@ export default function BroadcastJobsScreen() {
                           )}
                         </Pressable>
                       ) : null}
-                      <Pressable style={styles.counterOfferBtn} onPress={() => openCounter(req)} disabled={isSubmitting}>
+                      <Pressable style={styles.counterOfferBtn} onPress={() => openCounter(req)} disabled={Boolean(submittingId)}>
                         <Text style={styles.counterOfferText}>Revise Counter</Text>
                       </Pressable>
                     </View>
@@ -499,7 +513,7 @@ export default function BroadcastJobsScreen() {
                     <TextInput
                       style={styles.formPriceInput}
                       value={offerInput[req.id] ?? ""}
-                      onChangeText={(v) => setOfferInput((p) => ({ ...p, [req.id]: v.replace(/[^0-9]/g, "") }))}
+                      onChangeText={(v) => setOfferInput((p) => ({ ...p, [req.id]: v }))}
                       placeholder={String(myResp?.providerOffer ?? defaultProviderRate ?? req.customerOffer ?? "PKR per hour")}
                       placeholderTextColor={theme.colors.textMuted}
                       keyboardType="numeric"
@@ -512,7 +526,7 @@ export default function BroadcastJobsScreen() {
                     <TextInput
                       style={styles.formPriceInput}
                       value={travelInput[req.id] ?? String(req.travellingCharge ?? 500)}
-                      onChangeText={(v) => setTravelInput((p) => ({ ...p, [req.id]: v.replace(/[^0-9]/g, "") }))}
+                      onChangeText={(v) => setTravelInput((p) => ({ ...p, [req.id]: v }))}
                       placeholder="Travelling charges"
                       placeholderTextColor={theme.colors.textMuted}
                       keyboardType="numeric"
@@ -536,7 +550,7 @@ export default function BroadcastJobsScreen() {
                     <Pressable
                       style={[styles.submitBtn, isSubmitting && styles.submitBtnDisabled]}
                       onPress={() => handleCounter(req.id)}
-                      disabled={isSubmitting}
+                      disabled={Boolean(submittingId)}
                     >
                       {isSubmitting
                         ? <ActivityIndicator size="small" color={theme.colors.onBrand} />
@@ -558,7 +572,7 @@ export default function BroadcastJobsScreen() {
                         <Pressable
                           style={[styles.acceptOfferBtn, isSubmitting && styles.submitBtnDisabled]}
                           onPress={() => handleAccept(req)}
-                          disabled={isSubmitting}
+                          disabled={Boolean(submittingId)}
                         >
                           {isSubmitting ? (
                             <ActivityIndicator size="small" color={theme.colors.onBrand} />
@@ -566,7 +580,7 @@ export default function BroadcastJobsScreen() {
                             <><Icon name="check-circle" size={15} color={theme.colors.onBrand} /><Text style={styles.acceptOfferText}>Accept Offer</Text></>
                           )}
                         </Pressable>
-                        <Pressable style={styles.counterOfferBtn} onPress={() => openCounter(req)} disabled={isSubmitting}>
+                        <Pressable style={styles.counterOfferBtn} onPress={() => openCounter(req)} disabled={Boolean(submittingId)}>
                           <Text style={styles.counterOfferText}>Counter</Text>
                         </Pressable>
                       </View>
