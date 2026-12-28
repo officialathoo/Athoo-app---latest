@@ -8,6 +8,8 @@ import {
   type GestureResponderEvent,
   type LayoutChangeEvent,
 } from "react-native";
+import { LocationPin } from "./LocationPin";
+import { pinPosition, pinMetrics } from "@/services/mapPinLayout";
 import Svg, { Polyline as SvgPolyline } from "react-native-svg";
 import { useTheme } from "@/context/ThemeContext";
 import { useSettings } from "@/context/SettingsContext";
@@ -113,7 +115,8 @@ function normalizeTileX(x: number, zoom: number): number {
 
 function markerColor(kind: OpenMapMarker["kind"], theme: AthooTheme): string {
   if (kind === "provider") return theme.colors.primary;
-  if (kind === "customer" || kind === "job") return theme.colors.secondary;
+  if (kind === "customer") return theme.colors.primary;
+  if (kind === "job") return theme.colors.secondary;
   return theme.colors.danger;
 }
 
@@ -163,7 +166,7 @@ export function OpenStreetMapPreview({
     ? { latitude: latitude as number, longitude: longitude as number }
     : null;
 
-  const validMarkers = useMemo(() => markers.filter(isCoordinate), [markers]);
+  const validMarkers = useMemo(() => markers.filter(isCoordinate).sort((a, b) => pinMetrics(a.kind).priority - pinMetrics(b.kind).priority), [markers]);
   const validPolyline = useMemo(() => polyline.filter(isCoordinate), [polyline]);
   const allPoints = useMemo(() => {
     const points: Coordinate[] = [...validMarkers, ...validPolyline];
@@ -172,8 +175,8 @@ export function OpenStreetMapPreview({
   }, [explicitCenter, validMarkers, validPolyline]);
 
   const fittedZoom = useMemo(
-    () => chooseZoom(allPoints, size, tileSize, zoom),
-    [allPoints, size, tileSize, zoom],
+    () => chooseZoom(allPoints, size, tileSize, zoom ?? (interactive && explicitCenter ? 16 : undefined)),
+    [allPoints, size, tileSize, zoom, interactive, explicitCenter],
   );
   const fittedCenter = useMemo<Coordinate>(() => {
     if (explicitCenter) return explicitCenter;
@@ -187,8 +190,8 @@ export function OpenStreetMapPreview({
 
   useEffect(() => {
     setManualCenter(null);
-    setManualZoom(null);
-  }, [latitude, longitude, markers, polyline, zoom, tileSize]);
+  }, [latitude, longitude]);
+  useEffect(() => { setManualZoom(null); }, [zoom, tileSize]);
 
   const resolvedZoom = manualZoom ?? fittedZoom;
   const center = manualCenter ?? fittedCenter;
@@ -301,6 +304,7 @@ export function OpenStreetMapPreview({
         { height, backgroundColor: theme.colors.surfaceAlt, borderColor: theme.colors.border },
       ]}
     >
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
       {tiles.map((tile) => (
         <Image
           key={`${tile.key}-${refreshKey}`}
@@ -311,6 +315,7 @@ export function OpenStreetMapPreview({
           style={[styles.tile, { left: tile.left, top: tile.top }]}
         />
       ))}
+      </View>
 
       {routePoints ? (
         <Svg pointerEvents="none" style={StyleSheet.absoluteFill} width={size.width} height={size.height}>
@@ -325,20 +330,22 @@ export function OpenStreetMapPreview({
         </Svg>
       ) : null}
 
-      {validMarkers.map((marker, index) => {
-        const screen = pointOnScreen(marker);
-        const color = markerColor(marker.kind, theme);
-        return (
-          <View
-            key={marker.id || `${marker.latitude}-${marker.longitude}-${index}`}
-            pointerEvents="none"
-            style={[styles.markerWrap, { left: screen.x - 14, top: screen.y - 30 }]}
-          >
-            <View style={[styles.markerDot, { backgroundColor: color }]} />
-            <View style={[styles.markerTip, { borderTopColor: color }]} />
-          </View>
-        );
-      })}
+
+      <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.pinLayer]}>
+        {validMarkers.map((marker, index) => {
+          const screen = pointOnScreen(marker);
+          const { left, top, width, height, priority } = pinPosition(screen.x, screen.y, marker.kind);
+          return (
+            <View
+              key={marker.id || `${marker.latitude}-${marker.longitude}-${index}`}
+              collapsable={false}
+              style={[styles.markerWrap, { left, top, width, height, zIndex: priority }]}
+            >
+              <LocationPin color={markerColor(marker.kind, theme)} width={width} height={height} />
+            </View>
+          );
+        })}
+      </View>
 
       {!tileTemplateConfigured || (
         tiles.length > 0 &&
@@ -403,30 +410,10 @@ function createStyles(theme: AthooTheme, tileSize: 256 | 512) {
       position: "relative",
     },
     tile: { position: "absolute", width: tileSize, height: tileSize },
-    markerWrap: { position: "absolute", width: 28, height: 34, alignItems: "center" },
-    markerDot: {
-      width: 24,
-      height: 24,
-      borderRadius: 12,
-      borderWidth: 3,
-      borderColor: theme.colors.white,
-      shadowColor: theme.colors.overlay,
-      shadowOpacity: 0.25,
-      shadowRadius: 4,
-      shadowOffset: { width: 0, height: 2 },
-      elevation: 5,
-    },
-    markerTip: {
-      width: 0,
-      height: 0,
-      marginTop: -2,
-      borderLeftWidth: 6,
-      borderRightWidth: 6,
-      borderTopWidth: 10,
-      borderLeftColor: "transparent",
-      borderRightColor: "transparent",
-    },
+    pinLayer: { zIndex: 2 },
+    markerWrap: { position: "absolute" },
     zoomControls: {
+      zIndex: 4,
       position: "absolute",
       right: 8,
       top: 8,
@@ -444,6 +431,7 @@ function createStyles(theme: AthooTheme, tileSize: 256 | 512) {
     },
     zoomButtonText: { fontSize: 23, lineHeight: 25, fontWeight: "800", color: theme.colors.text },
     attribution: {
+      zIndex: 4,
       position: "absolute",
       right: 5,
       bottom: 4,
@@ -456,6 +444,7 @@ function createStyles(theme: AthooTheme, tileSize: 256 | 512) {
     },
     attributionText: { fontSize: 8, color: theme.colors.textSecondary },
     tapHint: {
+      zIndex: 4,
       position: "absolute",
       left: 8,
       top: 8,
