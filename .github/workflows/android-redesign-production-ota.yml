@@ -27,9 +27,10 @@ jobs:
       EXPO_PUBLIC_RELEASE_VERSION: "2.2.0"
       EXPO_PUBLIC_RELEASE_COMMIT_SHA: ${{ github.sha }}
       EXPECTED_API_COMMIT: 17f3f7162191ecd20a8929faecf338cf90a1fb2a
-      PREVIOUS_OTA_SOURCE_COMMIT: 9ccb97b458d46461e9240acd80050ac584940360
-      AUDITED_MOBILE_COMMIT: 68eb34d68556f53cafe4e32069702a08a2a8638c
-      PREVIOUS_UPDATE_ID: 01a2b89e-1c41-7b78-9864-de188e7ecc59
+      PREVIOUS_OTA_SOURCE_COMMIT: a1d665cee36a1fca4d5c60b5913c39f96f82b176
+      AUDITED_MOBILE_COMMIT: c299372baaf3a41d58d2cd718bcf81b66170ada3
+      PREVIOUS_UPDATE_ID: 01a2bb1a-77e2-7538-b166-b6635565ce36
+      PREVIOUS_UPDATE_GROUP: 8ea8a838-950d-4546-9891-6a0f72e13946
       EXPO_PUBLIC_API_BASE_URL: https://athoo-api.onrender.com
       API_BASE_URL: https://athoo-api.onrender.com
       EXPO_NO_TELEMETRY: "1"
@@ -52,7 +53,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD^)" = "$PREVIOUS_OTA_SOURCE_COMMIT"
-          diff -u <(printf '%s\n' '.github/workflows/android-redesign-production-ota.yml' 'api-server/test/mobile-provider-loading-regression.test.ts' 'api-server/test/v2-2-storage-finalization-renderer.test.ts' 'athoo-app/app/(customer)/(tabs)/search.tsx' 'athoo-app/app/(customer)/book-service.tsx' 'athoo-app/app/(customer)/provider-detail.tsx' 'athoo-app/app/(customer)/refund-requests.tsx' 'athoo-app/app/(customer)/service-providers.tsx' 'athoo-app/app/(provider)/pay-commission.tsx' 'athoo-app/components/ui/ProviderCard.tsx' 'athoo-app/hooks/useVisibleImageIds.ts' 'athoo-app/services/storage.ts' 'athoo-app/utils/thumbnailUrl.ts' 'athoo-app/utils/visibleImageIds.ts') <(git diff --name-only "$PREVIOUS_OTA_SOURCE_COMMIT" HEAD)
+          diff -u <(printf '%s\n' '.github/workflows/android-redesign-production-ota.yml' 'api-server/test/google-maps-url.test.ts' 'api-server/test/mobile-financial-retry-receipt.test.ts' 'api-server/test/mobile-request-deadline.test.ts' 'api-server/test/phase29-0b-routed-distance-eta.test.ts' 'api-server/test/phase29-1a-native-interactive-map.test.ts' 'api-server/test/phase29-2a-route-selection-resilience.test.ts' 'api-server/test/phase30-2m-search-secure-route-metrics-client.test.ts' 'api-server/test/rc2-phase3d-individual-theme-portability.test.ts' 'athoo-app/app/(customer)/(tabs)/search.tsx' 'athoo-app/app/(customer)/booking-detail.tsx' 'athoo-app/app/(customer)/map.tsx' 'athoo-app/app/(customer)/service-providers.tsx' 'athoo-app/app/(provider)/job-detail.tsx' 'athoo-app/app/(provider)/pay-commission.tsx' 'athoo-app/app/(provider)/withdrawal-requests.tsx' 'athoo-app/hooks/useRoadRoute.ts' 'athoo-app/lib/apiError.ts' 'athoo-app/services/api.ts' 'athoo-app/services/externalMaps.ts' 'athoo-app/services/financialRetryReceipt.ts' 'athoo-app/services/googleMapsUrl.ts' 'athoo-app/services/requestDeadline.ts') <(git diff --name-only "$PREVIOUS_OTA_SOURCE_COMMIT" HEAD)
           git diff --exit-code "$AUDITED_MOBILE_COMMIT" HEAD -- athoo-app
           git diff --exit-code "$PREVIOUS_OTA_SOURCE_COMMIT" HEAD -- athoo-app/package.json athoo-app/app.config.js pnpm-lock.yaml athoo-app/plugins athoo-app/android athoo-app/ios patches eas.json athoo-app/eas.json
           pnpm run release:verify:code
@@ -129,13 +130,30 @@ jobs:
               raise SystemExit("Production channel changed since the reviewed OTA; do not overwrite it")
           print("Verified previous production Android runtime and update:", manifest["id"])
           PY
+      - name: Verify the exact previous group is an eligible rollback target
+        working-directory: athoo-app
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EAS_TOKEN || secrets.EXPO_ACCESS_TOKEN }}
+        run: |
+          npx --yes eas-cli@21.8.0 update:view "$PREVIOUS_UPDATE_GROUP" --json > "$RUNNER_TEMP/athoo-previous-group.json"
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const rows = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/athoo-previous-group.json', 'utf8'));
+          const matches = Array.isArray(rows) ? rows.filter(row => row.platform === 'android') : [];
+          const row = matches[0];
+          if (matches.length !== 1 || row.id !== process.env.PREVIOUS_UPDATE_ID || row.group !== process.env.PREVIOUS_UPDATE_GROUP ||
+              row.runtimeVersion !== '2.2.0' || row.branch !== 'production' || row.gitCommitHash !== process.env.PREVIOUS_OTA_SOURCE_COMMIT || row.isRollBackToEmbedded) {
+              throw Error('Previous Android rollback group is not the expected production release');
+          }
+          console.log('Verified rollback target:', JSON.stringify({ updateId: row.id, group: row.group, runtimeVersion: row.runtimeVersion, sourceCommit: row.gitCommitHash }));
+          JS
       - name: Publish Android OTA to the existing production channel
         working-directory: athoo-app
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EAS_TOKEN || secrets.EXPO_ACCESS_TOKEN }}
         run: |
           id_file="$RUNNER_TEMP/athoo-published-update.json"
-          npx --yes eas-cli@21.8.0 update --channel production --platform android --environment production --message "ATHOO media and transaction UI update ${EXPO_PUBLIC_RELEASE_COMMIT_SHA::7}" --non-interactive --json > "$id_file"
+          npx --yes eas-cli@21.8.0 update --channel production --platform android --environment production --message "ATHOO free maps, request reliability and financial retries ${EXPO_PUBLIC_RELEASE_COMMIT_SHA::7}" --non-interactive --json > "$id_file"
           node -e 'const updates = require(process.argv[1]); if (!Array.isArray(updates) || updates.length!==1 || updates[0].platform!=="android" || updates[0].runtimeVersion!=="2.2.0" || !updates[0].id) throw new Error("Unexpected EAS publish result."); console.log("Published Android production update:", JSON.stringify({id:updates[0].id,group:updates[0].group,runtimeVersion:updates[0].runtimeVersion}));' "$id_file"
       - name: Verify the Android update and launch bundle
         run: |
@@ -194,7 +212,10 @@ jobs:
                   new_markers = ("Loading availability schedule", "Loading saved addresses…",
                                  "We could not load your availability. Please try again.",
                                  "Loading provider profile…", "Loading provider reviews…",
-                                 "Loading commission payment details…", "Unable to load provider")
+                                 "Loading commission payment details…", "Unable to load provider",
+                                 "Google Maps Directions", "https://www.google.com/maps/dir/?api=1&destination=",
+                                 "Request timed out", "Request cancelled",
+                                 "This request was already submitted with different details. Refresh your history before submitting another request.")
                   if (not all(marker in bundle for marker in markers)
                       or not all(marker.encode("utf-8") in bundle or marker.encode("utf-16le") in bundle for marker in new_markers)
                       or b"athoo-android-verification.onrender.com" in bundle):

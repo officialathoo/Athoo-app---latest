@@ -27,7 +27,7 @@ test("Phase 29.2A keeps route limits finite and route labels honest", () => {
 
   assert.match(search, /routeStatus: hasRealCoords \? "unavailable" : undefined/);
   assert.match(search, /return filtered\s*\.filter\(\(provider\) => isValidMapCoord/s);
-  assert.match(search, /\}, \[filtered, userLat, userLng\]\);/);
+  assert.match(search, /\}, \[filtered, userLat, userLng, sortBy\]\);/);
   assert.match(search, /routeStatus: "pending"/);
   assert.match(search, /routeSource: "unavailable",\s*routeStatus: "unavailable"/s);
 

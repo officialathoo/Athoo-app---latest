@@ -21,8 +21,7 @@ import {
   View,
   ActivityIndicator,
 } from "react-native";
-import { brandConfig } from "@/config/brand";
-import { openExternalMap, openExternalMapSearch } from "@/services/externalMaps";
+import { openExternalMap, openExternalDirections } from "@/services/externalMaps";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "@/context/ThemeContext";
 import { useLang } from "@/context/LanguageContext";
@@ -36,7 +35,6 @@ import { useNotifications } from "@/context/NotificationContext";
 import { api } from "@/services/api";
 import { shareBookingInvoice } from "@/utils/bookingInvoicePdf";
 import { OpenStreetMapPreview } from "@/components/maps/OpenStreetMapPreview";
-import { useRoadRoute } from "@/hooks/useRoadRoute";
 import { getFastForegroundLocation, cacheForegroundLocation } from "@/services/location";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { PrivateImage } from "@/services/storage";
@@ -128,63 +126,11 @@ function formatLastUpdated(updatedAt?: string) {
 async function openCoordsInMaps(latitude: number, longitude: number, label?: string) {
   const opened = await openExternalMap({ latitude, longitude, label });
   if (!opened) {
-    Alert.alert("Unable to Open Maps", "No external map destination is configured for this device.");
+    Alert.alert("Unable to Open Maps", "Google Maps could not be opened. Please try again.");
   }
 }
 
 // ── Custom map markers ────────────────────────────────────────────────────────
-
-function AthooMarker() {
-  const { theme } = useTheme();
-  return (
-    <View style={{ alignItems: "center" }}>
-      <View style={{
-        width: 52, height: 52, borderRadius: 26,
-        backgroundColor: theme.colors.primary,
-        alignItems: "center", justifyContent: "center",
-        borderWidth: 3, borderColor: theme.colors.white,
-        shadowColor: theme.colors.shadow, shadowOpacity: 0.35, shadowRadius: 8,
-        shadowOffset: { width: 0, height: 3 }, elevation: 10,
-        overflow: "hidden",
-      }}>
-        <Image
-          source={brandConfig.assets.mark}
-          style={{ width: 38, height: 38 }}
-          resizeMode="contain"
-        />
-      </View>
-      <View style={{
-        width: 0, height: 0,
-        borderLeftWidth: 10, borderRightWidth: 10, borderTopWidth: 16,
-        borderLeftColor: "transparent", borderRightColor: "transparent",
-        borderTopColor: theme.colors.primary, marginTop: -3,
-      }} />
-    </View>
-  );
-}
-
-function JobSiteMarker() {
-  const { theme } = useTheme();
-  return (
-    <View style={{ alignItems: "center" }}>
-      <View style={{
-        width: 40, height: 40, borderRadius: 20,
-        backgroundColor: theme.colors.secondary,
-        alignItems: "center", justifyContent: "center",
-        borderWidth: 3, borderColor: theme.colors.white,
-        shadowColor: theme.colors.shadow, shadowOpacity: 0.3, shadowRadius: 6, elevation: 8,
-      }}>
-        <Icon name="home" size={18} color={theme.colors.white} />
-      </View>
-      <View style={{
-        width: 0, height: 0,
-        borderLeftWidth: 7, borderRightWidth: 7, borderTopWidth: 11,
-        borderLeftColor: "transparent", borderRightColor: "transparent",
-        borderTopColor: theme.colors.secondary, marginTop: -2,
-      }} />
-    </View>
-  );
-}
 
 export default function JobDetailScreen() {
   const { theme } = useTheme();
@@ -492,29 +438,22 @@ export default function JobDetailScreen() {
     };
   }, [providerLiveCoords, booking]);
 
-  const { polyline: roadPolyline, distanceKm: providerDistanceKm, durationMin: routeEtaMin } = useRoadRoute(
-    providerCoords?.latitude,
-    providerCoords?.longitude,
-    customerCoords?.lat,
-    customerCoords?.lng,
-  );
-
   const handleOpenLocation = async () => {
     if (!booking) return;
 
     const coords = getBookingLatLng(booking);
     const address = booking.address?.trim();
     const opened = coords
-      ? await openExternalMap({ latitude: coords.lat, longitude: coords.lng, label: address || "Customer Job Location" })
+      ? await openExternalDirections({ latitude: coords.lat, longitude: coords.lng })
       : address
-        ? await openExternalMapSearch(address)
+        ? await openExternalDirections(address)
         : false;
 
     if (!opened) {
       Alert.alert(
         coords || address ? "Unable to Open Maps" : "Location Missing",
         coords || address
-          ? "No external map destination is configured for this device."
+          ? "Google Maps could not be opened. Please try again."
           : "Customer location is not available for this booking.",
       );
     }
@@ -1045,7 +984,7 @@ export default function JobDetailScreen() {
                 </View>
               </View>
 
-              {/* OpenStreetMap live preview — job site, provider location, and road route. */}
+              {/* OpenStreetMap live preview — job site and provider location. */}
               {customerCoords ? (
                 <OpenStreetMapPreview
                   height={260}
@@ -1065,27 +1004,10 @@ export default function JobDetailScreen() {
                       label: "Your live GPS",
                     }] : []),
                   ]}
-                  polyline={roadPolyline}
                 />
               ) : null}
 
-              {providerCoords && customerCoords && roadPolyline.length < 2 ? (
-                <Text style={[styles.liveInfoLabel, { marginBottom: 8 }]}>Road route unavailable</Text>
-              ) : null}
-              {/* Compact stats row */}
               <View style={styles.liveInfoRow}>
-                <View style={styles.liveInfoBox}>
-                  <Text style={styles.liveInfoLabel}>Road distance</Text>
-                  <Text style={styles.liveInfoValue}>
-                    {providerDistanceKm != null ? `${providerDistanceKm.toFixed(1)} km` : "--"}
-                  </Text>
-                </View>
-                <View style={styles.liveInfoBox}>
-                  <Text style={styles.liveInfoLabel}>ETA</Text>
-                  <Text style={styles.liveInfoValue}>
-                    {routeEtaMin != null ? `~${Math.round(routeEtaMin)} min` : "--"}
-                  </Text>
-                </View>
                 <View style={styles.liveInfoBox}>
                   <Text style={styles.liveInfoLabel}>Last sync</Text>
                   <Text style={styles.liveInfoValue}>
@@ -1107,7 +1029,7 @@ export default function JobDetailScreen() {
                 </Pressable>
                 <Pressable style={styles.liveActionBtn} onPress={handleOpenLocation}>
                   <Icon name="map-pin" size={15} color={theme.colors.primary} />
-                  <Text style={styles.liveActionText}>Job Site</Text>
+                  <Text style={styles.liveActionText}>Google Maps Directions</Text>
                 </Pressable>
               </View>
             </View>
@@ -1150,14 +1072,6 @@ export default function JobDetailScreen() {
                 <Text style={styles.infoLabel}>Visit Charge</Text>
                 <Text style={[styles.infoVal, { color: theme.colors.primary, fontWeight: "700" }]}>Rs. {VISIT_CHARGE}</Text>
               </View>
-
-              {providerDistanceKm != null ? (
-                <View style={styles.infoRow}>
-                  <Icon name="navigation" size={15} color={theme.colors.warning} />
-                  <Text style={styles.infoLabel}>Distance</Text>
-                  <Text style={[styles.infoVal, { color: theme.colors.warning, fontWeight: "700" }]}>{providerDistanceKm.toFixed(1)} km away</Text>
-                </View>
-              ) : null}
 
               <View style={{ gap: 8, paddingVertical: 8 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>

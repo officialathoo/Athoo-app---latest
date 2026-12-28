@@ -449,15 +449,6 @@ export default function ServiceProvidersScreen() {
                 />
               </Pressable>
 
-              {typeof p.distanceKm === "number" && (
-                <View style={styles.distanceBadge}>
-                  <Icon name="navigation" size={11} color={theme.colors.primary} />
-                  <Text style={styles.distanceText}>
-                    {p.distanceKm.toFixed(1)} km
-                  </Text>
-                </View>
-              )}
-
               <ProviderCard
                 provider={p}
                 loadImage={visibleImageIds.has(p.id)}

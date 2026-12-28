@@ -35,9 +35,8 @@ test("Phase 29.1A installs a vendor-neutral native interactive map with route an
 
   assert.match(search, /AthooInteractiveMap/);
   assert.match(search, /providerMarkers=\{mapProviderMarkers\}/);
-  assert.match(search, /routePolyline=\{selectedRoute\}/);
-  assert.match(search, /getDirections\(/);
-  assert.match(search, /route\.source !== "straight_line"/);
+  assert.doesNotMatch(search, /routePolyline=|getDirections\(/);
+  assert.match(search, /openExternalDirections/);
   assert.match(search, /setPickedLocationSource\("map"\)/);
   assert.match(search, /setPickedLocationSource\(selection\.source\)/);
   assert.match(search, /liveGpsCoordinate/);

@@ -19,7 +19,6 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { brandConfig } from "@/config/brand";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "@/context/ThemeContext";
 import type { AthooTheme } from "@/design/theme";
@@ -35,8 +34,7 @@ import { shareBookingInvoice } from "@/utils/bookingInvoicePdf";
 import { buildRepeatBookingParams } from "@/utils/repeatBooking";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { getFastForegroundLocation } from "@/services/location";
-import { useRoadRoute } from "@/hooks/useRoadRoute";
-import { openExternalMap } from "@/services/externalMaps";
+import { openExternalMap, openExternalDirections } from "@/services/externalMaps";
 
 function getStatusConfig(theme: AthooTheme) {
   return {
@@ -125,58 +123,6 @@ async function openMapsAt(latitude: number, longitude: number, label?: string) {
 }
 // Custom map markers
 
-function AthooMarker() {
-  const { theme } = useTheme();
-  return (
-    <View style={{ alignItems: "center" }}>
-      <View style={{
-        width: 52, height: 52, borderRadius: 26,
-        backgroundColor: theme.colors.primary,
-        alignItems: "center", justifyContent: "center",
-        borderWidth: 3, borderColor: theme.colors.white,
-        shadowColor: theme.colors.shadow, shadowOpacity: 0.35, shadowRadius: 8,
-        shadowOffset: { width: 0, height: 3 }, elevation: 10,
-        overflow: "hidden",
-      }}>
-        <Image
-          source={brandConfig.assets.mark}
-          style={{ width: 38, height: 38 }}
-          resizeMode="contain"
-        />
-      </View>
-      <View style={{
-        width: 0, height: 0,
-        borderLeftWidth: 10, borderRightWidth: 10, borderTopWidth: 16,
-        borderLeftColor: "transparent", borderRightColor: "transparent",
-        borderTopColor: theme.colors.primary, marginTop: -3,
-      }} />
-    </View>
-  );
-}
-
-function JobSiteMarker() {
-  const { theme } = useTheme();
-  return (
-    <View style={{ alignItems: "center" }}>
-      <View style={{
-        width: 40, height: 40, borderRadius: 20,
-        backgroundColor: theme.colors.secondary,
-        alignItems: "center", justifyContent: "center",
-        borderWidth: 3, borderColor: theme.colors.white,
-        shadowColor: theme.colors.shadow, shadowOpacity: 0.3, shadowRadius: 6, elevation: 8,
-      }}>
-        <Icon name="home" size={18} color={theme.colors.white} />
-      </View>
-      <View style={{
-        width: 0, height: 0,
-        borderLeftWidth: 7, borderRightWidth: 7, borderTopWidth: 11,
-        borderLeftColor: "transparent", borderRightColor: "transparent",
-        borderTopColor: theme.colors.secondary, marginTop: -2,
-      }} />
-    </View>
-  );
-}
-
 export default function BookingDetailScreen() {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
@@ -187,7 +133,6 @@ export default function BookingDetailScreen() {
   const { startOutgoingCall } = useCall();
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
-  const mapRef = useRef<any | null>(null);
 
   const [rating, setRating] = useState(0);
   const [review, setReview] = useState("");
@@ -210,11 +155,6 @@ export default function BookingDetailScreen() {
   const chatOpenRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const providerAnimCoords = useRef({
-    setValue: (_value: any) => undefined,
-    timing: (_value: any) => ({ start: () => undefined }),
-  }).current;
-  const hasAnimInit = useRef(false);
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
   const booking = bookings.find((b) => b.id === bookingId) as Booking | undefined;
@@ -291,37 +231,6 @@ export default function BookingDetailScreen() {
     return () => loop.stop();
   }, []);
 
-  // Animate the provider marker smoothly when new real-time coords arrive
-  useEffect(() => {
-    if (!realtimeProviderCoords) return;
-    if (!hasAnimInit.current) {
-      providerAnimCoords.setValue({
-        latitude: realtimeProviderCoords.latitude,
-        longitude: realtimeProviderCoords.longitude,
-        latitudeDelta: 0,
-        longitudeDelta: 0,
-      });
-      hasAnimInit.current = true;
-      return;
-    }
-    (providerAnimCoords as any).timing({
-      latitude: realtimeProviderCoords.latitude,
-      longitude: realtimeProviderCoords.longitude,
-      duration: 1000,
-      useNativeDriver: false,
-    }).start();
-    // Smoothly re-frame the camera to keep both pins visible
-    if (mapRef.current) {
-      const customerC = getCustomerCoords(booking);
-      if (customerC) {
-        mapRef.current.fitToCoordinates(
-          [realtimeProviderCoords, customerC],
-          { edgePadding: { top: 80, right: 80, bottom: 80, left: 80 }, animated: true }
-        );
-      }
-    }
-  }, [realtimeProviderCoords]);
-
   useEffect(() => {
     if (booking?.status === "in_progress" && booking.jobStartedAt) {
       setElapsed(formatBookingElapsed(booking.jobStartedAt!));
@@ -392,34 +301,6 @@ export default function BookingDetailScreen() {
     if (!updatedAt) return !!dbProviderCoords; // has coords but no timestamp -> treat as stale
     return Date.now() - new Date(updatedAt).getTime() > 5 * 60 * 1000;
   }, [realtimeProviderCoords, dbProviderCoords, booking]);
-
-  const { polyline: routeCoords, distanceKm: routeDistanceKm, durationMin: routeEtaMin } = useRoadRoute(
-    isProviderStale ? undefined : providerCoords?.latitude,
-    isProviderStale ? undefined : providerCoords?.longitude,
-    customerCoords?.latitude,
-    customerCoords?.longitude,
-  );
-
-  useEffect(() => {
-    if (!mapRef.current || !customerCoords) return;
-
-    if (providerCoords) {
-      mapRef.current.fitToCoordinates([customerCoords, providerCoords], {
-        edgePadding: { top: 70, right: 70, bottom: 70, left: 70 },
-        animated: true,
-      });
-    } else {
-      mapRef.current.animateToRegion(
-        {
-          latitude: customerCoords.latitude,
-          longitude: customerCoords.longitude,
-          latitudeDelta: 0.02,
-          longitudeDelta: 0.02,
-        },
-        500
-      );
-    }
-  }, [customerCoords, providerCoords]);
 
   if (!booking) {
     const stillLoading = bookingsLoading || !bookingLoadAttempted;
@@ -712,7 +593,7 @@ export default function BookingDetailScreen() {
                   ]}
                 />
                 <Text style={styles.trackBadgeText}>
-                  {providerCoords ? "Live" : "Awaiting provider location"}
+                  {isProviderStale ? "Last known" : providerCoords ? "Live" : "Awaiting provider location"}
                 </Text>
               </View>
             </View>
@@ -725,7 +606,6 @@ export default function BookingDetailScreen() {
                 ...(customerCoords ? [{ id: "job-site", kind: "job" as const, label: booking.address || "Job site", ...customerCoords }] : []),
                 ...(providerCoords ? [{ id: "provider", kind: "provider" as const, label: providerName, ...providerCoords }] : []),
               ]}
-              polyline={routeCoords}
               gesturesEnabled
             />
 
@@ -770,53 +650,30 @@ export default function BookingDetailScreen() {
                 </Text>
               </View>
 
-              <View style={styles.trackInfoBox}>
-                <Text style={styles.trackInfoLabel}>Road distance</Text>
-                <Text style={styles.trackInfoValue}>
-                  {routeDistanceKm != null ? `${routeDistanceKm.toFixed(1)} km` : "--"}
-                </Text>
-              </View>
-
-              <View style={styles.trackInfoBox}>
-                <Text style={styles.trackInfoLabel}>ETA</Text>
-                <Text style={styles.trackInfoValue}>
-                  {routeEtaMin != null ? `~${Math.round(routeEtaMin)} min` : "--"}
-                </Text>
-              </View>
             </View>
 
-            {providerCoords && customerCoords && !isProviderStale && routeCoords.length < 2 ? (
-              <Text style={[styles.trackInfoLabel, { marginBottom: 8 }]}>Road route unavailable</Text>
-            ) : null}
             <View style={styles.trackActions}>
               <Pressable
                 style={styles.trackActionBtn}
-                onPress={() =>
-                  customerCoords &&
-                  openMapsAt(
-                    customerCoords.latitude,
-                    customerCoords.longitude,
-                    "Customer Location"
-                  )
-                }
+                onPress={async () => {
+                  if (!customerCoords) { showToast("Job location is not available yet."); return; }
+                  if (!(await openMapsAt(customerCoords.latitude, customerCoords.longitude, "Customer Location"))) showToast("Could not open Google Maps. Try again.");
+                }}
               >
                 <Icon name="map-pin" size={15} color={theme.colors.primary} />
-                <Text style={styles.trackActionText}>Open Address</Text>
+                <Text style={styles.trackActionText}>Google Maps</Text>
               </Pressable>
 
               {providerCoords ? (
                 <Pressable
                   style={styles.trackActionBtn}
-                  onPress={() =>
-                    openMapsAt(
-                      providerCoords.latitude,
-                      providerCoords.longitude,
-                      providerName
-                    )
-                  }
+                  onPress={async () => {
+                    const opened = isProviderStale ? await openExternalMap(providerCoords) : await openExternalDirections(providerCoords);
+                    if (!opened) showToast("Could not open Google Maps. Try again.");
+                  }}
                 >
                   <Icon name="navigation" size={15} color={theme.colors.primary} />
-                  <Text style={styles.trackActionText}>Open Provider</Text>
+                  <Text style={styles.trackActionText}>{isProviderStale ? "Last Location" : "Directions"}</Text>
                 </Pressable>
               ) : null}
 
