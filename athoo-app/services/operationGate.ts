@@ -3,6 +3,7 @@
 export function createOperationGate() {
   let active: symbol | undefined;
   return {
+    isActive: () => active !== undefined,
     acquire(): (() => void) | undefined {
       if (active) return;
       const lease = Symbol();
@@ -38,4 +39,17 @@ export function parseWholeRupees(input: string, minimum = 0, maximum = Number.MA
   if (!/^\d+$/.test(trimmed)) return;
   const amount = Number(trimmed);
   return Number.isSafeInteger(amount) && amount >= minimum && amount <= maximum ? amount : undefined;
+}
+
+// Preserve an ID only for an identical payload. Editing a plan, period,
+// payment reference or receipt after a failed request starts a new identity.
+export function createPayloadRetryIdentity() {
+  let previous: { payload: string; id: string } | undefined;
+  return {
+    get(payload: string, createId: () => string) {
+      if (previous?.payload !== payload) previous = { payload, id: createId() };
+      return previous!.id;
+    },
+    clear() { previous = undefined; },
+  };
 }
