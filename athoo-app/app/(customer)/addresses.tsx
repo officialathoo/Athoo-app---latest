@@ -10,8 +10,8 @@ import { redesign } from "@/design/redesign";
 import { useToast } from "@/context/ToastContext";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { api } from "@/services/api";
-import { hasUsableStreetDetail } from "@/services/addressDetails";
-import { createLatestOperation } from "@/services/operationGate";
+import { hasUsableStreetDetail, validCoordinatePair } from "@/services/addressDetails";
+import { createLatestOperation, createOperationGate } from "@/services/operationGate";
 import { resolveLocationAddress } from "@/services/maps";
 import { router, useFocusEffect } from "expo-router";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -64,7 +64,27 @@ export default function AddressesScreen() {
   const loadedRef = useRef(false);
   const lastLoadedAtRef = useRef(0);
   const [adding, setAdding] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [activeMutation, setActiveMutation] = useState<string | null>(null);
+  const mutationGate = useRef(createOperationGate()).current;
+  const mutationActive = useRef(false);
+  const mutationVersion = useRef(0);
+  const saving = activeMutation === "save";
+  const busy = activeMutation !== null;
+  const beginMutation = (key: string) => {
+    // Prevent same-frame duplicate taps and conflicting updates.
+    if (!loadedRef.current && requestInFlightRef.current) return;
+    const release = mutationGate.acquire();
+    if (!release) return;
+    mutationActive.current = true;
+    mutationVersion.current++;
+    lastLoadedAtRef.current = 0;
+    setActiveMutation(key);
+    return () => {
+      mutationActive.current = false;
+      setActiveMutation(null);
+      release();
+    };
+  };
   const [resolving, setResolving] = useState(false);
   const addressOperation = useRef(createLatestOperation()).current;
   useEffect(() => () => addressOperation.cancel(), [addressOperation]);
@@ -88,6 +108,8 @@ export default function AddressesScreen() {
     mode: "initial" | "refresh" | "background" = "initial"
   ) => {
     if (requestInFlightRef.current) return;
+    if (mutationActive.current) return;
+    const version = mutationVersion.current;
 
     requestInFlightRef.current = true;
     if (mode === "initial" && !loadedRef.current) {
@@ -102,12 +124,13 @@ export default function AddressesScreen() {
 
     try {
       const res = await api.getAddresses();
+      if (version !== mutationVersion.current) return;
       setAddresses(res.addresses || []);
       setLoadError("");
       loadedRef.current = true;
       lastLoadedAtRef.current = Date.now();
     } catch (error) {
-      if (mode !== "background") {
+      if (mode !== "background" && version === mutationVersion.current) {
         setLoadError(
           apiErrorToMessage(
             error,
@@ -169,7 +192,7 @@ export default function AddressesScreen() {
       confirmedAt: selection.confirmedAt || new Date().toISOString(),
     } : null);
     if (!newLabel.trim()) {
-      setNewLabel(selection.source === "current" ? tr("Current Location") : selection.primary || tr("Saved Place"));
+      setNewLabel((selection.source === "current" ? tr("Current Location") : selection.primary || tr("Saved Place")).slice(0, 40));
     }
   }, [newLabel, tr, addressOperation]);
 
@@ -207,12 +230,12 @@ export default function AddressesScreen() {
   }, [addressOperation]);
 
   const handleAdd = async () => {
-    if (resolving || saving) return;
+    if (resolving || mutationActive.current) return;
     if (!newLabel.trim()) {
       showError(tr("Add a label"), tr("Enter a short label such as Home, Office, or Shop."));
       return;
     }
-    if (!newAddress.trim() || newLatitude == null || newLongitude == null) {
+    if (!newAddress.trim() || newLatitude == null || newLongitude == null || !validCoordinatePair(newLatitude, newLongitude)) {
       showError(tr("Choose a location"), tr("Search for the address, use your current location, or place the pin on the map."));
       return;
     }
@@ -220,7 +243,8 @@ export default function AddressesScreen() {
       showError(tr("Confirm city and area"), tr("Athoo could not verify the city and area for this address. Search the exact location or move the pin again."));
       return;
     }
-    setSaving(true);
+    const release = beginMutation("save");
+    if (!release) return;
     try {
       const res = await api.addAddress({
         label: newLabel.trim(),
@@ -236,19 +260,23 @@ export default function AddressesScreen() {
         locationAccuracy: newLocationMeta.accuracy,
         locationConfirmedAt: newLocationMeta.confirmedAt,
       });
-      setAddresses((previous) => [...previous, res.address]);
+      setAddresses((previous) => [...previous.filter((item) => item.id !== res.address.id), res.address]);
+      setLoadError("");
+      if (!loadedRef.current) { loadedRef.current = true; lastLoadedAtRef.current = 0; }
       resetForm();
       showSuccess(tr("Saved"), tr("Address added successfully."));
     } catch (error) {
       showError(tr("Could not save"), apiErrorToMessage(error, tr("We could not save this address. Please try again.")));
     } finally {
-      setSaving(false);
+      release();
     }
   };
 
   const confirmDelete = async () => {
     const id = pendingDeleteId;
     if (!id) return;
+    const release = beginMutation(`delete:${id}`);
+    if (!release) return;
     setPendingDeleteId(null);
     try {
       const res = await api.deleteAddress(id);
@@ -257,10 +285,14 @@ export default function AddressesScreen() {
       showSuccess(tr("Removed"), tr("Address deleted."));
     } catch (error) {
       showError(tr("Could not delete"), apiErrorToMessage(error, tr("We could not delete this address.")));
+    } finally {
+      release();
     }
   };
 
   const handleSetDefault = async (id: string) => {
+    const release = beginMutation(`default:${id}`);
+    if (!release) return;
     try {
       const res = await api.setDefaultAddress(id);
       setAddresses(res.addresses || []);
@@ -268,10 +300,12 @@ export default function AddressesScreen() {
       showSuccess(tr("Default updated"), tr("This address will be selected first for new bookings."));
     } catch (error) {
       showError(tr("Could not update"), apiErrorToMessage(error, tr("We could not update the default address.")));
+    } finally {
+      release();
     }
   };
 
-  const selectedCoordinate = newLatitude != null && newLongitude != null
+  const selectedCoordinate = newLatitude != null && newLongitude != null && validCoordinatePair(newLatitude, newLongitude)
     ? { latitude: newLatitude, longitude: newLongitude }
     : null;
 
@@ -286,7 +320,7 @@ export default function AddressesScreen() {
         title="Choose address"
         onChooseOnMap={() => {
           if (selectedCoordinate) return;
-          const defaultAddress = addresses.find((address) => address.isDefault && address.latitude != null && address.longitude != null);
+          const defaultAddress = addresses.find((address) => address.isDefault && validCoordinatePair(address.latitude, address.longitude));
           if (defaultAddress?.latitude != null && defaultAddress.longitude != null) {
             setNewLatitude(Number(defaultAddress.latitude));
             setNewLongitude(Number(defaultAddress.longitude));
@@ -323,7 +357,8 @@ export default function AddressesScreen() {
           accessibilityRole="button"
           accessibilityLabel={adding ? tr("Close address form") : tr("Add address")}
           style={[styles.headerButton, { backgroundColor: theme.colors.infoSoft }]}
-          onPress={() => adding ? resetForm() : setAdding(true)}
+          disabled={busy}
+          onPress={() => { if (!mutationActive.current) adding ? resetForm() : setAdding(true); }}
         >
           <Icon name={adding ? "x" : "plus"} size={18} color={theme.colors.primary} />
         </Pressable>
@@ -338,6 +373,7 @@ export default function AddressesScreen() {
                 style={[styles.input, { backgroundColor: theme.colors.surfaceAlt, borderColor: theme.colors.border, color: theme.colors.text, textAlign, writingDirection }]}
                 value={newLabel}
                 onChangeText={setNewLabel}
+                editable={!busy}
                 placeholder={tr("Label (e.g. Home, Office)")}
                 placeholderTextColor={theme.colors.textMuted}
                 maxLength={40}
@@ -345,7 +381,8 @@ export default function AddressesScreen() {
 
               <Pressable
                 accessibilityRole="button"
-                onPress={() => setPickerVisible(true)}
+                disabled={busy}
+                onPress={() => { if (!mutationActive.current) setPickerVisible(true); }}
                 style={[styles.locationSearch, { backgroundColor: theme.colors.surfaceAlt, borderColor: theme.colors.border }]}
               >
                 <Icon name="search" size={18} color={theme.colors.primary} />
@@ -367,8 +404,8 @@ export default function AddressesScreen() {
                     longitude={selectedCoordinate.longitude}
                     height={210}
                     markers={[{ id: "saved-address", ...selectedCoordinate, kind: "selected" }]}
-                    interactive
-                    onCoordinateChange={(latitude, longitude) => void movePin(latitude, longitude)}
+                    interactive={!busy}
+                    onCoordinateChange={(latitude, longitude) => { if (!mutationActive.current) void movePin(latitude, longitude); }}
                   />
                 </View>
               ) : null}
@@ -385,7 +422,8 @@ export default function AddressesScreen() {
                   style={[styles.input, styles.addressDetailsInput, { backgroundColor: theme.colors.surfaceAlt, borderColor: theme.colors.border, color: theme.colors.text, textAlign, writingDirection }]}
                   value={newAddress}
                   onChangeText={setNewAddress}
-                  editable={!resolving}
+                  editable={!resolving && !busy}
+                  maxLength={300}
                   placeholder={tr("Add house, flat, floor or nearby landmark")}
                   placeholderTextColor={theme.colors.textMuted}
                   multiline
@@ -398,10 +436,10 @@ export default function AddressesScreen() {
 
               <Pressable
                 accessibilityRole="button"
-                accessibilityState={{ disabled: saving || resolving }}
-                style={[styles.saveBtn, { backgroundColor: theme.colors.primary }, (saving || resolving) && styles.disabled]}
+                accessibilityState={{ disabled: busy || resolving || loading, busy: saving }}
+                style={[styles.saveBtn, { backgroundColor: theme.colors.primary }, (busy || resolving || loading) && styles.disabled]}
                 onPress={() => void handleAdd()}
-                disabled={saving || resolving}
+                disabled={busy || resolving || loading}
               >
                 {saving ? <ActivityIndicator color={theme.colors.white} /> : <Text style={styles.saveBtnText}>{tr("Save Address")}</Text>}
               </Pressable>
@@ -412,7 +450,7 @@ export default function AddressesScreen() {
         {loadError ? (
           <View style={[styles.errorState, { backgroundColor: theme.colors.dangerSoft, borderColor: theme.colors.danger }]}> 
             <Text style={[styles.errorText, { color: theme.colors.danger, textAlign, writingDirection }]}>{loadError}</Text>
-            <Pressable accessibilityRole="button" style={styles.retryButton} onPress={() => void load("refresh")}>
+            <Pressable accessibilityRole="button" disabled={busy} style={styles.retryButton} onPress={() => void load("refresh")}>
               <Text style={[styles.retryText, { color: theme.colors.danger }]}>{tr("Retry")}</Text>
             </Pressable>
           </View>
@@ -449,13 +487,13 @@ export default function AddressesScreen() {
                   <Text style={[styles.addressText, { color: theme.colors.textSecondary, textAlign, writingDirection }]}>{address.address}</Text>
                   <View style={styles.actionsRow}>
                     {!address.isDefault ? (
-                      <Pressable accessibilityRole="button" onPress={() => void handleSetDefault(address.id)} style={styles.actionBtn}>
-                        <Icon name="check-circle" size={14} color={theme.colors.primary} />
+                      <Pressable accessibilityRole="button" disabled={busy} accessibilityState={{ disabled: busy, busy: activeMutation === `default:${address.id}` }} onPress={() => void handleSetDefault(address.id)} style={[styles.actionBtn, busy && styles.disabled]}>
+                        {activeMutation === `default:${address.id}` ? <ActivityIndicator size="small" color={theme.colors.primary} /> : <Icon name="check-circle" size={14} color={theme.colors.primary} />}
                         <Text style={[styles.actionBtnText, { color: theme.colors.primary }]}>{tr("Set Default")}</Text>
                       </Pressable>
                     ) : null}
-                    <Pressable accessibilityRole="button" onPress={() => setPendingDeleteId(address.id)} style={styles.actionBtn}>
-                      <Icon name="trash-2" size={14} color={theme.colors.danger} />
+                    <Pressable accessibilityRole="button" disabled={busy} accessibilityState={{ disabled: busy, busy: activeMutation === `delete:${address.id}` }} onPress={() => { if (!mutationActive.current) setPendingDeleteId(address.id); }} style={[styles.actionBtn, busy && styles.disabled]}>
+                      {activeMutation === `delete:${address.id}` ? <ActivityIndicator size="small" color={theme.colors.danger} /> : <Icon name="trash-2" size={14} color={theme.colors.danger} />}
                       <Text style={[styles.actionBtnText, { color: theme.colors.danger }]}>{tr("Delete")}</Text>
                     </Pressable>
                   </View>
@@ -475,7 +513,7 @@ export default function AddressesScreen() {
               <Pressable onPress={() => setPendingDeleteId(null)} style={[styles.modalBtn, { borderColor: theme.colors.border, borderWidth: 1 }]}>
                 <Text style={[styles.modalBtnText, { color: theme.colors.textSecondary }]}>{tr("Cancel")}</Text>
               </Pressable>
-              <Pressable onPress={() => void confirmDelete()} style={[styles.modalBtn, { backgroundColor: theme.colors.danger }]}>
+              <Pressable disabled={busy} onPress={() => void confirmDelete()} style={[styles.modalBtn, { backgroundColor: theme.colors.danger }]}>
                 <Text style={styles.modalBtnDangerText}>{tr("Delete")}</Text>
               </Pressable>
             </View>
