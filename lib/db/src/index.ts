@@ -70,7 +70,7 @@ function logPoolError(err: Error) {
       time: Date.now(),
       name: "pg-pool",
       msg: "unexpected error on idle client",
-      err: { message: err.message, stack: err.stack },
+      err: { type: "DatabasePoolError", code: /^[0-9A-Z]{5}$/.test(String((err as Error & { code?: string }).code || "")) ? (err as Error & { code?: string }).code : undefined },
     }) + "\n",
   );
 }

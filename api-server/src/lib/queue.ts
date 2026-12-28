@@ -6,6 +6,7 @@ import { getQueueProviderConfiguration } from "./infrastructureConfiguration";
 import { createQueuePollScheduler } from "./queuePollScheduler";
 import { queueRetryDelayMs } from "./queueRetryDelay";
 import { claimQueueJobs, renewQueueLeases, completeQueueJob, finalizeFailedQueueJob, reclaimStaleQueueJobs, cleanupCompletedQueueJobs, type QueueClaim } from "./queueLeases";
+import { listDeadLetters, replayDeadLetter, type ReplayReason } from "./queueDeadLetters";
 import { retryQueueFinalization, queueFailureLabel } from "./queueFinalization";
 
 type JobHandler<T = unknown> = (payload: T) => Promise<void> | void;
@@ -90,11 +91,13 @@ export function queueStats() {
   };
 }
 
-export async function clearFailedJobs(): Promise<number> {
-  const result = await pool.query(`DELETE FROM background_jobs WHERE status = 'failed'`);
-  statsDirty = true;
-  scheduler.wake();
-  return result.rowCount || 0;
+export const listFailedJobs = (limit: number, offset: number) => listDeadLetters(pool, limit, offset);
+
+export async function replayFailedJob(id: string, actorId: string, reason: ReplayReason, requestId?: string): Promise<boolean> {
+  if (!accepting || !handlers.has("expo_push_receipts")) return false;
+  const replayed = await replayDeadLetter(pool, id, actorId, reason, requestId);
+  if (replayed) { statsDirty = true; scheduler.wake(); }
+  return replayed;
 }
 
 export function startQueueWorker(): void {
@@ -103,7 +106,7 @@ export function startQueueWorker(): void {
     accepting = false;
     workerRunning = false;
     lastError = provider.error || "Queue provider is not configured";
-    logger.warn({ provider: provider.requestedProvider }, lastError);
+    logger.warn({ provider: provider.requestedProvider }, "queue provider is not configured");
     return;
   }
   if (workerRunning) return;

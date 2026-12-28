@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 
 const queue = readFileSync(new URL("../src/lib/queue.ts", import.meta.url), "utf8");
 const leases = readFileSync(new URL("../src/lib/queueLeases.ts", import.meta.url), "utf8");
+const deadLetters = readFileSync(new URL("../src/lib/queueDeadLetters.ts", import.meta.url), "utf8");
 const migration = readFileSync(new URL("../../deploy/migrations/20260710_durable_background_jobs.sql", import.meta.url), "utf8");
 const index = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
 
@@ -22,7 +23,9 @@ test("workers claim jobs safely across replicas", () => {
 
 test("durable queue retries and records terminal failures", () => {
   assert.match(queue, /QUEUE_RETRY_BASE_MS/);
-  assert.match(queue, /status = 'failed'/);
+  assert.match(leases, /terminal \? "failed" : "pending"/);
+  assert.match(deadLetters, /status='failed'/);
+  assert.doesNotMatch(queue, /DELETE FROM background_jobs WHERE status = 'failed'/);
   assert.match(leases, /last_error/);
 });
 

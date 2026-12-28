@@ -213,10 +213,9 @@ router.post("/send-otp", async (req, res) => {
     }
     const { expiresAt } = reservation;
 
-    logger.info({ otpId, phone: normalizedPhone, purpose, role: expectedRole }, "authentication OTP persisted");
+    logger.info({ otpId, purpose, role: expectedRole }, "authentication OTP persisted");
 
     const isDev = process.env.NODE_ENV === "development" && process.env.ALLOW_DEV_OTP_RESPONSE === "true";
-    if (isDev) logger.info(`[auth-otp/${purpose}] phone=${normalizedPhone} code=${code} (expires in ${OTP_TTL_SECONDS}s)`);
 
     const targetEmail = purpose === "login"
       ? existingUser?.emailVerified ? existingUser.email : null
@@ -244,7 +243,7 @@ router.post("/send-otp", async (req, res) => {
         used: true,
         invalidatedReason: "delivery_failed",
       }).where(eq(otpsTable.id, otpId));
-      logger.warn({ otpId, phone: normalizedPhone, purpose, hasEmail: Boolean(targetEmail) }, "OTP delivery failed");
+      logger.warn({ otpId, purpose, hasEmail: Boolean(targetEmail) }, "OTP delivery failed");
       return res.status(503).json({
         error: "Verification code delivery is temporarily unavailable. Please try again shortly.",
         code: "OTP_DELIVERY_UNAVAILABLE",
@@ -258,7 +257,6 @@ router.post("/send-otp", async (req, res) => {
 
     logger.info({
       otpId,
-      phone: normalizedPhone,
       purpose,
       role: expectedRole,
       deliveryChannel,
@@ -1682,9 +1680,6 @@ router.post("/forgot-password/send-otp", async (req, res) => {
     }
 
     if (user && otpId) {
-      if (isDev) {
-        logger.info(`[auth-otp/reset] phone=${normalizedPhone} code=${code} (expires in 10m)`);
-      }
 
       const otpDelivery = await deliverAuthenticationOtp({
         otpId,

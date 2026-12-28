@@ -36,6 +36,7 @@ import { api } from "@/services/api";
 import { shareBookingInvoice } from "@/utils/bookingInvoicePdf";
 import { OpenStreetMapPreview } from "@/components/maps/OpenStreetMapPreview";
 import { getFastForegroundLocation, cacheForegroundLocation } from "@/services/location";
+import { createOperationGate, parseWholeRupees } from "@/services/operationGate";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { PrivateImage } from "@/services/storage";
 
@@ -159,6 +160,8 @@ export default function JobDetailScreen() {
   const [showCompleteOtp, setShowCompleteOtp] = useState(false);
   const [otpInput, setOtpInput] = useState("");
   const [otpError, setOtpError] = useState("");
+  const mutationGate = useRef(createOperationGate()).current;
+  const [isArriving, setIsArriving] = useState(false);
   const [isVerifying, setIsVerifying] = useState(false);
   const [isGenCompletePin, setIsGenCompletePin] = useState(false);
   const [isAccepting, setIsAccepting] = useState(false);
@@ -474,11 +477,13 @@ export default function JobDetailScreen() {
 
   const handleCounter = async () => {
     if (!booking) return;
-    const amt = parseInt(counterAmount.replace(/[^0-9]/g, ""), 10);
-    if (!amt || amt < 50) {
-      Alert.alert("Invalid Amount", "Please enter a valid amount (minimum Rs. 50).");
+    const amt = parseWholeRupees(counterAmount, 50, 10_000_000);
+    if (amt === undefined) {
+      Alert.alert("Invalid Amount", "Please enter a whole-rupee amount between Rs. 50 and 10,000,000.");
       return;
     }
+    const release = mutationGate.acquire();
+    if (!release) return;
     try {
       setIsCountering(true);
       await api.counterBooking(booking.id, amt, counterMessage.trim());
@@ -489,6 +494,7 @@ export default function JobDetailScreen() {
     } catch (e: any) {
       Alert.alert("Unable to send offer", apiErrorToMessage(e, "We couldn't send your counter offer. Please try again."));
     } finally {
+      release();
       setIsCountering(false);
     }
   };
@@ -501,6 +507,8 @@ export default function JobDetailScreen() {
       {
         text: "Accept",
         onPress: async () => {
+          const release = mutationGate.acquire();
+          if (!release) return;
           try {
             setIsAccepting(true);
             const res = await api.updateBookingStatus(booking.id, "accepted");
@@ -522,6 +530,7 @@ export default function JobDetailScreen() {
           } catch (e: any) {
             Alert.alert("Unable to accept", apiErrorToMessage(e, "We couldn't accept this booking. Please try again."));
           } finally {
+            release();
             setIsAccepting(false);
           }
         },
@@ -538,6 +547,8 @@ export default function JobDetailScreen() {
         text: "Decline",
         style: "destructive",
         onPress: async () => {
+          const release = mutationGate.acquire();
+          if (!release) return;
           try {
             setIsDeclining(true);
             await updateBookingStatus(booking.id, "cancelled");
@@ -546,6 +557,7 @@ export default function JobDetailScreen() {
           } catch (e: any) {
             Alert.alert("Unable to decline", apiErrorToMessage(e, "We couldn't decline this booking. Please try again."));
           } finally {
+            release();
             setIsDeclining(false);
           }
         },
@@ -555,6 +567,9 @@ export default function JobDetailScreen() {
 
   const handleArrived = async () => {
     if (!booking) return;
+    const release = mutationGate.acquire();
+    if (!release) return;
+    setIsArriving(true);
 
     try {
       const locationResult = await getFastForegroundLocation({
@@ -583,6 +598,9 @@ export default function JobDetailScreen() {
         "Start Code Error",
         apiErrorToMessage(e, "We couldn't prepare the start code for this booking.")
       );
+    } finally {
+      release();
+      setIsArriving(false);
     }
   };
 
@@ -594,6 +612,8 @@ export default function JobDetailScreen() {
       return;
     }
 
+    const release = mutationGate.acquire();
+    if (!release) return;
     setIsVerifying(true);
     setOtpError("");
 
@@ -622,6 +642,7 @@ export default function JobDetailScreen() {
         apiErrorToMessage(e, "The PIN is incorrect. Ask the customer for the correct code.")
       );
     } finally {
+      release();
       setIsVerifying(false);
     }
   };
@@ -629,6 +650,8 @@ export default function JobDetailScreen() {
   const handleRequestComplete = async () => {
     if (!booking) return;
 
+    const release = mutationGate.acquire();
+    if (!release) return;
     setIsGenCompletePin(true);
 
     try {
@@ -645,6 +668,7 @@ export default function JobDetailScreen() {
     } catch {
       Alert.alert("Error", "Failed to generate completion PIN");
     } finally {
+      release();
       setIsGenCompletePin(false);
     }
   };
@@ -657,6 +681,8 @@ export default function JobDetailScreen() {
       return;
     }
 
+    const release = mutationGate.acquire();
+    if (!release) return;
     setIsVerifying(true);
     setOtpError("");
 
@@ -685,12 +711,15 @@ export default function JobDetailScreen() {
         apiErrorToMessage(e, "The PIN is incorrect. Ask the customer for the correct code.")
       );
     } finally {
+      release();
       setIsVerifying(false);
     }
   };
 
   const handleMarkReceived = async () => {
     if (!booking) return;
+    const release = mutationGate.acquire();
+    if (!release) return;
     setIsMarkingReceived(true);
     try {
       const res = await api.markBookingReceived(booking.id);
@@ -707,6 +736,7 @@ export default function JobDetailScreen() {
     } catch (e: any) {
       Alert.alert("Unable to update payment", apiErrorToMessage(e, "We couldn't mark the payment as received. Please try again."));
     } finally {
+      release();
       setIsMarkingReceived(false);
     }
   };
@@ -1249,9 +1279,9 @@ export default function JobDetailScreen() {
                     </Text>
                   </View>
                   <Button
-                    title={isAccepting ? "Please wait..." : "I've Arrived – Enter Start Code"}
+                    title={isArriving ? "Verifying arrival..." : "I've Arrived – Enter Start Code"}
                     onPress={handleArrived}
-                    disabled={isAccepting}
+                    disabled={isArriving || isVerifying}
                     fullWidth
                   />
                 </>

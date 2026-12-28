@@ -274,7 +274,7 @@ async function sendExpoBatch(messages: PushMessage[]): Promise<PushBatchResult> 
       const text = await response.text();
       if (!response.ok) {
         lastError = `expo_http_${response.status}`;
-        logger.warn({ status: response.status, attempt, body: text.slice(0, 500) }, "expo push rejected by provider");
+        logger.warn({ status: response.status, attempt }, "expo push rejected by provider");
         if (attempt < maxAttempts && isTransientExpoStatus(response.status)) {
           await sleep(retryDelayMs(response, attempt));
           continue;

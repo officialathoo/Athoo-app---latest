@@ -80,3 +80,27 @@ test("eight concurrent workers claim and finalize a 120-job burst without duplic
   assert.equal((await pool.query("SELECT count(*)::int AS count FROM background_jobs WHERE id=ANY($1::uuid[]) AND status='completed'", [ids])).rows[0].count, count);
   console.log(JSON.stringify({ queueBurstJobs: count, workers, elapsedMs: Math.round(performance.now() - started), duplicateClaims: 0 }));
 });
+
+test("dead-letter metadata omits payloads and a concurrent replay is audited exactly once", async () => {
+  const { listDeadLetters, replayDeadLetter } = await import("../../src/lib/queueDeadLetters");
+  const id = randomUUID(), unsafe = randomUUID(), actor = randomUUID(), trace = randomUUID();
+  await pool.query(`INSERT INTO background_jobs (id,name,payload,status,attempts,max_attempts,failed_at,last_error)
+    VALUES ($1,'expo_push_receipts','{"token":"SYNTHETIC-PRIVATE-CANARY"}','failed',3,3,now(),'SYNTHETIC-PRIVATE-CANARY'),
+    ($2,'email_delivery','{"email":"SYNTHETIC-PRIVATE-CANARY"}','failed',3,3,now(),'SYNTHETIC-PRIVATE-CANARY')`, [id, unsafe]);
+  const list = await listDeadLetters(pool, 100, 0);
+  assert.equal(list.find(row => row.id === id)?.canReplay, true);
+  assert.equal(list.find(row => row.id === unsafe)?.canReplay, false);
+  assert.doesNotMatch(JSON.stringify(list), /SYNTHETIC-PRIVATE-CANARY|payload|last_error/);
+  const outcomes = await Promise.all(Array.from({ length: 20 }, () => replayDeadLetter(pool, id, actor, "provider_recovered", trace)));
+  assert.equal(outcomes.filter(Boolean).length, 1);
+  assert.equal((await state(id)).status, "pending");
+  assert.equal((await state(id)).attempts, 0);
+  const audit = await pool.query("SELECT admin_id,details FROM audit_log WHERE target_id=$1 AND action='queue_job_replayed'", [id]);
+  assert.equal(audit.rowCount, 1);
+  assert.equal(audit.rows[0].admin_id, actor);
+  assert.deepEqual(audit.rows[0].details, { previousAttempts: 3, reason: "provider_recovered", requestId: trace });
+  await pool.query("UPDATE background_jobs SET status='failed',failed_at=now() WHERE id=$1", [id]);
+  assert.equal(await replayDeadLetter(pool, id, actor, "receipt_check_retry", trace), false);
+  assert.equal(await replayDeadLetter(pool, unsafe, actor, "provider_recovered", trace), false);
+  assert.equal((await state(unsafe)).status, "failed");
+});

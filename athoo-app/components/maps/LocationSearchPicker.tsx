@@ -20,6 +20,8 @@ import { useLang } from "@/context/LanguageContext";
 import { getFastForegroundLocation } from "@/services/location";
 import { reverseGeocode, searchAddress, type PlaceSuggestion } from "@/services/maps";
 
+import { createLatestOperation } from "@/services/operationGate";
+
 const RECENTS_KEY = "athoo:recent-locations:v2";
 const MAX_RECENTS = 6;
 
@@ -119,15 +121,34 @@ export function LocationSearchPicker({
   const [searching, setSearching] = useState(false);
   const [locating, setLocating] = useState(false);
   const [message, setMessage] = useState("");
-  const requestSequence = useRef(0);
+  const searchOperation = useRef(createLatestOperation()).current;
+  const gpsOperation = useRef(createLatestOperation()).current;
+  const selecting = useRef(false);
+  const gpsBusy = useRef(false);
+  const cancelPending = useCallback(() => {
+    searchOperation.cancel();
+    gpsOperation.cancel();
+    gpsBusy.current = false;
+    setSearching(false);
+    setLocating(false);
+  }, [searchOperation, gpsOperation]);
+  const close = useCallback(() => { selecting.current = true; cancelPending(); onClose(); }, [cancelPending, onClose]);
+  const changeQuery = useCallback((value: string) => {
+    searchOperation.cancel();
+    setResults([]);
+    setQuery(value);
+  }, [searchOperation]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) { cancelPending(); return; }
+    selecting.current = false;
     setQuery("");
     setResults([]);
     setMessage("");
-    void readRecents().then(setRecents);
-  }, [visible]);
+    let active = true;
+    void readRecents().then((items) => { if (active) setRecents(items); });
+    return () => { active = false; searchOperation.cancel(); gpsOperation.cancel(); gpsBusy.current = false; };
+  }, [visible, cancelPending, searchOperation, gpsOperation]);
 
   useEffect(() => {
     if (!visible) return;
@@ -138,27 +159,28 @@ export function LocationSearchPicker({
       setMessage("");
       return;
     }
-    const sequence = ++requestSequence.current;
+    const operation = searchOperation.begin();
+    setResults([]);
     setSearching(true);
     setMessage("");
     const timer = setTimeout(() => {
-      void searchAddress(trimmed, bias, 12)
+      void searchAddress(trimmed, bias, 12, operation.signal)
         .then((items) => {
-          if (sequence !== requestSequence.current) return;
+          if (!operation.isCurrent()) return;
           setResults(items);
           setMessage(items.length ? "" : tr("No matching locations found. Try a street, area, landmark or city."));
         })
         .catch(() => {
-          if (sequence !== requestSequence.current) return;
+          if (!operation.isCurrent()) return;
           setResults([]);
           setMessage(tr("Location search is temporarily unavailable. Check your connection and try again."));
         })
         .finally(() => {
-          if (sequence === requestSequence.current) setSearching(false);
+          if (operation.isCurrent()) setSearching(false);
         });
     }, 350);
-    return () => clearTimeout(timer);
-  }, [bias, query, tr, visible]);
+    return () => { clearTimeout(timer); operation.cancel(); };
+  }, [bias, query, tr, visible, searchOperation]);
 
   const savedOptions = useMemo(
     () => savedLocations.filter((item) => validCoordinate(item.latitude, item.longitude)).slice(0, 8),
@@ -166,14 +188,19 @@ export function LocationSearchPicker({
   );
 
   const commit = useCallback((selection: LocationSelection) => {
+    if (selecting.current) return;
+    selecting.current = true;
+    cancelPending();
     const confirmedSelection = { ...selection, confirmedAt: new Date().toISOString() };
     void saveRecent(confirmedSelection);
     onSelect(confirmedSelection);
     onClose();
-  }, [onClose, onSelect]);
+  }, [onClose, onSelect, cancelPending]);
 
   const useCurrentLocation = useCallback(async () => {
-    if (locating) return;
+    if (gpsBusy.current || selecting.current) return;
+    gpsBusy.current = true;
+    const operation = gpsOperation.begin();
     setLocating(true);
     setMessage("");
     try {
@@ -187,6 +214,7 @@ export function LocationSearchPicker({
         rationaleTitle: tr("Location permission"),
         rationaleBody: tr("Athoo uses your location so providers can find the correct service address."),
       });
+      if (!operation.isCurrent()) return;
       if (!result.location) {
         setMessage(tr("We could not get an accurate location. Search for your address or place the pin on the map."));
         return;
@@ -195,6 +223,7 @@ export function LocationSearchPicker({
         reverseGeocode(result.location.latitude, result.location.longitude),
         ExpoLocation.reverseGeocodeAsync({ latitude: result.location.latitude, longitude: result.location.longitude }).catch(() => []),
       ]);
+      if (!operation.isCurrent()) return;
       const deviceAddress = deviceResults[0];
       const city = deviceAddress?.city || deviceAddress?.subregion || deviceAddress?.region || undefined;
       const area = deviceAddress?.district || deviceAddress?.subregion || deviceAddress?.name || deviceAddress?.street || undefined;
@@ -216,11 +245,11 @@ export function LocationSearchPicker({
         accuracy: result.location.accuracy,
       });
     } catch {
-      setMessage(tr("We could not get your location. Search for an address or choose it on the map."));
+      if (operation.isCurrent()) setMessage(tr("We could not get your location. Search for an address or choose it on the map."));
     } finally {
-      setLocating(false);
+      if (operation.isCurrent()) { gpsBusy.current = false; setLocating(false); operation.cancel(); }
     }
-  }, [commit, locating, tr]);
+  }, [commit, gpsOperation, tr]);
 
   const renderSearchResult = ({ item }: { item: PlaceSuggestion }) => (
     <Pressable
@@ -259,13 +288,13 @@ export function LocationSearchPicker({
   );
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={close}>
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         style={[styles.screen, { backgroundColor: theme.colors.background, paddingTop: Math.max(insets.top, 12) }]}
       >
         <View style={[styles.header, { borderBottomColor: theme.colors.border }]}> 
-          <Pressable accessibilityRole="button" accessibilityLabel={tr("Close")} onPress={onClose} style={styles.headerButton}>
+          <Pressable accessibilityRole="button" accessibilityLabel={tr("Close")} onPress={close} style={styles.headerButton}>
             <Icon name="arrow-left" size={22} color={theme.colors.text} />
           </Pressable>
           <Text style={[styles.title, { color: theme.colors.text, textAlign, writingDirection }]}>{tr(title)}</Text>
@@ -277,7 +306,7 @@ export function LocationSearchPicker({
           <TextInput
             autoFocus
             value={query}
-            onChangeText={setQuery}
+            onChangeText={changeQuery}
             placeholder={tr(placeholder)}
             placeholderTextColor={theme.colors.textMuted}
             selectionColor={theme.colors.primary}
@@ -286,7 +315,7 @@ export function LocationSearchPicker({
             style={[styles.input, { color: theme.colors.text, textAlign, writingDirection }]}
           />
           {searching ? <ActivityIndicator size="small" color={theme.colors.primary} /> : query ? (
-            <Pressable accessibilityRole="button" accessibilityLabel={tr("Clear search")} onPress={() => setQuery("")} style={styles.clearButton}>
+            <Pressable accessibilityRole="button" accessibilityLabel={tr("Clear search")} onPress={() => changeQuery("")} style={styles.clearButton}>
               <Icon name="x" size={17} color={theme.colors.textSecondary} />
             </Pressable>
           ) : null}
@@ -305,7 +334,7 @@ export function LocationSearchPicker({
           {onChooseOnMap ? (
             <Pressable
               accessibilityRole="button"
-              onPress={() => { onClose(); onChooseOnMap(); }}
+              onPress={() => { close(); onChooseOnMap(); }}
               style={[styles.quickButton, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
             >
               <Icon name="map" size={19} color={theme.colors.primary} />

@@ -145,7 +145,6 @@ router.post("/forgot-password/send-otp", async (req, res) => {
 
     if (user && otpId) {
       const userRole = user.role === "provider" ? "provider" : "customer";
-      if (isDev) logger.info(`[auth-otp/reset] phone=${normalizedPhone} code=${code} (expires in 10m)`);
 
       const otpDelivery = await deliverAuthenticationOtp({
         otpId,

@@ -75,7 +75,8 @@ import { getPushConfigurationStatus } from "../lib/push";
 import { getOtpDeliveryConfigurationStatus } from "../lib/otpDelivery";
 import { getStorageConfigurationStatus, testConfiguredStorageProvider } from "../lib/storageProvider";
 import { getInfrastructureProviderStatus } from "../lib/infrastructureConfiguration";
-import { queueStats } from "../lib/queue";
+import { queueStats, listFailedJobs, replayFailedJob } from "../lib/queue";
+import { replayReasons, type ReplayReason } from "../lib/queueDeadLetters";
 import { getUploadScannerStatus, testConfiguredUploadScanner } from "../lib/uploadScanner";
 import { uploadSecurityMaintenanceStats } from "../lib/uploadSecurityMaintenance";
 import { publicUserId } from "../lib/publicIds";
@@ -1178,7 +1179,7 @@ router.get("/settings", requirePermission("settings.read"), async (_req, res) =>
 router.patch("/settings", requirePermission("settings.write"), async (req: AuthRequest, res) => {
   try {
     const settings = await savePlatformSettings(req.body || {});
-    await logAdminAction(req, "platform_settings_updated", "settings", undefined, req.body as Record<string, unknown>);
+    await logAdminAction(req, "platform_settings_updated", "settings", undefined, { changedFieldCount: Object.keys(req.body || {}).length });
     const updateEvent = { resource: "settings", action: "updated" };
     emitToRole("customer", "admin:event", updateEvent);
     emitToRole("provider", "admin:event", updateEvent);
@@ -1387,6 +1388,40 @@ router.get("/settings/integrations/status", requirePermission("settings.read"), 
   } catch (error) {
     logger.error({ err: error }, "admin integration configuration status error");
     return res.status(500).json({ error: "Failed to load integration configuration status" });
+  }
+});
+
+// Failed job payloads and raw provider errors are intentionally not exposed.
+router.get("/settings/integrations/queue/dead-letters", requirePermission("settings.read"), async (req: AuthRequest, res) => {
+  const parse = (value: unknown, fallback: number) => value === undefined ? fallback :
+    typeof value === "string" && /^\d{1,5}$/.test(value) ? Number(value) : NaN;
+  const limit = parse(req.query.limit, 50), offset = parse(req.query.offset, 0);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(offset) || offset < 0 || offset > 10_000) {
+    return res.status(400).json({ error: "Invalid dead-letter pagination" });
+  }
+  try {
+    return res.json({ jobs: await listFailedJobs(limit, offset), limit, offset });
+  } catch (error) {
+    logger.error({ err: error }, "failed job listing unavailable");
+    return res.status(503).json({ error: "Failed job listing is temporarily unavailable" });
+  }
+});
+
+router.post("/settings/integrations/queue/dead-letters/:id/replay", requireSuperAdmin, requirePermission("settings.write"), async (req: AuthRequest, res) => {
+  const id = req.params.id;
+  const body = req.body;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ||
+      !body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => key !== "confirm" && key !== "reason") ||
+      body.confirm !== true || !replayReasons.includes(body.reason as ReplayReason)) {
+    return res.status(400).json({ error: "Explicit confirmation and a supported replay reason are required" });
+  }
+  try {
+    const replayed = await replayFailedJob(id, req.user!.userId, body.reason, typeof req.id === "string" ? req.id : undefined);
+    if (!replayed) return res.status(409).json({ error: "This job is not eligible for automatic replay. Review its delivery status first." });
+    return res.json({ ok: true, status: "pending" });
+  } catch (error) {
+    logger.error({ err: error, jobId: id }, "failed job replay unavailable");
+    return res.status(503).json({ error: "Job replay is temporarily unavailable" });
   }
 });
 

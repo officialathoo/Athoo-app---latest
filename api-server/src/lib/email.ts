@@ -344,7 +344,7 @@ export async function sendEmail(args: SendEmailArgs): Promise<SendEmailResult> {
     if (process.env.NODE_ENV === "production") {
       return { ok: false, channel: provider, provider: providerName, errorCode: "CONSOLE_EMAIL_FORBIDDEN_IN_PRODUCTION" };
     }
-    logger.debug({ to: args.to, subject: args.subject, body: args.text || args.html }, "[email:console] development delivery");
+    logger.debug({ provider: "console", count: 1 }, "[email:console] development delivery");
     return { ok: true, channel: provider, provider: providerName, messageId: `console-${Date.now()}` };
   }
   if (provider === "http_json") return sendHttpJsonEmail(args);
