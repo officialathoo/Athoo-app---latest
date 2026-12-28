@@ -55,12 +55,12 @@ test("feature screens use configurable backend and external-map abstractions", (
   for (const source of [customerBooking, providerJob]) {
     assert.doesNotMatch(source, /router\.project-osrm|openstreetmap\.org|maps\.apple\.com|api\.mapbox|maptiler/i);
   }
-  assert.match(customerBooking, /useRoadRoute/);
-  assert.match(providerJob, /useRoadRoute/);
-  assert.match(read("athoo-app/hooks/useRoadRoute.ts"), /getDirections/);
+  assert.doesNotMatch(customerBooking, /useRoadRoute/);
+  assert.doesNotMatch(providerJob, /useRoadRoute/);
+  assert.match(customerBooking, /openExternalDirections/);
   assert.match(customerBooking, /openExternalMap/);
-  assert.match(providerJob, /openExternalMapSearch/);
-  assert.match(externalMaps, /runtimeConfig\.maps/);
+  assert.match(providerJob, /openExternalDirections/);
+  assert.match(externalMaps, /googleMapsUrl/);
   assert.match(runtime, /EXPO_PUBLIC_MAP_EXTERNAL_ANDROID_URL_TEMPLATE/);
   assert.match(runtime, /EXPO_PUBLIC_MAP_EXTERNAL_WEB_SEARCH_URL_TEMPLATE/);
 });

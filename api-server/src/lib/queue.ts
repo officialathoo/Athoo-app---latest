@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { pool } from "@workspace/db";
 import { logger } from "./logger";
+import { withJobTrace } from "./requestTrace";
 import { getQueueProviderConfiguration } from "./infrastructureConfiguration";
 import { createQueuePollScheduler } from "./queuePollScheduler";
 import { queueRetryDelayMs } from "./queueRetryDelay";
+import { claimQueueJobs, renewQueueLeases, completeQueueJob, finalizeFailedQueueJob, reclaimStaleQueueJobs, cleanupCompletedQueueJobs, type QueueClaim } from "./queueLeases";
+import { retryQueueFinalization, queueFailureLabel } from "./queueFinalization";
 
 type JobHandler<T = unknown> = (payload: T) => Promise<void> | void;
 type QueueOptions = { attempts?: number; delayMs?: number; dedupeKey?: string };
-type ClaimedJob = { id: string; name: string; payload: unknown; attempts: number; max_attempts: number; locked_by: string };
 
 const handlers = new Map<string, JobHandler>();
 let accepting = true;
@@ -21,6 +23,10 @@ let lastSnapshot = { pending: 0, processing: 0, failed: 0, completed: 0 };
 let lastMaintenanceAt = 0;
 let reclaimedJobs = 0;
 let cleanedJobs = 0;
+let staleFailedJobs = 0;
+let renewedLeases = 0;
+let lastLeaseRenewalAt = 0;
+const activeClaims = new Map<string, string>();
 
 const pollMs = () => Math.max(250, Number(process.env.QUEUE_POLL_MS || 1000));
 const statsRefreshMs = () => Math.max(1000, Math.min(60_000, Number(process.env.QUEUE_STATS_REFRESH_MS || 5000)));
@@ -51,7 +57,9 @@ export async function enqueueJob(name: string, payload: unknown, opts: QueueOpti
   );
   statsDirty = true;
   scheduler.wake();
-  return result.rows[0]!.id;
+  const jobId = result.rows[0]!.id;
+  logger.info({ jobId, jobName: name }, "queue job enqueued");
+  return jobId;
 }
 
 export function queueStats() {
@@ -74,6 +82,8 @@ export function queueStats() {
     handlers: [...handlers.keys()],
     reclaimedJobs,
     cleanedJobs,
+    staleFailedJobs,
+    renewedLeases,
     staleLockMinutes: staleLockMinutes(),
     completedRetentionDays: completedRetentionDays(),
     ...lastSnapshot,
@@ -117,7 +127,7 @@ export async function shutdownQueue(timeoutMs = 10_000): Promise<boolean> {
 const scheduler = createQueuePollScheduler({
   poll: pollQueue,
   delay: pollMs,
-  onError: error => logger.error({ err: error }, "queue poll scheduler failed"),
+  onError: error => logger.error({ failure: queueFailureLabel(error) }, "queue poll scheduler failed"),
 });
 
 async function pollQueue(): Promise<void> {
@@ -126,14 +136,21 @@ async function pollQueue(): Promise<void> {
   try {
     const slots = Math.max(0, concurrency() - activeJobs);
     let jobsClaimed = 0;
+    // Renew live leases before stale-lock recovery. Batch all active claims
+    // into one SQL update and leave the normal request/queue hot path alone.
+    const leaseInterval = Math.min(30_000, staleLockMinutes() * 60_000 / 3);
+    if (activeClaims.size && Date.now() - lastLeaseRenewalAt >= leaseInterval) {
+      renewedLeases += await renewQueueLeases(pool, [...activeClaims].map(([id, locked_by]) => ({ id, locked_by })));
+      lastLeaseRenewalAt = Date.now();
+    }
     if (Date.now() - lastMaintenanceAt > 60_000) {
       await maintainQueue();
       lastMaintenanceAt = Date.now();
     }
     if (workerRunning && slots > 0) {
-      const jobs = await claimJobs(slots);
+      const jobs = await claimQueueJobs(pool, slots, workerId(), [...activeClaims.keys()]);
       jobsClaimed = jobs.length;
-      for (const job of jobs) void executeJob(job).catch(error => logger.error({ err: error, jobId: job.id }, "queue job finalization failed; stale lock recovery will retry"));
+      for (const job of jobs) void withJobTrace(job.id, job.name, () => executeJob(job)).catch(error => logger.error({ failure: queueFailureLabel(error), jobId: job.id }, "queue job finalization unavailable; fenced stale recovery will handle the lease"));
     }
     if (jobsClaimed > 0 || statsDirty || Date.now() - lastStatsAt >= statsRefreshMs()) {
       statsDirty = false;
@@ -141,60 +158,45 @@ async function pollQueue(): Promise<void> {
     }
     lastError = null;
   } catch (error) {
-    lastError = error instanceof Error ? error.message : String(error);
-    logger.error({ err: error }, "durable queue poll failed");
+    lastError = queueFailureLabel(error);
+    logger.error({ failure: lastError }, "durable queue poll failed");
   }
 }
 
-async function claimJobs(limit: number): Promise<ClaimedJob[]> {
-  const result = await pool.query<ClaimedJob>(
-    `WITH claimable AS (
-       SELECT id FROM background_jobs
-       WHERE status = 'pending' AND available_at <= now()
-       ORDER BY available_at, created_at
-       FOR UPDATE SKIP LOCKED
-       LIMIT $1
-     )
-     UPDATE background_jobs AS jobs
-     SET status = 'processing', locked_at = now(), locked_by = $2, updated_at = now()
-     FROM claimable
-     WHERE jobs.id = claimable.id
-     RETURNING jobs.id, jobs.name, jobs.payload, jobs.attempts, jobs.max_attempts, jobs.locked_by`,
-    [limit, workerId()],
-  );
-  return result.rows;
-}
-
-async function executeJob(job: ClaimedJob): Promise<void> {
+async function executeJob(job: QueueClaim): Promise<void> {
   activeJobs += 1;
+  activeClaims.set(job.id, job.locked_by);
   try {
-    const handler = handlers.get(job.name);
-    if (!handler) throw new Error(`No handler registered for job: ${job.name}`);
-    await handler(job.payload);
-    const completed = await pool.query(
-      `UPDATE background_jobs SET status = 'completed', completed_at = now(), locked_at = NULL, locked_by = NULL, updated_at = now()
-       WHERE id = $1 AND status = 'processing' AND locked_by = $2`,
-      [job.id, job.locked_by],
-    );
-    if ((completed.rowCount || 0) === 0) {
-      logger.warn({ jobId: job.id, lockedBy: job.locked_by }, "queue completion ignored because job ownership changed");
+    let succeeded = false;
+    let handlerFailure: unknown;
+    try {
+      const handler = handlers.get(job.name);
+      if (!handler) throw new Error("No handler registered for job");
+      await handler(job.payload);
+      succeeded = true;
+    } catch (error) {
+      handlerFailure = error;
     }
-  } catch (error) {
-    const attempts = job.attempts + 1;
-    const retryBase = Number(process.env.QUEUE_RETRY_BASE_MS || 500);
-    const failed = attempts >= job.max_attempts;
-    const delayMs = queueRetryDelayMs(retryBase, attempts);
-    await pool.query(
-      `UPDATE background_jobs
-       SET status = $2, attempts = $3, last_error = $4,
-           available_at = CASE WHEN $2 = 'pending' THEN now() + ($5 * interval '1 millisecond') ELSE available_at END,
-           failed_at = CASE WHEN $2 = 'failed' THEN now() ELSE failed_at END,
-           locked_at = NULL, locked_by = NULL, updated_at = now()
-       WHERE id = $1 AND status = 'processing' AND locked_by = $6`,
-      [job.id, failed ? "failed" : "pending", attempts, error instanceof Error ? error.message.slice(0, 4000) : String(error).slice(0, 4000), delayMs, job.locked_by],
-    );
-    logger.error({ err: error, jobName: job.name, jobId: job.id, attempts, failed }, "durable queue job failed");
+
+    // Keep the handler and its final database acknowledgement separate. An
+    // outage after successful execution is not a handler failure and must
+    // never cause an immediate second external side effect.
+    if (succeeded) {
+      const completed = await retryQueueFinalization(() => completeQueueJob(pool, job));
+      if (!completed) logger.warn({ jobId: job.id }, "queue completion ignored because job ownership changed");
+      else logger.info({ jobId: job.id, jobName: job.name, attempt: job.attempts + 1 }, "queue job completed");
+    } else {
+      const attempts = job.attempts + 1;
+      const failed = attempts >= job.max_attempts;
+      const retryBase = Number(process.env.QUEUE_RETRY_BASE_MS || 500);
+      const delayMs = queueRetryDelayMs(retryBase, attempts);
+      const failure = queueFailureLabel(handlerFailure);
+      const finalized = await retryQueueFinalization(() => finalizeFailedQueueJob(pool, job, attempts, failed, failure, delayMs));
+      if (finalized) logger.error({ failure, jobName: job.name, jobId: job.id, attempts, failed }, "durable queue job failed");
+      else logger.warn({ jobId: job.id }, "queue failure ignored because job ownership changed");
+    }
   } finally {
+    activeClaims.delete(job.id);
     activeJobs -= 1;
     statsDirty = true;
     scheduler.wake();
@@ -202,25 +204,14 @@ async function executeJob(job: ClaimedJob): Promise<void> {
 }
 
 async function maintainQueue(): Promise<void> {
-  const reclaimed = await pool.query(
-    `UPDATE background_jobs
-     SET status = 'pending', locked_at = NULL, locked_by = NULL,
-         available_at = now(), updated_at = now(),
-         last_error = CASE WHEN last_error IS NULL OR last_error = '' THEN 'Recovered after stale worker lock' ELSE last_error END
-     WHERE status = 'processing'
-       AND locked_at < now() - ($1 * interval '1 minute')`,
-    [staleLockMinutes()],
-  );
-  const cleaned = await pool.query(
-    `DELETE FROM background_jobs
-     WHERE status = 'completed'
-       AND completed_at < now() - ($1 * interval '1 day')`,
-    [completedRetentionDays()],
-  );
-  reclaimedJobs += reclaimed.rowCount || 0;
-  cleanedJobs += cleaned.rowCount || 0;
-  if ((reclaimed.rowCount || 0) > 0 || (cleaned.rowCount || 0) > 0) {
-    logger.info({ reclaimed: reclaimed.rowCount || 0, cleaned: cleaned.rowCount || 0 }, "durable queue maintenance completed");
+  const reclaimed = await reclaimStaleQueueJobs(pool, staleLockMinutes());
+  const cleaned = await cleanupCompletedQueueJobs(pool, completedRetentionDays());
+  reclaimedJobs += reclaimed.recovered;
+  staleFailedJobs += reclaimed.exhausted;
+  cleanedJobs += cleaned;
+  if (reclaimed.recovered || reclaimed.exhausted || cleaned) {
+    statsDirty = true;
+    logger.info({ reclaimed: reclaimed.recovered, staleFailed: reclaimed.exhausted, cleaned }, "durable queue maintenance completed");
   }
 }
 

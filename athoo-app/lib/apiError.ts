@@ -177,11 +177,18 @@ export function apiErrorToMessage(
   }
   if (status === 403) return "You don't have permission to complete this action.";
   if (status === 404) return "We couldn't find what you were looking for.";
+  if (status === 409 && errorCode === "IDEMPOTENCY_CONFLICT") return "This request was already submitted with different details. Refresh your history before submitting another request.";
   if (status === 409) return "This request is already completed or no longer available. Please refresh and try again.";
   if (status === 413) return "This file is too large. Please choose a smaller file and try again.";
   if (status === 415) return "This file type is not supported. Please choose another file.";
   if (status === 422) return "Please check the information you entered and try again.";
-  if (status === 429) return "Too many attempts. Please wait a moment and try again.";
+  if (status === 429) {
+    const seconds = Number((err as { retryAfterSeconds?: unknown })?.retryAfterSeconds);
+    if (Number.isInteger(seconds) && seconds > 0 && seconds <= 3600) {
+      return `Too many attempts. Please try again in ${seconds} second${seconds === 1 ? "" : "s"}.`;
+    }
+    return "Too many attempts. Please wait a moment and try again.";
+  }
   if (status >= 500) return "Athoo is temporarily unavailable. Please try again shortly.";
 
   // Remove the diagnostic suffix produced by services/api.ts and common HTTP clients.

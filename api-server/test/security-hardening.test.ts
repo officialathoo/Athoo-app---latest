@@ -42,7 +42,7 @@ test("production CORS is allowlist-based and upload URL requests are rate limite
   const source = readFileSync(new URL("../src/app.ts", import.meta.url), "utf8");
   assert.match(source, /CORS origin denied/);
   assert.match(source, /UPLOAD_URL_RATE_LIMIT_MAX/);
-  assert.match(source, /X-Request-Id/);
+  assert.match(source, /requestTrace/);
   assert.match(source, /no-referrer/);
 });
 

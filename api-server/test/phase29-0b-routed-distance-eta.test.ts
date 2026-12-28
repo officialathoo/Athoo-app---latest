@@ -28,15 +28,9 @@ test("Phase 29.0B provides bounded authenticated road-route metrics without pres
   assert.match(search, /straightLineDistanceKm/);
   assert.match(search, /getProviderRouteMetricsBatch\(userLat, userLng, candidates\)/);
   assert.match(search, /routeStatus: "routed"/);
-  assert.match(search, /km by road/);
-  assert.match(search, /Calculating road route/);
-  assert.match(search, /Road route unavailable/);
+  assert.match(search, /sortBy !== "nearby"/);
+  assert.match(search, /openExternalDirections/);
+  assert.doesNotMatch(search, /km by road|Calculating road route|Road route unavailable/);
   assert.match(search, /Number\.POSITIVE_INFINITY/);
-
-  const visibleDistanceBlocks = [
-    search.match(/selectedProvider\.routeStatus[\s\S]{0,700}Road route unavailable/)?.[0] || "",
-    search.match(/p\.routeStatus === "pending"[\s\S]{0,500}km road/)?.[0] || "",
-  ].join("\n");
-  assert.doesNotMatch(visibleDistanceBlocks, /straightLineDistanceKm/);
   assert.doesNotMatch(search, /Ã‚Â±/);
 });

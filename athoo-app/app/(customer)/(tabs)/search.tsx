@@ -24,7 +24,8 @@ import {
   AppState,
 } from "react-native";
 import { PrivateImage } from "@/services/storage";
-import { getDirections, getProviderRouteMetricsBatch, reverseGeocode } from "@/services/maps";
+import { getProviderRouteMetricsBatch, reverseGeocode } from "@/services/maps";
+import { openExternalDirections } from "@/services/externalMaps";
 import { getFastForegroundLocation } from "@/services/location";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AnimatedCard } from "@/components/ui/AnimatedCard";
@@ -120,7 +121,6 @@ export default function SearchScreen() {
   const providersLoadedRef = useRef(false);
   const providersLastLoadedAtRef = useRef(0);
   const [selectedProvider, setSelectedProvider] = useState<ExtendedProvider | null>(null);
-  const [selectedRoute, setSelectedRoute] = useState<AthooMapCoordinate[]>([]);
 
   const [pickedLocation, setPickedLocation] = useState<{
     latitude: number;
@@ -373,7 +373,7 @@ export default function SearchScreen() {
     });
   }, [allProviders, query, selectedService, selectedCity, getCategoryBySlug, inferredServiceSlugs]);
   const routeCandidateKey = useMemo(() => {
-    if (userLat === undefined || userLng === undefined) return "";
+    if (sortBy !== "nearby" || userLat === undefined || userLng === undefined) return "";
     return filtered
       .filter((provider) => isValidMapCoord(provider.latitude, provider.longitude))
       .sort((a, b) =>
@@ -383,7 +383,7 @@ export default function SearchScreen() {
       .slice(0, 12)
       .map((provider) => provider.id)
       .join("|");
-  }, [filtered, userLat, userLng]);
+  }, [filtered, userLat, userLng, sortBy]);
 
   useEffect(() => {
     if (userLat === undefined || userLng === undefined || !routeCandidateKey) {
@@ -518,54 +518,6 @@ export default function SearchScreen() {
     return null;
   }, [
     pickedLocation,
-    selectedProvider?.id,
-    selectedProvider?.latitude,
-    selectedProvider?.longitude,
-    userLat,
-    userLng,
-  ]);
-
-  useEffect(() => {
-    const origin = pickedLocation || (
-      userLat !== undefined && userLng !== undefined
-        ? { latitude: userLat, longitude: userLng }
-        : null
-    );
-    const destination =
-      selectedProvider && isValidMapCoord(selectedProvider.latitude, selectedProvider.longitude)
-        ? {
-            latitude: selectedProvider.latitude!,
-            longitude: selectedProvider.longitude!,
-          }
-        : null;
-
-    if (!origin || !destination) {
-      setSelectedRoute([]);
-      return;
-    }
-
-    let active = true;
-    setSelectedRoute([]);
-    void getDirections(
-      origin.latitude,
-      origin.longitude,
-      destination.latitude,
-      destination.longitude,
-    ).then((route) => {
-      if (!active) return;
-      const isRealRoute =
-        route.source !== "straight_line" &&
-        Array.isArray(route.polyline) &&
-        route.polyline.length >= 2;
-      setSelectedRoute(isRealRoute ? route.polyline : []);
-    });
-
-    return () => {
-      active = false;
-    };
-  }, [
-    pickedLocation?.latitude,
-    pickedLocation?.longitude,
     selectedProvider?.id,
     selectedProvider?.latitude,
     selectedProvider?.longitude,
@@ -900,7 +852,6 @@ export default function SearchScreen() {
                 userCoordinate={liveGpsCoordinate}
                 providerMarkers={mapProviderMarkers}
                 selectedProviderId={selectedProvider?.id || null}
-                routePolyline={selectedRoute}
                 editable={pickAddress === "1" || Boolean(providerId)}
                 onCoordinateChange={(latitude, longitude) => void handleCoordinateChange(latitude, longitude)}
                 onProviderPress={(markerProviderId) => {
@@ -949,17 +900,14 @@ export default function SearchScreen() {
               <View style={styles.selectedProviderBox}>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.selectedProviderName}>{selectedProvider.name}</Text>
-                  <Text style={styles.selectedProviderMeta}>
-                    {selectedProvider.routeStatus === "pending"
-                      ? "Calculating road route…"
-                      : typeof selectedProvider.distanceKm === "number"
-                        ? `${selectedProvider.distanceKm.toFixed(1)} km by road${
-                            selectedProvider.routeDurationMin != null
-                              ? ` • ${Math.round(selectedProvider.routeDurationMin)} min`
-                              : ""
-                          }`
-                        : "Road route unavailable"}
-                  </Text>
+                  {isValidMapCoord(selectedProvider.latitude, selectedProvider.longitude) ? (
+                    <Pressable accessibilityRole="button" onPress={async () => {
+                      const opened = await openExternalDirections({ latitude: selectedProvider.latitude!, longitude: selectedProvider.longitude! });
+                      if (!opened) showError("Could not open Google Maps. Try again.");
+                    }}>
+                      <Text style={[styles.selectedProviderMeta, { color: theme.colors.primary }]}>Google Maps Directions</Text>
+                    </Pressable>
+                  ) : null}
                 </View>
 
                 <View style={styles.selectedButtonsRow}>
@@ -1023,14 +971,6 @@ export default function SearchScreen() {
 
                         <Text style={styles.mapProviderPrice}>{rateLabel}</Text>
 
-                        {p.routeStatus === "pending" ? (
-                          <Text style={styles.mapProviderDistance}>Route…</Text>
-                        ) : typeof p.distanceKm === "number" ? (
-                          <Text style={styles.mapProviderDistance}>
-                            {p.distanceKm.toFixed(1)} km road
-                            {p.routeDurationMin != null ? ` • ${Math.round(p.routeDurationMin)} min` : ""}
-                          </Text>
-                        ) : null}
                       </Pressable>
                     );
                   })}
@@ -1182,21 +1122,6 @@ export default function SearchScreen() {
           }
           renderItem={({ item: p }) => (
               <View key={p.id} style={styles.listCardWrap}>
-                {p.routeStatus === "pending" ? (
-                  <View style={styles.distanceBadge}>
-                    <ActivityIndicator size="small" color={theme.colors.primary} />
-                    <Text style={styles.distanceBadgeText}>Calculating route…</Text>
-                  </View>
-                ) : typeof p.distanceKm === "number" ? (
-                  <View style={styles.distanceBadge}>
-                    <Icon name="navigation" size={11} color={theme.colors.primary} />
-                    <Text style={styles.distanceBadgeText}>
-                      {p.distanceKm.toFixed(1)} km by road
-                      {p.routeDurationMin != null ? ` • ${Math.round(p.routeDurationMin)} min` : ""}
-                    </Text>
-                  </View>
-                ) : null}
-
                 <ProviderCard
                   provider={p}
                   loadImage={visibleImageIds.has(p.id)}

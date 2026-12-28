@@ -1,3 +1,4 @@
+import { sameFinancialRequest } from "../domain/financialRequestIdentity";
 import { UPLOADED_IMAGE_TYPES } from "../lib/uploadContentPolicy";
 import { parsePlainText } from "../lib/contentSecurity";
 import { boundedWholeAmount } from "../domain/bookingAmounts";
@@ -109,13 +110,18 @@ router.post("/", requireAuthAllowCommissionRecovery, async (req: AuthRequest, re
       const existing = await tx.query.commissionPaymentsTable.findFirst({
         where: and(eq(commissionPaymentsTable.providerId, providerId), eq(commissionPaymentsTable.clientRequestId, clientRequestId)),
       });
-      if (existing) return { existing };
+      if (existing) {
+        if (!sameFinancialRequest(existing, { amount, accountId, reference, screenshotUrl, note: note || null }, ["amount", "accountId", "reference", "screenshotUrl", "note"])) {
+          return { error: "This request ID was already used for different commission payment details", conflict: true as const };
+        }
+        return { existing };
+      }
       const [account] = await tx.select({ id: paymentAccountsTable.id })
         .from(paymentAccountsTable)
         .where(and(eq(paymentAccountsTable.id, accountId), eq(paymentAccountsTable.isActive, true)))
         .for("share");
       if (!account) return { error: "Selected payment account is not active" };
-      const provider = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, providerId) });
+      const provider = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, providerId), columns: { name: true, pendingCommission: true } });
       if (!provider) throw new Error("PROVIDER_NOT_FOUND");
       const [reserved] = await tx.select({ total: sql<number>`COALESCE(SUM(${commissionPaymentsTable.amount}), 0)` })
         .from(commissionPaymentsTable)
@@ -129,7 +135,10 @@ router.post("/", requireAuthAllowCommissionRecovery, async (req: AuthRequest, re
       }).returning();
       return { payment, providerName: provider.name };
     });
-    if ("error" in result) return res.status(400).json({ error: result.error, availableToSubmit: result.available });
+    if ("error" in result) {
+      if ("conflict" in result && result.conflict) return res.status(409).json({ error: result.error, code: "IDEMPOTENCY_CONFLICT" });
+      return res.status(400).json({ error: result.error, availableToSubmit: result.available });
+    }
     if (!("existing" in result)) {
       await createAdminNotification({
         title: "New commission payment",

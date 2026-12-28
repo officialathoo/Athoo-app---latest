@@ -68,6 +68,7 @@ export default function WithdrawalRequestsScreen() {
   const [iban, setIban] = useState("");
   const [note, setNote] = useState("");
   const requestIdRef = useRef<string | null>(null);
+  const submitInFlightRef = useRef(false);
   const loadRequestInFlightRef = useRef(false);
   const withdrawalsLoadedRef = useRef(false);
   const withdrawalsLastLoadedAtRef = useRef(0);
@@ -128,8 +129,9 @@ export default function WithdrawalRequestsScreen() {
   }, [load]));
 
   async function handleSubmit() {
-    const amt = parseFloat(amount);
-    if (!amount || isNaN(amt) || amt < 500) {
+    if (submitInFlightRef.current) return;
+    const amt = Number(amount.trim());
+    if (!/^\d+$/.test(amount.trim()) || !Number.isSafeInteger(amt) || amt < 500 || amt > 2_147_483_647) {
       Alert.alert(tr("Invalid Amount"), tr("Minimum withdrawal amount is Rs. 500."));
       return;
     }
@@ -142,6 +144,7 @@ export default function WithdrawalRequestsScreen() {
       return;
     }
     if (!requestIdRef.current) requestIdRef.current = `withdrawal-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    submitInFlightRef.current = true;
     setSubmitting(true);
     try {
       await api.requestWithdrawal({
@@ -166,6 +169,7 @@ export default function WithdrawalRequestsScreen() {
     } catch (e: any) {
       Alert.alert(tr("Unable to submit request"), apiErrorToMessage(e, tr("We couldn't submit your withdrawal request. Please try again.")));
     } finally {
+      submitInFlightRef.current = false;
       setSubmitting(false);
     }
   }

@@ -181,9 +181,9 @@ export default function PayCommissionScreen() {
 
   async function handleSubmit() {
     if (submitInFlightRef.current) return;
-    const amt = Number(amount);
-    if (!amt || amt <= 0) {
-      showError(tr("Invalid Amount"), tr("Please enter a valid amount greater than zero."));
+    const amt = Number(amount.trim());
+    if (!/^\d+$/.test(amount.trim()) || !Number.isSafeInteger(amt) || amt <= 0 || amt > 2_147_483_647) {
+      showError(tr("Invalid Amount"), isUrdu ? "صفر سے زیادہ مکمل روپے کی رقم درج کریں۔" : "Enter a whole-rupee amount greater than zero.");
       return;
     }
     if (amt > availableToSubmit) {

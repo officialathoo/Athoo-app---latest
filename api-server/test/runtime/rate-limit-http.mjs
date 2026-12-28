@@ -68,3 +68,18 @@ test("protected requests receive a service error if the shared limiter disconnec
   for (const socket of sockets) socket.destroy();
   assert.equal(await api("/quota"), 503);
 });
+
+test("Redis token bucket is atomic across processes, and account and IP scopes remain distinct", { timeout: 20_000 }, async (t) => {
+  if (process.env.RATE_LIMIT_GLOBAL_ALGORITHM !== "token-bucket") return t.skip("token-bucket mode not requested");
+  const namespace = randomUUID();
+  const [first, second, isolated] = await Promise.all([
+    startApi(t, namespace), startApi(t, namespace), startApi(t, randomUUID()),
+  ]);
+  const results = await Promise.all(Array.from({ length: 20 }, (_, i) => (i % 2 ? first : second)("/bucket")));
+  assert.equal(results.filter(status => status === 204).length, 2);
+  assert.equal(results.filter(status => status === 429).length, 18);
+  assert.equal(await second("/account-bucket"), 204);
+  assert.equal(await isolated("/bucket"), 204);
+  await new Promise(resolve => setTimeout(resolve, 1150));
+  assert.equal(await first("/bucket"), 204);
+});

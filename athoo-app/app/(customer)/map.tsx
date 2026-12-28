@@ -12,6 +12,8 @@ import { Provider } from "@/data/services";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { api } from "@/services/api";
 import { getFastForegroundLocation } from "@/services/location";
+import { useToast } from "@/context/ToastContext";
+import { openExternalDirections } from "@/services/externalMaps";
 import { reverseGeocode } from "@/services/maps";
 import { getDistanceKm } from "@/utils/distance";
 import { router, useLocalSearchParams } from "expo-router";
@@ -44,6 +46,7 @@ export default function CustomerMapScreen() {
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   const { theme } = useTheme();
+  const { showError } = useToast();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const { translate: tr, textAlign, writingDirection } = useLang();
   const { getCategoryBySlug } = useCategories();
@@ -338,6 +341,11 @@ export default function CustomerMapScreen() {
                   </Pressable>
                 }
               />
+              <Pressable accessibilityRole="button" style={{ paddingVertical: 12 }} onPress={async () => {
+                if (!(await openExternalDirections(selectedProvider))) showError("Could not open Google Maps. Try again.");
+              }}>
+                <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>{tr("Google Maps Directions")}</Text>
+              </Pressable>
             </View>
           </AnimatedCard>
         ) : null}

@@ -10,6 +10,7 @@ import pinoHttp from "pino-http";
 import { rateLimit, rateLimitPublicFallback, RateLimitStoreUnavailable, getRateLimitStoreStatus } from "./lib/rateLimits";
 import router from "./routes";
 import { logger } from "./lib/logger";
+import { requestTrace } from "./lib/requestTrace";
 import { getPlatformSettings } from "./lib/admin";
 import { queueStats } from "./lib/queue";
 import { beginRequest, recordRequest, matchedRouteLabel } from "./lib/runtimeMetrics";
@@ -38,16 +39,7 @@ else if (trustProxyRaw === "true") trustProxy = 1;
 else if (/^\d+$/.test(trustProxyRaw)) trustProxy = Number(trustProxyRaw);
 app.set("trust proxy", trustProxy);
 
-// Production API traffic must arrive over HTTPS. Reverse proxies such as Render
-// communicate the original scheme through X-Forwarded-Proto. Health probes and
-// the root status endpoint remain available to the hosting platform.
-app.use((req: Request, res: Response, next: NextFunction) => {
-  if (process.env.NODE_ENV !== "production") return next();
-  const path = req.path || "";
-  if (livenessPaths.has(path.replace(/\/$/, "") || "/")) return next();
-  if (req.secure) return next();
-  return res.status(426).json({ error: "HTTPS is required", code: "HTTPS_REQUIRED" });
-});
+app.use(requestTrace);
 
 app.use((req: Request, res: Response, next: NextFunction) => {
   const startedAt = performance.now();
@@ -61,9 +53,9 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     const route = matchedRouteLabel(req.baseUrl, req.route?.path);
     const statusCode = res.writableFinished ? res.statusCode : 499;
     recordRequest(req.method, route, statusCode, durationMs);
-    if (durationMs >= Number(process.env.SLOW_REQUEST_MS || 1000)) {
-      logger.warn({ method: req.method, route, statusCode, durationMs: Math.round(durationMs), requestId: req.id }, "slow request");
-    }
+    const fields = { method: req.method, route, statusCode, durationMs: Math.round(durationMs), requestId: req.id };
+    if (durationMs >= Number(process.env.SLOW_REQUEST_MS || 1000) || statusCode >= 500) logger.warn(fields, "request completed");
+    else logger.info(fields, "request completed");
   };
   res.once("finish", complete);
   res.once("close", complete);
@@ -73,6 +65,8 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 app.use(
   pinoHttp({
     logger,
+    autoLogging: false,
+    genReqId: req => req.id,
     serializers: {
       req(req) {
         return { id: req.id, method: req.method };
@@ -84,15 +78,23 @@ app.use(
   }),
 );
 
+// Production API traffic must arrive over HTTPS. Reverse proxies such as Render
+// communicate the original scheme through X-Forwarded-Proto. Health probes and
+// the root status endpoint remain available to the hosting platform.
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (process.env.NODE_ENV !== "production") return next();
+  const path = req.path || "";
+  if (livenessPaths.has(path.replace(/\/$/, "") || "/")) return next();
+  if (req.secure) return next();
+  return res.status(426).json({ error: "HTTPS is required", code: "HTTPS_REQUIRED" });
+});
+
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
   referrerPolicy: { policy: "no-referrer" },
   hsts: process.env.NODE_ENV === "production" ? { maxAge: 31_536_000, includeSubDomains: true, preload: true } : false,
 }));
 app.use((req: Request, res: Response, next: NextFunction) => {
-  const incoming = typeof req.headers["x-request-id"] === "string" ? req.headers["x-request-id"].trim() : "";
-  const requestId = /^[a-zA-Z0-9._:-]{8,128}$/.test(incoming) ? incoming : String(req.id);
-  res.setHeader("X-Request-Id", requestId);
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   next();
 });
@@ -120,6 +122,7 @@ app.use(
       return callback(new Error("CORS origin denied"));
     },
     credentials: true,
+    exposedHeaders: ["X-Request-Id", "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "RateLimit-Reset"],
   }),
 );
 // Gzip/deflate compression for all responses (skip already-compressed payloads).
@@ -765,7 +768,7 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
     res.status(400).json({ error: "Invalid request payload.", code: "INVALID_PAYLOAD" });
     return;
   }
-  logger.error({ err }, "unhandled route error");
+  logger.error({ errorType: err.name, requestId: _req.id }, "unhandled route error");
   res.status(500).json({ error: "Internal server error" });
 });
 

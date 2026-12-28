@@ -1,3 +1,5 @@
+import { verifyFinancialRetryReceipt } from "@/services/financialRetryReceipt";
+import { fetchTextWithinDeadline, readRetryDelayMs } from "@/services/requestDeadline";
 import { createObjectReadGrantCache } from "@/services/objectReadGrant";
 import { recordBookingServerTime } from "@/services/bookingClock";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -176,29 +178,6 @@ function isRetryableNetworkError(error: unknown): boolean {
   );
 }
 
-async function fetchWithTimeout(
-  input: string,
-  init: RequestInit,
-  timeoutMs: number
-): Promise<Response> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    return await fetch(input, {
-      ...init,
-      signal: controller.signal,
-    });
-  } catch (error: any) {
-    if (error?.name === "AbortError") {
-      throw new Error("Request timed out");
-    }
-    throw error;
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
-
 function sessionRefreshUnavailableError(): Error {
   const error = new Error("Your session is still saved, but Athoo could not reconnect. Please try again.");
   Object.assign(error, {
@@ -217,14 +196,14 @@ async function refreshAccessTokenOnce(): Promise<SessionRefreshResult> {
       if (!refreshToken) return { status: "missing" };
       if (!API_BASE_URL) return { status: "unavailable" };
       const deviceId = await getDeviceId();
-      const response = await fetchWithTimeout(buildUrl("/api/auth/refresh"), {
+      const response = await fetchTextWithinDeadline(buildUrl("/api/auth/refresh"), {
         method: "POST",
         headers: { Accept: "application/json", "Content-Type": "application/json", "X-Athoo-Device-Id": deviceId },
         body: JSON.stringify({ refreshToken }),
       }, DEFAULT_TIMEOUT_MS);
       let data: { token?: string; refreshToken?: string } = {};
       try {
-        data = await response.json() as { token?: string; refreshToken?: string };
+        data = JSON.parse(response.text) as { token?: string; refreshToken?: string };
       } catch {
         // A malformed upstream response is not proof that the refresh session
         // was revoked. Preserve credentials and let a later request retry.
@@ -287,7 +266,7 @@ async function request<T = any>(path: string, options: RequestOptions = {}): Pro
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const response = await fetchWithTimeout(
+      const response = await fetchTextWithinDeadline(
         url,
         {
           ...rest,
@@ -298,7 +277,7 @@ async function request<T = any>(path: string, options: RequestOptions = {}): Pro
         timeoutMs
       );
 
-      const raw = await response.text();
+      const raw = response.text;
       let data: any = {};
 
       try {
@@ -335,7 +314,11 @@ async function request<T = any>(path: string, options: RequestOptions = {}): Pro
           (typeof errorValue === "object" && errorValue !== null && typeof errorValue.code === "string" ? errorValue.code : "") ||
           (typeof data === "object" && data !== null && typeof data?.code === "string" ? data.code : "");
         const safeError = new Error(String(errorMessage).slice(0, 300));
-        Object.assign(safeError, { status: response.status, code: errorCode || undefined });
+        const retryAfter = response.headers.get("retry-after");
+        const retryAfterSeconds = retryAfter && /^\d{1,6}$/.test(retryAfter) ? Number(retryAfter) : undefined;
+        const reference = response.headers.get("x-request-id");
+        const requestId = reference && /^[a-zA-Z0-9._:-]{1,128}$/.test(reference) ? reference : undefined;
+        Object.assign(safeError, { status: response.status, code: errorCode || undefined, retryAfterSeconds, requestId });
         throw safeError;
       }
 
@@ -344,13 +327,13 @@ async function request<T = any>(path: string, options: RequestOptions = {}): Pro
       lastError = error;
 
       const shouldRetry =
-        attempt < maxAttempts && isRetryableNetworkError(error);
+        attempt < maxAttempts && !rest.signal?.aborted && isRetryableNetworkError(error);
 
       if (!shouldRetry) {
         break;
       }
 
-      await delay(1200);
+      await delay(readRetryDelayMs());
     }
   }
 
@@ -1459,7 +1442,7 @@ export const api = {
       "/api/payments/promo-reimbursements", { method: "GET", auth: true },
     );
   },
-  submitCommissionPayment(payload: {
+  async submitCommissionPayment(payload: {
     amount: number;
     accountId?: string | null;
     reference?: string;
@@ -1467,11 +1450,13 @@ export const api = {
     note?: string;
     clientRequestId: string;
   }) {
-    return request<{ payment: any }>("/api/payments", {
+    const result = await request<{ payment: any; duplicate?: boolean }>("/api/payments", {
       method: "POST",
       auth: true,
       body: payload,
     });
+    verifyFinancialRetryReceipt(result.duplicate, result.payment, payload, ["amount", "accountId", "reference", "screenshotUrl", "note"]);
+    return result;
   },
 
   // ────────────────── Account self-service ──────────────────
@@ -1761,12 +1746,14 @@ export const api = {
     });
   },
 
-  requestWithdrawal(payload: { amount: number; accountTitle: string; accountNumber: string; bankName?: string; iban?: string; note?: string; clientRequestId: string }) {
-    return request<{ withdrawal: any }>("/api/withdrawals", {
+  async requestWithdrawal(payload: { amount: number; accountTitle: string; accountNumber: string; bankName?: string; iban?: string; note?: string; clientRequestId: string }) {
+    const result = await request<{ withdrawal: any; duplicate?: boolean }>("/api/withdrawals", {
       method: "POST",
       auth: true,
       body: payload,
     });
+    verifyFinancialRetryReceipt(result.duplicate, result.withdrawal, payload, ["amount", "accountTitle", "accountNumber", "bankName", "iban", "note"]);
+    return result;
   },
 
   // Refunds (customer)

@@ -1,4 +1,5 @@
 import { parsePlainText } from "../lib/contentSecurity";
+import { sameFinancialRequest } from "../domain/financialRequestIdentity";
 import { boundedWholeAmount } from "../domain/bookingAmounts";
 import { bookingPromoReimbursementsTable } from "@workspace/db/schema";
 import crypto from "crypto";
@@ -61,7 +62,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    const me = await db.query.usersTable.findFirst({ where: eq(usersTable.id, userId) });
+    const me = await db.query.usersTable.findFirst({ where: eq(usersTable.id, userId), columns: { id: true, isBlocked: true } });
     if (!me) {
       res.status(404).json({ error: "User not found" });
       return;
@@ -99,7 +100,12 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       const existing = await tx.query.withdrawalRequestsTable.findFirst({
         where: and(eq(withdrawalRequestsTable.providerId, userId), eq(withdrawalRequestsTable.clientRequestId, clientRequestId)),
       });
-      if (existing) return { ok: true as const, existing };
+      if (existing) {
+        if (!sameFinancialRequest(existing, row, ["amount", "accountTitle", "accountNumber", "bankName", "iban", "note"])) {
+          return { ok: false as const, code: 409, errorCode: "IDEMPOTENCY_CONFLICT", error: "This request ID was already used for different withdrawal details" };
+        }
+        return { ok: true as const, existing };
+      }
       const pending = await tx.query.withdrawalRequestsTable.findFirst({
         where: and(
           eq(withdrawalRequestsTable.providerId, userId),
@@ -146,6 +152,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
 
     if (!result.ok) {
       const body: Record<string, unknown> = { error: result.error };
+      if ("errorCode" in result) body.code = result.errorCode;
       if ("availableBalance" in result) body.availableBalance = result.availableBalance;
       res.status(result.code).json(body);
       return;
