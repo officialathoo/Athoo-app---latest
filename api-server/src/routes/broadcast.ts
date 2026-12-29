@@ -23,6 +23,7 @@ import {
 import { and, eq, ne, desc, sql, or, inArray } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 import { getPlatformSettings } from "../lib/admin";
+import { hasAdminPermission } from "../lib/adminPermissions";
 import { emitToUser, emitToRole, type EventName } from "../lib/eventBus";
 import { notifyUser } from "../lib/notifications";
 import { enqueueJob, registerJobHandler } from "../lib/queue";
@@ -973,6 +974,12 @@ router.get("/", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user!.userId;
     const role = req.user!.role;
+    if (role === "admin" && !hasAdminPermission(req.user!, "broadcasts.read")) {
+      return void res.status(403).json({ error: "Permission required: broadcasts.read" });
+    }
+    if (!["customer", "provider", "admin"].includes(role)) {
+      return void res.status(403).json({ error: "Access denied" });
+    }
 
     if (role === "customer") {
       const rows = await db
@@ -1076,29 +1083,24 @@ router.get("/", requireAuth, async (req: AuthRequest, res: Response) => {
       const requestIds = filteredLimited.map((r) => r.id);
       const customerIds = Array.from(new Set(filteredLimited.map((r) => r.customerId).filter(Boolean)));
 
-      const [responses, customers] = requestIds.length
+      const [responses, responseCounts, customers] = requestIds.length
         ? await Promise.all([
-            db
-              .select()
-              .from(broadcastResponsesTable)
-              .where(inArray(broadcastResponsesTable.requestId, requestIds)),
+            db.select().from(broadcastResponsesTable).where(and(
+              inArray(broadcastResponsesTable.requestId, requestIds),
+              eq(broadcastResponsesTable.providerId, userId),
+            )),
+            db.select({ requestId: broadcastResponsesTable.requestId, count: sql<number>`count(*)::int` })
+              .from(broadcastResponsesTable).where(inArray(broadcastResponsesTable.requestId, requestIds))
+              .groupBy(broadcastResponsesTable.requestId),
             customerIds.length
-              ? db
-                  .select({ id: usersTable.id, rating: usersTable.rating })
-                  .from(usersTable)
-                  .where(inArray(usersTable.id, customerIds))
+              ? db.select({ id: usersTable.id, rating: usersTable.rating })
+                  .from(usersTable).where(inArray(usersTable.id, customerIds))
               : Promise.resolve([]),
           ])
-        : [[], []];
+        : [[], [], []];
 
-      const responsesByRequest = new Map<string, typeof responses>();
-      const myResponseByRequest = new Map<string, (typeof responses)[number]>();
-      for (const resp of responses) {
-        const list = responsesByRequest.get(resp.requestId) ?? [];
-        list.push(resp);
-        responsesByRequest.set(resp.requestId, list);
-        if (resp.providerId === userId) myResponseByRequest.set(resp.requestId, resp);
-      }
+      const responseCountByRequest = new Map(responseCounts.map(row => [row.requestId, row.count]));
+      const myResponseByRequest = new Map(responses.map(row => [row.requestId, row]));
       const customerRatingById = new Map(customers.map((c) => [c.id, c.rating || 0]));
 
       const enriched = filteredLimited.map((r) => {
@@ -1112,7 +1114,7 @@ router.get("/", requireAuth, async (req: AuthRequest, res: Response) => {
           myResponse: myResponseByRequest.get(r.id) || null,
           responseRevisionLimit: Math.max(1, Math.min(10, Number(settings.maxNegotiationRounds || 3))),
           customerRating: customerRatingById.get(r.customerId) || 0,
-          responseCount: responsesByRequest.get(r.id)?.length || 0,
+          responseCount: responseCountByRequest.get(r.id) || 0,
           distanceKm: distKm,
         };
       });
@@ -1130,7 +1132,7 @@ router.get("/", requireAuth, async (req: AuthRequest, res: Response) => {
       const rows = await db
         .select()
         .from(broadcastRequestsTable)
-        .orderBy(desc(broadcastRequestsTable.createdAt));
+        .orderBy(desc(broadcastRequestsTable.createdAt)).limit(201);
 
       const limitedRows = rows.slice(0, 200);
       const requestIds = limitedRows.map((r) => r.id);
@@ -1172,6 +1174,12 @@ router.get("/:id", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user!.userId;
     const role = req.user!.role;
+    if (role === "admin" && !hasAdminPermission(req.user!, "broadcasts.read")) {
+      return void res.status(403).json({ error: "Permission required: broadcasts.read" });
+    }
+    if (!["customer", "provider", "admin"].includes(role)) {
+      return void res.status(403).json({ error: "Access denied" });
+    }
 
     const request = await db.query.broadcastRequestsTable.findFirst({
       where: eq(broadcastRequestsTable.id, String(req.params.id)),
@@ -1224,8 +1232,14 @@ router.get("/:id", requireAuth, async (req: AuthRequest, res: Response) => {
     const responses = await db
       .select()
       .from(broadcastResponsesTable)
-      .where(eq(broadcastResponsesTable.requestId, request.id))
+      .where(and(
+        eq(broadcastResponsesTable.requestId, request.id),
+        role === "provider" ? eq(broadcastResponsesTable.providerId, userId) : undefined,
+      ))
       .orderBy(broadcastResponsesTable.createdAt);
+    const responseCount = role === "provider"
+      ? await db.$count(broadcastResponsesTable, eq(broadcastResponsesTable.requestId, request.id))
+      : responses.length;
 
     // Load provider summaries in bounded batch queries. The previous
     // per-response lookup created an N+1 query burst and unbounded concurrent
@@ -1272,7 +1286,7 @@ router.get("/:id", requireAuth, async (req: AuthRequest, res: Response) => {
       ? Boolean(await db.query.broadcastPromotionIntentsTable.findFirst({
           columns: { broadcastId: true }, where: eq(broadcastPromotionIntentsTable.broadcastId, request.id),
         })) : false;
-    res.json({ request: { ...request, responses: enrichedResponses, hasPromotion } });
+    res.json({ request: { ...request, responses: enrichedResponses, hasPromotion, responseCount } });
   } catch (e) {
     logger.error({ err: e }, "broadcast get error");
     res.status(500).json({ error: "Failed to load broadcast request" });
@@ -1715,6 +1729,12 @@ router.post("/:id/responses/:responseId/reject", requireAuth, async (req: AuthRe
 router.post("/:id/cancel", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user!.userId;
+    if (req.user!.role === "admin" && !hasAdminPermission(req.user!, "broadcasts.write")) {
+      return void res.status(403).json({ error: "Permission required: broadcasts.write" });
+    }
+    if (!["customer", "admin"].includes(req.user!.role)) {
+      return void res.status(403).json({ error: "Access denied" });
+    }
     const request = await db.query.broadcastRequestsTable.findFirst({
       where: eq(broadcastRequestsTable.id, String(req.params.id)),
     });

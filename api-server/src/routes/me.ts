@@ -1,3 +1,5 @@
+import { parsePlainText } from "../lib/contentSecurity";
+import { toSelfUser } from "../lib/selfUser";
 import { Router } from "express";
 import { logger } from "../lib/logger";
 import { db } from "@workspace/db";
@@ -36,7 +38,7 @@ router.get("/", async (req: AuthRequest, res) => {
     if (!user) {
       return res.status(404).json({ error: "User not found" });
     }
-    const { password, ...safe } = user as any;
+    const safe = toSelfUser(user);
     return res.json({ user: safe });
   } catch (e) {
     return res.status(500).json({ error: "Failed to load profile" });
@@ -67,7 +69,7 @@ router.post("/legal-accept", async (req: AuthRequest, res) => {
     if (!updated) {
       return res.status(404).json({ error: "User not found" });
     }
-    const { password: _password, ...safe } = updated;
+    const safe = toSelfUser(updated);
     return res.json({ success: true, user: safe, legalVersion: LEGAL_VERSION });
   } catch (e) {
     logger.error({ err: e }, "Failed to accept legal version");
@@ -82,46 +84,48 @@ router.patch("/", async (req: AuthRequest, res) => {
     const user = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
     if (!user) return res.status(404).json({ error: "User not found" });
     const body = req.body ?? {};
+    if (typeof body !== "object" || Array.isArray(body)) return res.status(400).json({ error: "Profile updates must be an object" });
     const update: Record<string, any> = { updatedAt: new Date() };
     if (body.name !== undefined) {
-      const name = String(body.name).trim();
-      if (name.length < 2 || name.length > 80) return res.status(400).json({ error: "Name must be between 2 and 80 characters" });
+      const name = parsePlainText(body.name, { min: 2, max: 80 });
+      if (name === null) return res.status(400).json({ error: "Name must be between 2 and 80 characters" });
       update.name = name;
     }
     if (body.bio !== undefined) {
-      const bio = String(body.bio ?? "").trim();
-      if (bio.length > 500) return res.status(400).json({ error: "Bio must be 500 characters or fewer" });
+      const bio = parsePlainText(body.bio ?? "", { max: 500, multiline: true });
+      if (bio === null) return res.status(400).json({ error: "Bio must be 500 characters or fewer" });
       update.bio = bio || null;
     }
     if (body.experience !== undefined) {
       if (user.role !== "provider") return res.status(403).json({ error: "Provider account required" });
-      const experience = String(body.experience ?? "").trim();
-      if (experience.length > 120) return res.status(400).json({ error: "Experience must be 120 characters or fewer" });
+      const experience = parsePlainText(body.experience ?? "", { max: 120 });
+      if (experience === null) return res.status(400).json({ error: "Experience must be 120 characters or fewer" });
       update.experience = experience || null;
     }
     if (body.location !== undefined) {
-      const location = String(body.location ?? "").trim();
-      if (location.length > 160) return res.status(400).json({ error: "Location must be 160 characters or fewer" });
+      const location = parsePlainText(body.location ?? "", { max: 160 });
+      if (location === null) return res.status(400).json({ error: "Location must be 160 characters or fewer" });
       update.location = location || null;
     }
     if (body.profileImage !== undefined) {
+      if (body.profileImage !== null && typeof body.profileImage !== "string") return res.status(400).json({ error: "Invalid profile photo reference" });
       const profileImage = normalizeStoredObjectPath(body.profileImage);
       // Stronger successor to isOwnedUploadObjectPath(profileImage, ...): ownership alone is insufficient.
       if (profileImage && !(await isCleanOwnedUploadObjectPath(profileImage, req.user!.userId, ["shared", "private"]))) return res.status(400).json({ error: "Profile photo must be uploaded through your Athoo account and pass security scanning before use" });
       update.profileImage = profileImage || null;
     }
     if (body.profileColor !== undefined) {
-      const color = String(body.profileColor || "").trim();
-      if (color && !/^#[0-9a-f]{6}$/i.test(color)) return res.status(400).json({ error: "Invalid profile color" });
+      const color = parsePlainText(body.profileColor ?? "", { max: 7 });
+      if (color === null || (color !== "" && !/^#[0-9a-f]{6}$/i.test(color))) return res.status(400).json({ error: "Invalid profile color" });
       update.profileColor = color || null;
     }
-    const forbidden = ["email", "phone", "role", "services", "ratePerHour", "isAvailable", "maxTravelDistanceKm", "verificationStatus", "isVerified"];
+    const forbidden = ["role", "email", "phone", "services", "ratePerHour", "isAvailable", "maxTravelDistanceKm", "verificationStatus", "isVerified", "adminRole", "adminPermissions", "pendingCommission", "totalCommission", "commissionLimit", "isBlocked", "isDeactivated", "accountStatus", "password", "adminNotes"];
     const attempted = forbidden.filter((field) => body[field] !== undefined);
     if (attempted.length) return res.status(403).json({ error: `Profile field changes require the approved workflow: ${attempted.join(", ")}` });
     if (Object.keys(update).length === 1) return res.status(400).json({ error: "No valid fields to update" });
     const [updated] = await db.update(usersTable).set(update).where(eq(usersTable.id, req.user!.userId)).returning();
     if (body.profileImage !== undefined) cleanupReplacedOwnedMedia(user.profileImage, updated.profileImage, req.user!.userId);
-    const { password, ...safe } = updated as any;
+    const safe = toSelfUser(updated);
     return res.json({ user: safe });
   } catch (e) {
     logger.error({ err: e }, "me profile update error");
@@ -156,7 +160,7 @@ router.patch("/preferences", async (req: AuthRequest, res) => {
       .set(update)
       .where(eq(usersTable.id, req.user!.userId))
       .returning();
-    const { password, ...safe } = updated as any;
+    const safe = toSelfUser(updated);
     return res.json({ user: safe });
   } catch (e) {
     logger.error({ err: e }, "preferences update error");

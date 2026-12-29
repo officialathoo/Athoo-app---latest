@@ -147,7 +147,7 @@ jobs:
         working-directory: api-server
         run: |
           set -euo pipefail
-          for fixture in queue-lease-runtime session-join-runtime saved-address-concurrency-runtime financial-integrity-runtime admin-live-repair-runtime admin-analytics-runtime auth-privacy-runtime; do
+          for fixture in queue-lease-runtime session-join-runtime saved-address-concurrency-runtime financial-integrity-runtime admin-live-repair-runtime admin-analytics-runtime auth-privacy-runtime object-authorization-runtime; do
             output=$(mktemp --suffix=.cjs "$PWD/.phase-runtime-XXXXXX")
             trap 'rm -f "$output"' EXIT
             # The admin router includes invoice QR code loading via createRequire(import.meta.url).

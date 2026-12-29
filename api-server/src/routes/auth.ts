@@ -1,3 +1,4 @@
+import { toSelfUser as toSafeUser } from "../lib/selfUser";
 import { persistAdminNotification, publishAdminNotification } from "../lib/adminNotifications";
 import { cleanPhone, validPasswordLogin } from "../lib/authAdmission";
 import { adminMfaPolicy, matchAdminTotpStep } from "../lib/adminMfa";
@@ -93,11 +94,7 @@ function postgresErrorCode(error: unknown): string {
   return String(candidate?.cause?.code || candidate?.code || "");
 }
 
-function toSafeUser<T extends Record<string, any>>(user: T | null | undefined) {
-  if (!user) return null;
-  const { password, expoPushToken, adminFailedLoginCount, adminLockedUntil, adminTotpLastStep, commissionReminderStage, ...safeUser } = user;
-  return { ...safeUser, commissionRestricted: isCommissionRestricted(user) };
-}
+
 
 // Drizzle stores the OTP deadline as a UTC timestamp without time zone.
 const otpIsUnexpired = sql`${otpsTable.expiresAt} > (now() AT TIME ZONE 'UTC')`;

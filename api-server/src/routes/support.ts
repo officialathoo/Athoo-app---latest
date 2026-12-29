@@ -6,12 +6,31 @@ import { db } from "@workspace/db";
 import { bookingsTable, supportTicketsTable, ticketNotesTable, usersTable } from "@workspace/db/schema";
 import { and, desc, eq, or } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
+import { hasAdminPermission } from "../lib/adminPermissions";
 import { validateCleanOwnedUploadObjectPaths } from "../lib/verifiedUploads";
 // validateOwnedUploadObjectPaths is intentionally superseded by the clean-scan-aware validator above.
 import { createAdminNotification } from "../lib/adminNotifications";
 
 const router = Router();
 const VALID_PRIORITIES = new Set(["low", "normal", "high", "urgent"]);
+
+const publicTicketColumns = {
+  id: supportTicketsTable.id,
+  userId: supportTicketsTable.userId,
+  userName: supportTicketsTable.userName,
+  userPhone: supportTicketsTable.userPhone,
+  userRole: supportTicketsTable.userRole,
+  subject: supportTicketsTable.subject,
+  message: supportTicketsTable.message,
+  bookingId: supportTicketsTable.bookingId,
+  mediaUrls: supportTicketsTable.mediaUrls,
+  status: supportTicketsTable.status,
+  priority: supportTicketsTable.priority,
+  resolutionNote: supportTicketsTable.resolutionNote,
+  resolvedAt: supportTicketsTable.resolvedAt,
+  createdAt: supportTicketsTable.createdAt,
+  updatedAt: supportTicketsTable.updatedAt,
+};
 
 function generateId(): string {
   return crypto.randomUUID();
@@ -103,7 +122,7 @@ router.get("/", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user!.userId;
     const tickets = await db
-      .select()
+      .select(publicTicketColumns)
       .from(supportTicketsTable)
       .where(eq(supportTicketsTable.userId, userId))
       .orderBy(desc(supportTicketsTable.createdAt))
@@ -118,7 +137,7 @@ router.get("/my", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user!.userId;
     const tickets = await db
-      .select()
+      .select(publicTicketColumns)
       .from(supportTicketsTable)
       .where(eq(supportTicketsTable.userId, userId))
       .orderBy(desc(supportTicketsTable.createdAt))
@@ -133,20 +152,16 @@ router.get("/:id", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user!.userId;
     const ticketId = String(req.params.id);
-
-    const ticket = await db.query.supportTicketsTable.findFirst({
-      where: eq(supportTicketsTable.id, ticketId),
-    });
-
-    if (!ticket) {
-      res.status(404).json({ error: "Ticket not found" });
-      return;
+    const admin = req.user!.role === "admin";
+    if (admin && !hasAdminPermission(req.user!, "complaints.read")) {
+      return void res.status(403).json({ error: "Permission required: complaints.read" });
     }
 
-    if (req.user!.role !== "admin" && ticket.userId !== userId) {
-      res.status(403).json({ error: "Access denied" });
-      return;
-    }
+    const [ticket] = admin
+      ? await db.select().from(supportTicketsTable).where(eq(supportTicketsTable.id, ticketId)).limit(1)
+      : await db.select(publicTicketColumns).from(supportTicketsTable).where(eq(supportTicketsTable.id, ticketId)).limit(1);
+    if (!ticket) return void res.status(404).json({ error: "Ticket not found" });
+    if (!admin && ticket.userId !== userId) return void res.status(403).json({ error: "Access denied" });
 
     const notes = await db
       .select()
