@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { usePermissions } from "@/hooks/usePermissions";
+import { QueueDeadLettersPanel } from "@/components/admin/QueueDeadLettersPanel";
 import type { PlatformSettings } from "@/lib/types";
 import {
   Save, Loader2, CheckCircle, AlertCircle, Globe,
@@ -782,6 +783,8 @@ export function SettingsPage() {
             <IntegrationCard label="Cache" item={integrationStatus.integrations.cache} icon={Globe} />
           </div>
         )}
+
+        {hasPermission("settings.read") && <QueueDeadLettersPanel canReplay={canWrite && isSuperAdmin()} />}
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-3 rounded-xl bg-slate-50 border border-slate-200 p-4">
           <button
