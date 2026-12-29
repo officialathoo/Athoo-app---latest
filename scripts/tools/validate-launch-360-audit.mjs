@@ -217,7 +217,8 @@ requireText("api-server/src/routes/authSelectedRecovery.ts", [
   ["Evolution WhatsApp reset delivery", "evolution_whatsapp"],
   ["email reset delivery", "deliveryChannels: selectedContact === \"email\""],
   ["opaque challenge token", "password_reset_challenge"],
-  ["production code hidden", "...(isDev && user ? { code"],
+  ["production code hidden and no undelivered dev code during cooldown", "...(isDev && user && otpId ? { code"],
+  ["opaque reset challenge", "userId: sealResetChallenge(challengeOtpId)"],
 ]);
 
 requireText("api-server/src/lib/otpDelivery.ts", [
