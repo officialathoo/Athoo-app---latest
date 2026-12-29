@@ -137,10 +137,14 @@ $env:CONNECTED_PROVIDER_PASSWORD="<test-password>"
 $env:CONNECTED_ADMIN_IDENTIFIER="<test-admin>"
 $env:CONNECTED_ADMIN_PASSWORD="<test-password>"
 $env:CONNECTED_OTP_TEST_PHONE="<controlled-registered-phone>"
+# Only set this to a fresh code actually received through the configured provider.
+$env:CONNECTED_OTP_TEST_CODE="<received-four-digit-code>"
 $env:CONNECTED_EMAIL_TEST_TO="<controlled-email>"
 $env:CONNECTED_STRICT="true"
 pnpm runtime:verify:connected
 ```
+
+The OTP proof requires a dedicated controlled account. Without a code, the verifier requests an OTP and records admission as unverified delivery (strict mode fails). Once the code arrives, rerun with the fresh code before expiry; this consumes it and may replace existing sessions on that test account. Never put the code in source control, a report or a public log. Remove the environment value immediately after use. No production proof is implied by a public `success: true` admission response.
 
 This verifies:
 

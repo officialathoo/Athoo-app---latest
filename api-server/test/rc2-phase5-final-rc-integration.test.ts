@@ -64,7 +64,7 @@ test("connected verification proves release identity, storage, malware scanning,
   assert.match(verifier, /deepChecks\.otpDelivery\?\.configured/);
   assert.match(verifier, /phoneRegistrationConfigured/);
   assert.match(verifier, /CONNECTED_OTP_TEST_PHONE/);
-  assert.match(verifier, /Production OTP response exposed the verification code/);
+  assert.match(read("scripts/tools/connected-otp-proof.mjs"), /Production OTP response exposed the verification code/);
   assert.match(verifier, /api: redact\(apiRelease\)/);
   assert.match(verifier, /admin: redact\(adminRelease\)/);
 });

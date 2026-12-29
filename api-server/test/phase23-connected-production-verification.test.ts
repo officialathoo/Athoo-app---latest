@@ -48,11 +48,12 @@ test("strict connected verifier checks API, admin, Neon-backed infrastructure an
     "safe EICAR antivirus test signature",
     "map provider connectivity",
     "email transport verification",
-    "authentication OTP delivery",
     "provider broadcast eligibility",
     "Configured cache is not safe",
     "Durable queue worker is not running",
   ]) assert.match(verifier, new RegExp(required.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(verifier, /verifyConnectedPhoneOtp/);
+  assert.match(read("scripts/tools/connected-otp-proof.mjs"), /authentication OTP delivery proof/);
   assert.match(verifier, /schemaVersion: 4/);
   assert.match(verifier, /release-evidence/);
 });
