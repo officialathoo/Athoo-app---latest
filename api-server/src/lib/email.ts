@@ -1,3 +1,4 @@
+import { discardUpstreamBody, readBoundedUpstreamText } from "./outboundHttp.ts";
 import nodemailer from "nodemailer";
 import SMTPPool from "nodemailer/lib/smtp-pool";
 import SMTPTransport from "nodemailer/lib/smtp-transport";
@@ -258,7 +259,7 @@ async function sendHttpJsonEmail(args: SendEmailArgs): Promise<SendEmailResult> 
       headers,
       body: JSON.stringify(payload),
     }, config.timeoutMs);
-    const text = await response.text();
+    const text = await readBoundedUpstreamText(response);
     if (!response.ok) {
       const authRejection = response.status === 401 || response.status === 403
         ? getHttpAuthRejection(text)
@@ -313,6 +314,7 @@ export async function verifyEmailTransport(): Promise<{ ok: boolean; configured:
           authPrefixEnv: "EMAIL_HTTP_AUTH_PREFIX",
         }),
       }, config.timeoutMs);
+      await discardUpstreamBody(response);
       return response.ok
         ? { ok: true, configured: true, provider }
         : { ok: false, configured: true, provider, error: `HTTP email healthcheck returned ${response.status}` };

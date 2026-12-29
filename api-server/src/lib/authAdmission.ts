@@ -1,4 +1,4 @@
-import type { Options } from "express-rate-limit";
+import { ipKeyGenerator, type Options } from "express-rate-limit";
 
 // Keep quota normalization aligned with the identity lookup. Never use arbitrary
 // identifiers as unbounded quota material, or trust caller-supplied device IDs.
@@ -15,6 +15,12 @@ export function canonicalAuthIdentity(value: unknown): string {
   if (typeof value !== "string" || value.length > 320) return "";
   const trimmed = value.trim().toLowerCase();
   return trimmed.includes("@") ? trimmed : cleanPhone(trimmed) || trimmed;
+}
+
+export function authIdentityQuotaKey(prefix: string, identity: string, ip: string): string {
+  const cleanIdentity = identity.trim().toLowerCase();
+  if (cleanIdentity) return `${prefix}:${cleanIdentity}`;
+  return `${prefix}:ip:${ipKeyGenerator(ip)}`;
 }
 
 export function validPasswordLogin(body: unknown): body is { identifier: string; password: string; role?: string; mfaCode?: unknown } {

@@ -1,3 +1,4 @@
+import { discardUpstreamBody, MAP_JSON_MAX_BYTES, readBoundedUpstreamJson } from "../../lib/outboundHttp.ts";
 import type { GeoResult, MapOperationProvider, SearchRequest } from "../types.ts";
 import { baseUrl, fetchWithTimeout, precisionFromText, validCoordinate } from "../utils.ts";
 
@@ -92,8 +93,8 @@ async function search(request: SearchRequest): Promise<GeoResult[]> {
   const response = await fetchWithTimeout(url.toString(), {
     headers: { "User-Agent": "AthooApp/1.0", Accept: "application/json" },
   });
-  if (!response.ok) return [];
-  const data = (await response.json()) as PhotonResponse;
+  if (!response.ok) { await discardUpstreamBody(response); return []; }
+  const data = (await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES)) as PhotonResponse;
   return Array.isArray(data.features)
     ? data.features.map(toResult).filter((result): result is GeoResult => Boolean(result))
     : [];
@@ -108,8 +109,8 @@ async function reverse({ lat, lng }: { lat: number; lng: number }): Promise<stri
   const response = await fetchWithTimeout(url.toString(), {
     headers: { "User-Agent": "AthooApp/1.0", Accept: "application/json" },
   });
-  if (!response.ok) return null;
-  const data = (await response.json()) as PhotonResponse;
+  if (!response.ok) { await discardUpstreamBody(response); return null; }
+  const data = (await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES)) as PhotonResponse;
   if (!Array.isArray(data.features) || data.features.length === 0) return null;
   const sorted = [...data.features].sort(
     (a, b) => (TYPE_RANK[a.properties.type || ""] ?? 10) - (TYPE_RANK[b.properties.type || ""] ?? 10),

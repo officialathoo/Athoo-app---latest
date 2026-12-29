@@ -1,3 +1,4 @@
+import { discardUpstreamBody, MAP_JSON_MAX_BYTES, readBoundedUpstreamJson } from "../../lib/outboundHttp.ts";
 import type { GeoResult, MapOperationProvider, SearchRequest } from "../types.ts";
 import { baseUrl, fetchWithTimeout, precisionFromText, validCoordinate } from "../utils.ts";
 
@@ -94,8 +95,8 @@ async function search(request: SearchRequest): Promise<GeoResult[]> {
     url.searchParams.set("viewbox", `${request.bias.lng - delta},${request.bias.lat + delta},${request.bias.lng + delta},${request.bias.lat - delta}`);
   }
   const response = await fetchWithTimeout(url.toString(), { headers: headers() });
-  if (!response.ok) return [];
-  const data = await response.json();
+  if (!response.ok) { await discardUpstreamBody(response); return []; }
+  const data = await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES);
   return Array.isArray(data)
     ? (data as NominatimItem[]).map(toResult).filter((result): result is GeoResult => Boolean(result))
     : [];
@@ -111,8 +112,8 @@ async function reverse({ lat, lng }: { lat: number; lng: number }): Promise<stri
   url.searchParams.set("zoom", "18");
   url.searchParams.set("accept-language", String(process.env.MAP_LANGUAGE || "en"));
   const response = await fetchWithTimeout(url.toString(), { headers: headers() });
-  if (!response.ok) return null;
-  const item = (await response.json()) as NominatimItem;
+  if (!response.ok) { await discardUpstreamBody(response); return null; }
+  const item = (await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES)) as NominatimItem;
   const address = item.address || {};
   if (address.road || address.neighbourhood || address.suburb || item.name) return cleanLabel(item);
   return item.display_name ? item.display_name.split(",").slice(0, 4).join(",").trim() : null;

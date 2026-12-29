@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 import rateLimit from "express-rate-limit";
-import { AUTH_ADMISSION_PATHS, authAdmissionOptions, canonicalAuthIdentity, validPasswordLogin } from "../src/lib/authAdmission.ts";
+import { AUTH_ADMISSION_PATHS, authAdmissionOptions, authIdentityQuotaKey, canonicalAuthIdentity, validPasswordLogin } from "../src/lib/authAdmission.ts";
 import { matchedRouteLabel, recordRequest, runtimeMetricsSnapshot } from "../src/lib/runtimeMetrics.ts";
 import { rememberVisibleImages } from "../../athoo-app/utils/visibleImageIds.ts";
 import { optimizeCloudinaryThumbnail } from "../../athoo-app/utils/thumbnailUrl.ts";
@@ -86,4 +86,13 @@ test("avatar optimization does not modify signed, private, or untrusted image UR
   for (const url of ["/objects/private/profile.jpg", image + "?token=secret", "https://example.invalid/res.cloudinary.com/athoo/image/upload/v123/profile.jpg", "https://res.cloudinary.com/athoo/image/upload/s--signature--/v123/profile.jpg", "https://res.cloudinary.com/athoo/image/upload/f_auto/v123/profile.jpg"]) {
     assert.equal(optimizeCloudinaryThumbnail(url, 192), url);
   }
+});
+
+test("endpoint admission fallback groups rotating IPv6 addresses and preserves identity quotas", () => {
+  const key = (ip: string, identity = "") => authIdentityQuotaKey("verify-otp", identity, ip);
+  assert.equal(key("2001:db8:1:2200::1"), key("2001:db8:1:22ff::999"));
+  assert.notEqual(key("2001:db8:1:2200::1"), key("2001:db8:1:2300::1"));
+  assert.equal(key("::ffff:192.0.2.1"), key("192.0.2.1"));
+  assert.equal(key("192.0.2.1", " USER@EXAMPLE.TEST "), key("192.0.2.2", "user@example.test"));
+  assert.notEqual(key("192.0.2.1", "a@example.test"), key("192.0.2.1", "b@example.test"));
 });

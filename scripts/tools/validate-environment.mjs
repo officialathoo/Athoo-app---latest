@@ -481,6 +481,9 @@ for (const key of ["PUSH_HTTP_HEADERS_JSON", "PUSH_HTTP_MESSAGE_TEMPLATE_JSON", 
   const raw = values.get(key);
   if (raw) { try { JSON.parse(raw); } catch { errors.push(`${key} must contain valid JSON`); } }
 }
+validateBoundedInteger("MAP_JSON_MAX_BYTES", 8388608, 65536, 16777216);
+validateBoundedInteger("PROVIDER_JSON_MAX_BYTES", 2097152, 65536, 16777216);
+validateBoundedInteger("MAP_TILE_MAX_BYTES", 2097152, 65536, 16777216);
 validateBoundedInteger("PUSH_TIMEOUT_MS", 10000, 1000, 60000);
 validateBoundedInteger("PUSH_RECEIPT_TIMEOUT_MS", 10000, 1000, 60000);
 validateBoundedInteger("PUSH_RECEIPT_DELAY_MS", 20000, 5000, 300000);

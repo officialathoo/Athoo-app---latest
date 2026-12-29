@@ -1,3 +1,4 @@
+import { discardUpstreamBody, MAP_JSON_MAX_BYTES, readBoundedUpstreamJson } from "../../lib/outboundHttp.ts";
 import type { DirectionsResult, GeoResult, MapOperationProvider, SearchRequest } from "../types.ts";
 import { baseUrl, envBool, fetchWithTimeout, precisionFromText, validCoordinate } from "../utils.ts";
 
@@ -91,8 +92,8 @@ async function search(request: SearchRequest): Promise<GeoResult[]> {
     `${baseUrl("MAPBOX_GEOCODING_BASE_URL", "https://api.mapbox.com/search/geocode/v6")}/forward?${params.toString()}`,
     { headers: { Accept: "application/geo+json,application/json" } },
   );
-  if (!response.ok) return [];
-  const data = (await response.json()) as MapboxGeocodingResponse;
+  if (!response.ok) { await discardUpstreamBody(response); return []; }
+  const data = (await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES)) as MapboxGeocodingResponse;
   return Array.isArray(data.features)
     ? data.features.map(toResult).filter((result): result is GeoResult => Boolean(result))
     : [];
@@ -113,8 +114,8 @@ async function reverse({ lat, lng }: { lat: number; lng: number }): Promise<stri
     `${baseUrl("MAPBOX_GEOCODING_BASE_URL", "https://api.mapbox.com/search/geocode/v6")}/reverse?${params.toString()}`,
     { headers: { Accept: "application/geo+json,application/json" } },
   );
-  if (!response.ok) return null;
-  const data = (await response.json()) as MapboxGeocodingResponse;
+  if (!response.ok) { await discardUpstreamBody(response); return null; }
+  const data = (await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES)) as MapboxGeocodingResponse;
   const first = Array.isArray(data.features) ? data.features.map(toResult).find(Boolean) : null;
   return first?.label || null;
 }
@@ -134,8 +135,8 @@ async function directions(request: {
     `${baseUrl("MAPBOX_DIRECTIONS_BASE_URL", "https://api.mapbox.com/directions/v5")}/${profile}/${coordinates}?${params.toString()}`,
     { headers: { Accept: "application/json" } },
   );
-  if (!response.ok) return null;
-  const data = (await response.json()) as MapboxDirectionsResponse;
+  if (!response.ok) { await discardUpstreamBody(response); return null; }
+  const data = (await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES)) as MapboxDirectionsResponse;
   const route = data.routes?.[0];
   const coordinatesList = route?.geometry?.coordinates || [];
   if (!route || !Array.isArray(coordinatesList) || coordinatesList.length < 2) return null;

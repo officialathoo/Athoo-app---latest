@@ -1,3 +1,4 @@
+import { discardUpstreamBody, MAP_JSON_MAX_BYTES, readBoundedUpstreamJson } from "../../lib/outboundHttp.ts";
 import type { DirectionsResult, MapOperationProvider } from "../types.ts";
 import { baseUrl, fetchWithTimeout, validCoordinate } from "../utils.ts";
 
@@ -24,8 +25,8 @@ async function directions(request: {
   const response = await fetchWithTimeout(url, {
     headers: { "User-Agent": String(process.env.MAP_USER_AGENT || "AthooApp/1.0 (+https://athoo.pk)") },
   });
-  if (!response.ok) return null;
-  const data = (await response.json()) as OsrmResponse;
+  if (!response.ok) { await discardUpstreamBody(response); return null; }
+  const data = (await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES)) as OsrmResponse;
   const route = data.code === "Ok" ? data.routes?.[0] : undefined;
   const coordinates = route?.geometry?.coordinates || [];
   if (!route || coordinates.length < 2) return null;

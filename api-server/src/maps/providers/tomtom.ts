@@ -1,3 +1,4 @@
+import { discardUpstreamBody, MAP_JSON_MAX_BYTES, readBoundedUpstreamJson } from "../../lib/outboundHttp.ts";
 import type { DirectionsResult, GeoResult, MapOperationProvider, SearchRequest } from "../types.ts";
 import { baseUrl, envBool, fetchWithTimeout, precisionFromText, validCoordinate } from "../utils.ts";
 
@@ -123,8 +124,8 @@ async function search(request: SearchRequest): Promise<GeoResult[]> {
     url.searchParams.set("lon", String(request.bias.lng));
   }
   const response = await fetchWithTimeout(url.toString(), { headers: { Accept: "application/json" } });
-  if (!response.ok) return [];
-  const data = (await response.json()) as TomTomSearchResponse;
+  if (!response.ok) { await discardUpstreamBody(response); return []; }
+  const data = (await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES)) as TomTomSearchResponse;
   return Array.isArray(data.results)
     ? data.results.map(toResult).filter((result): result is GeoResult => Boolean(result))
     : [];
@@ -139,8 +140,8 @@ async function reverse({ lat, lng }: { lat: number; lng: number }): Promise<stri
   url.searchParams.set("returnSpeedLimit", "false");
   url.searchParams.set("allowFreeformNewline", "false");
   const response = await fetchWithTimeout(url.toString(), { headers: { Accept: "application/json" } });
-  if (!response.ok) return null;
-  const data = (await response.json()) as TomTomReverseResponse;
+  if (!response.ok) { await discardUpstreamBody(response); return null; }
+  const data = (await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES)) as TomTomReverseResponse;
   const address = data.addresses?.[0]?.address;
   if (!address) return null;
   const label = buildAddressLabel(address);
@@ -165,8 +166,8 @@ async function directions(request: {
   url.searchParams.set("instructionsType", "none");
   url.searchParams.set("language", language());
   const response = await fetchWithTimeout(url.toString(), { headers: { Accept: "application/json" } });
-  if (!response.ok) return null;
-  const data = (await response.json()) as TomTomRouteResponse;
+  if (!response.ok) { await discardUpstreamBody(response); return null; }
+  const data = (await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES)) as TomTomRouteResponse;
   const route = data.routes?.[0];
   if (!route) return null;
   const polyline = (route.legs || [])

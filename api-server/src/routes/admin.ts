@@ -1,3 +1,4 @@
+import { discardUpstreamBody } from "../lib/outboundHttp.ts";
 import { parseAdminReportRange } from "../domain/adminReportRange";
 import { createHash } from "node:crypto";
 import { invoiceVerificationPayload } from "../lib/invoiceVerification";
@@ -1500,6 +1501,7 @@ router.post("/settings/maps/test", requirePermission("settings.write"), async (r
           8_000,
         );
         const contentType = String(upstream.headers.get("content-type") || "").toLowerCase();
+        await discardUpstreamBody(upstream);
         result.tile = {
           ok: upstream.ok && contentType.startsWith("image/"),
           skipped: false,

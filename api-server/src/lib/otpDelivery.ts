@@ -1,3 +1,4 @@
+import { discardUpstreamBody } from "./outboundHttp.ts";
 import { deliverEmailNow } from "./emailDelivery";
 import { getRuntimeEmailConfigurationStatus } from "./email";
 import { logger } from "./logger";
@@ -288,6 +289,7 @@ async function sendEvolutionWhatsApp(args: AuthenticationOtpDeliveryArgs): Promi
         signal: controller.signal,
       },
     );
+    await discardUpstreamBody(response);
     if (!response.ok) {
       logger.warn(
         { status: response.status, otpId: args.otpId },
@@ -347,6 +349,7 @@ async function sendWhatsApp(args: AuthenticationOtpDeliveryArgs): Promise<OtpCha
       redirect: "error",
       signal: controller.signal,
     });
+    await discardUpstreamBody(response);
     if (!response.ok) {
       logger.warn({ status: response.status, otpId: args.otpId }, "WhatsApp OTP provider rejected delivery");
       return { channel: "whatsapp_cloud", configured: true, attempted: true, ok: false, errorCode: `WHATSAPP_HTTP_${response.status}` };
@@ -436,6 +439,7 @@ async function sendHttpSms(args: AuthenticationOtpDeliveryArgs): Promise<OtpChan
       redirect: "error",
       signal: controller.signal,
     });
+    await discardUpstreamBody(response);
     if (!response.ok) {
       logger.warn({ status: response.status, otpId: args.otpId }, "SMS OTP provider rejected delivery");
       return { channel: "http_sms", configured: true, attempted: true, ok: false, errorCode: `SMS_HTTP_${response.status}` };

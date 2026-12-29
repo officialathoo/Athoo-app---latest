@@ -1,3 +1,4 @@
+import { readBoundedUpstreamText } from "./outboundHttp.ts";
 import { db } from "@workspace/db";
 import { pushTokensTable, usersTable } from "@workspace/db/schema";
 import { eq, inArray } from "drizzle-orm";
@@ -272,7 +273,7 @@ async function sendExpoBatch(messages: PushMessage[]): Promise<PushBatchResult> 
         redirect: "error",
         signal: controller.signal,
       });
-      const text = await response.text();
+      const text = await readBoundedUpstreamText(response);
       if (!response.ok) {
         lastError = `expo_http_${response.status}`;
         logger.warn({ status: response.status, attempt }, "expo push rejected by provider");
@@ -406,7 +407,7 @@ async function sendHttpPushBatch(messages: PushMessage[]): Promise<PushBatchResu
         headers,
         body: JSON.stringify(body),
       }, config.timeoutMs);
-      const text = await response.text();
+      const text = await readBoundedUpstreamText(response);
       if (!response.ok) {
         logger.warn({ status: response.status, attempt, provider: "http_json" }, "HTTP push provider rejected delivery");
         if (attempt < maxAttempts && isTransientExpoStatus(response.status)) {
@@ -476,7 +477,7 @@ async function fetchExpoReceipts(tickets: PushTicketToken[]): Promise<{ invalidT
       redirect: "error",
       signal: controller.signal,
     });
-    const text = await response.text();
+    const text = await readBoundedUpstreamText(response);
     if (!response.ok) {
       throw new Error(`expo_receipt_http_${response.status}:${text.slice(0, 250)}`);
     }

@@ -14,7 +14,7 @@ import { requestTrace } from "./lib/requestTrace";
 import { getPlatformSettings } from "./lib/admin";
 import { queueStats } from "./lib/queue";
 import { beginRequest, recordRequest, matchedRouteLabel } from "./lib/runtimeMetrics";
-import { AUTH_ADMISSION_PATHS, authAdmissionOptions, canonicalAuthIdentity } from "./lib/authAdmission";
+import { AUTH_ADMISSION_PATHS, authAdmissionOptions, authIdentityQuotaKey, canonicalAuthIdentity } from "./lib/authAdmission";
 import { getRuntimeEmailConfigurationStatus } from "./lib/email";
 import { getMapConfigurationStatus } from "./lib/mapConfiguration";
 import { getRuntimeMapOverrides } from "./lib/mapRuntime";
@@ -285,9 +285,7 @@ function requestIp(req: Request): string {
 }
 
 function authKey(prefix: string, identity: string, req: Request): string {
-  const cleanIdentity = identity.trim().toLowerCase();
-  if (cleanIdentity) return `${prefix}:${cleanIdentity}`;
-  return `${prefix}:ip:${requestIp(req)}`;
+  return authIdentityQuotaKey(prefix, identity, requestIp(req));
 }
 
 function sensitiveAccountKey(prefix: string, req: Request): string {

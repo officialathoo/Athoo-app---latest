@@ -5,6 +5,7 @@
  * resolved through the map provider registry and deployment configuration.
  */
 
+import { discardUpstreamBody, readBoundedUpstreamBody, upstreamResponseBudget, UpstreamBodyLimitError } from "../lib/outboundHttp.ts";
 import { Router, type Response } from "express";
 import { db } from "@workspace/db";
 import { usersTable } from "@workspace/db/schema";
@@ -34,7 +35,7 @@ const MAP_TILE_CDN_CACHE_SECONDS = Math.max(
   MAP_TILE_BROWSER_CACHE_SECONDS,
   Number(process.env.MAP_TILE_CDN_CACHE_SECONDS || 604_800),
 );
-const MAP_TILE_MAX_BYTES = Math.max(64 * 1024, Number(process.env.MAP_TILE_MAX_BYTES || 2 * 1024 * 1024));
+const MAP_TILE_MAX_BYTES = upstreamResponseBudget(process.env.MAP_TILE_MAX_BYTES, 2 * 1024 * 1024);
 const configuredMapTileMaxZoom = Number(process.env.MAP_TILE_MAX_ZOOM || 20);
 const MAP_TILE_MAX_ZOOM = Number.isFinite(configuredMapTileMaxZoom)
   ? Math.max(1, Math.min(22, Math.trunc(configuredMapTileMaxZoom)))
@@ -216,16 +217,21 @@ router.get("/tiles/:z/:x/:y.png", async (req, res) => {
       const contentType = String(upstream.headers.get("content-type") || "").toLowerCase();
       if (!upstream.ok || !contentType.startsWith("image/")) {
         failures.push({ candidateId: candidate.id, status: upstream.status, contentType, reason: "upstream rejected tile" });
+        await discardUpstreamBody(upstream);
         continue;
       }
 
-      const body = Buffer.from(await upstream.arrayBuffer());
-      if (!body.length) {
-        failures.push({ candidateId: candidate.id, status: upstream.status, contentType, reason: "empty tile" });
+      let body: Buffer;
+      try {
+        const bytes = await readBoundedUpstreamBody(upstream, MAP_TILE_MAX_BYTES);
+        body = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      } catch (error) {
+        failures.push({ candidateId: candidate.id, status: upstream.status, contentType,
+          reason: error instanceof UpstreamBodyLimitError ? "tile exceeded size limit" : "tile response interrupted" });
         continue;
       }
-      if (body.length > MAP_TILE_MAX_BYTES) {
-        failures.push({ candidateId: candidate.id, status: upstream.status, contentType, reason: "tile exceeded size limit" });
+      if (!body.length) {
+        failures.push({ candidateId: candidate.id, status: upstream.status, contentType, reason: "empty tile" });
         continue;
       }
 
