@@ -30,12 +30,12 @@ const dashboardDestinationPermissions: Record<string, string> = {
   "/providers": "users.read",
   "/bookings": "operations.read",
   "/negotiations": "operations.read",
-  "/verification": "verification.write",
-  "/complaints": "complaints.write",
-  "/promotions": "promotions.write",
+  "/verification": "verification.read",
+  "/complaints": "complaints.read",
+  "/promotions": "promotions.read",
   "/finance": "finance.read",
-  "/withdrawals": "finance.write",
-  "/refunds": "finance.write",
+  "/withdrawals": "finance.read",
+  "/refunds": "finance.read",
   "/settings": "settings.read",
 };
 
@@ -49,7 +49,8 @@ function dateRange(days: number) {
 export function DashboardPage() {
   const [trendDays, setTrendDays] = useState<7 | 30>(7);
   const { hasPermission } = usePermissions();
-  const canViewReports = hasPermission("reports.read");
+  const canViewFinance = hasPermission("finance.read");
+  const canViewReports = hasPermission("reports.read") && canViewFinance;
   const canViewAudit = hasPermission("audit.read");
   const dashboardLink = (path: string) => {
     const permission = dashboardDestinationPermissions[path.split("?")[0]];
@@ -134,29 +135,29 @@ export function DashboardPage() {
 
       {/* Primary stats */}
       <div className="grid grid-cols-1 min-[380px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
-        <StatCard label="Total Users" value={d.users} icon={Users} iconColor="text-blue-600" iconBg="bg-blue-50" to={dashboardLink("/users?view=all")} testId="admin-stat-users" />
-        <StatCard label="Providers" value={d.providers} icon={UserCog} iconColor="text-orange-600" iconBg="bg-orange-50" to={dashboardLink("/providers")} />
-        <StatCard label="Available Providers" value={d.onlineProviders} icon={Zap} iconColor="text-emerald-600" iconBg="bg-emerald-50" to={dashboardLink("/providers?status=available")} />
-        <StatCard label="Customers" value={d.customers} icon={Users} iconColor="text-sky-600" iconBg="bg-sky-50" to={dashboardLink("/users")} />
-        <StatCard label="Active Jobs" value={d.activeBookings} icon={Activity} iconColor="text-purple-600" iconBg="bg-purple-50" to={dashboardLink("/bookings?status=active")} testId="admin-stat-active-jobs" />
-        <StatCard label="Pending Bookings" value={d.pendingBookings} icon={Clock} iconColor="text-amber-600" iconBg="bg-amber-50" to={dashboardLink("/bookings?status=pending")} />
-        <StatCard label="Completed Jobs" value={d.completedBookings} icon={CheckCircle} iconColor="text-emerald-600" iconBg="bg-emerald-50" to={dashboardLink("/bookings?status=completed")} />
-        <StatCard label="Cancelled" value={d.cancelledBookings ?? 0} icon={XCircle} iconColor="text-red-500" iconBg="bg-red-50" to={dashboardLink("/bookings?status=cancelled")} />
-        <StatCard label="Blocked Providers" value={d.blockedProviders} icon={AlertCircle} iconColor="text-red-600" iconBg="bg-red-50" to={dashboardLink("/providers?status=blocked")} />
-        <StatCard label="Pending Verification" value={d.pendingVerification} icon={ShieldCheck} iconColor="text-indigo-600" iconBg="bg-indigo-50" to={dashboardLink("/verification?status=pending")} />
-        <StatCard label="Unresolved Complaints" value={d.openSupportTickets ?? 0} icon={MessageSquareWarning} iconColor="text-rose-600" iconBg="bg-rose-50" to={dashboardLink("/complaints?status=unresolved")} />
-        <StatCard label="Active Promos" value={d.activePromotions ?? 0} icon={Tag} iconColor="text-violet-600" iconBg="bg-violet-50" to={dashboardLink("/promotions?status=active")} />
-        <StatCard label="Verified Providers" value={d.approvedVerification} icon={ShieldCheck} iconColor="text-green-600" iconBg="bg-green-50" to={dashboardLink("/verification?status=approved")} />
+        {dashboardLink("/users?view=all") && <StatCard label="Total Users" value={d.users} icon={Users} iconColor="text-blue-600" iconBg="bg-blue-50" to={dashboardLink("/users?view=all")} testId="admin-stat-users" />}
+        {dashboardLink("/providers") && <StatCard label="Providers" value={d.providers} icon={UserCog} iconColor="text-orange-600" iconBg="bg-orange-50" to={dashboardLink("/providers")} />}
+        {dashboardLink("/providers?status=available") && <StatCard label="Available Providers" value={d.onlineProviders} icon={Zap} iconColor="text-emerald-600" iconBg="bg-emerald-50" to={dashboardLink("/providers?status=available")} />}
+        {dashboardLink("/users") && <StatCard label="Customers" value={d.customers} icon={Users} iconColor="text-sky-600" iconBg="bg-sky-50" to={dashboardLink("/users")} />}
+        {dashboardLink("/bookings?status=active") && <StatCard label="Active Jobs" value={d.activeBookings} icon={Activity} iconColor="text-purple-600" iconBg="bg-purple-50" to={dashboardLink("/bookings?status=active")} testId="admin-stat-active-jobs" />}
+        {dashboardLink("/bookings?status=pending") && <StatCard label="Pending Bookings" value={d.pendingBookings} icon={Clock} iconColor="text-amber-600" iconBg="bg-amber-50" to={dashboardLink("/bookings?status=pending")} />}
+        {dashboardLink("/bookings?status=completed") && <StatCard label="Completed Jobs" value={d.completedBookings} icon={CheckCircle} iconColor="text-emerald-600" iconBg="bg-emerald-50" to={dashboardLink("/bookings?status=completed")} />}
+        {dashboardLink("/bookings?status=cancelled") && <StatCard label="Cancelled" value={d.cancelledBookings ?? 0} icon={XCircle} iconColor="text-red-500" iconBg="bg-red-50" to={dashboardLink("/bookings?status=cancelled")} />}
+        {dashboardLink("/providers?status=blocked") && <StatCard label="Blocked Providers" value={d.blockedProviders} icon={AlertCircle} iconColor="text-red-600" iconBg="bg-red-50" to={dashboardLink("/providers?status=blocked")} />}
+        {dashboardLink("/verification?status=pending") && <StatCard label="Pending Verification" value={d.pendingVerification} icon={ShieldCheck} iconColor="text-indigo-600" iconBg="bg-indigo-50" to={dashboardLink("/verification?status=pending")} />}
+        {dashboardLink("/complaints?status=unresolved") && <StatCard label="Unresolved Complaints" value={d.openSupportTickets ?? 0} icon={MessageSquareWarning} iconColor="text-rose-600" iconBg="bg-rose-50" to={dashboardLink("/complaints?status=unresolved")} />}
+        {dashboardLink("/promotions?status=active") && <StatCard label="Active Promos" value={d.activePromotions ?? 0} icon={Tag} iconColor="text-violet-600" iconBg="bg-violet-50" to={dashboardLink("/promotions?status=active")} />}
+        {dashboardLink("/verification?status=approved") && <StatCard label="Verified Providers" value={d.approvedVerification} icon={ShieldCheck} iconColor="text-green-600" iconBg="bg-green-50" to={dashboardLink("/verification?status=approved")} />}
       </div>
 
       {/* Revenue row */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <StatCard label="Completed Job Value" value={currency(d.completedJobValue)} icon={TrendingUp} iconColor="text-green-600" iconBg="bg-green-50" to={dashboardLink("/finance")} testId="admin-stat-revenue" />
-        <StatCard label="Athoo Commission Earned" value={currency(d.earnedCommission)} icon={Wallet} iconColor="text-blue-600" iconBg="bg-blue-50" to={dashboardLink("/finance")} />
-        <StatCard label="Pending Commission (Dues)" value={currency(d.pendingCommission)} icon={Clock} iconColor="text-amber-600" iconBg="bg-amber-50" to={dashboardLink("/finance?section=dues")} />
-      </div>
+      {canViewFinance && <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {dashboardLink("/finance") && <StatCard label="Completed Job Value" value={currency(d.completedJobValue)} icon={TrendingUp} iconColor="text-green-600" iconBg="bg-green-50" to={dashboardLink("/finance")} testId="admin-stat-revenue" />}
+        {dashboardLink("/finance") && <StatCard label="Athoo Commission Earned" value={currency(d.earnedCommission)} icon={Wallet} iconColor="text-blue-600" iconBg="bg-blue-50" to={dashboardLink("/finance")} />}
+        {dashboardLink("/finance?section=dues") && <StatCard label="Pending Commission (Dues)" value={currency(d.pendingCommission)} icon={Clock} iconColor="text-amber-600" iconBg="bg-amber-50" to={dashboardLink("/finance?section=dues")} />}
+      </div>}
 
-      {d.alerts.length > 0 && (
+      {d.alerts.some(alert => dashboardLink(alert.to)) && (
         <section className="rounded-2xl border border-amber-200 bg-amber-50 p-5" aria-labelledby="operations-alerts-title" data-testid="admin-operations-alerts">
           <div className="flex items-start justify-between gap-4">
             <div>
@@ -166,7 +167,7 @@ export function DashboardPage() {
             <AlertCircle className="text-amber-700" size={20} />
           </div>
           <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {d.alerts.map((alert) => {
+            {d.alerts.filter(alert => dashboardLink(alert.to)).map((alert) => {
               const to = dashboardLink(alert.to);
               const content = (
                 <>
@@ -184,7 +185,7 @@ export function DashboardPage() {
       )}
 
       {/* Revenue trend chart */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+      {canViewFinance && <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
         <div className="flex items-center justify-between mb-5">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">Revenue & Commission Trend</h3>
@@ -241,11 +242,11 @@ export function DashboardPage() {
             </AreaChart>
           </ResponsiveContainer>
         )}
-      </div>
+      </div>}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Booking Pipeline */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+        {hasPermission("bookings.read") && <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
           <h3 className="text-sm font-semibold text-slate-800 mb-4">Booking Pipeline</h3>
           <div className="space-y-3">
             {[
@@ -272,7 +273,7 @@ export function DashboardPage() {
           {dashboardLink("/bookings") && (<Link to="/bookings" className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-700 mt-4 font-medium">
             View all bookings <ArrowRight size={12} />
           </Link>)}
-        </div>
+        </div>}
 
         {/* Recent Admin Activity */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
@@ -320,7 +321,7 @@ export function DashboardPage() {
       </div>
 
       {/* Platform Config Quick View */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+      {hasPermission("settings.read") && <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
         <div className="flex items-center justify-between mb-4">
           <h3 className="text-sm font-semibold text-slate-800">Platform Configuration</h3>
           {dashboardLink("/settings") && (<Link to="/settings" className="text-xs text-blue-600 hover:text-blue-700 font-medium flex items-center gap-1">
@@ -332,9 +333,9 @@ export function DashboardPage() {
             ["Commission Rate", `${d.settings?.commissionRate ?? 0}%`],
             ["Due Limit", currency(d.settings?.defaultCommissionLimit)],
             ["Visit Charge", currency((d.settings as any)?.defaultVisitCharge ?? 200)],
-            ["Verified Providers", String(d.approvedVerification)],
-            ["Active Promos", String(d.activePromotions ?? 0)],
-            ["Open Tickets", String(d.openSupportTickets ?? 0)],
+            ...(hasPermission("verification.read") ? [["Verified Providers", String(d.approvedVerification)]] : []),
+            ...(hasPermission("promotions.read") ? [["Active Promos", String(d.activePromotions ?? 0)]] : []),
+            ...(hasPermission("support.read") ? [["Open Tickets", String(d.openSupportTickets ?? 0)]] : []),
           ].map(([label, val]) => (
             <div key={String(label)} className="bg-slate-50 rounded-xl px-3 py-3 text-center">
               <p className="text-xs text-slate-400 mb-1">{label}</p>
@@ -342,10 +343,10 @@ export function DashboardPage() {
             </div>
           ))}
         </div>
-      </div>
+      </div>}
 
       {/* Recent Bookings */}
-      {d.recentBookings && d.recentBookings.length > 0 && (
+      {hasPermission("bookings.read") && d.recentBookings && d.recentBookings.length > 0 && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
             <h3 className="text-sm font-semibold text-slate-800">Recent Bookings</h3>

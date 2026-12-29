@@ -2,31 +2,18 @@ import { useState } from "react";
 import { api, currency, downloadAdminExport } from "@/lib/api";
 import { useQuery } from "@tanstack/react-query";
 import {
-  AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell,
+  ComposedChart, Area, BarChart, Bar, PieChart, Pie, Cell,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend
 } from "recharts";
 import { TrendingUp, Download, Calendar, Loader2, BarChart2, Users, Wallet, ArrowDownLeft, ArrowUpRight, RotateCcw, BadgeCheck } from "lucide-react";
 import { validateReportRange, splitReportRange, aggregateRows } from "@/lib/reportRange";
 import { usePermissions } from "@/hooks/usePermissions";
 
-interface ReportData {
-  bookingsByStatus: { status: string; count: number }[];
-  bookingsByService: { service: string; count: number; jobValue: number; commission: number }[];
-  revenueByDay: { day: string; completedBookings: number; jobValue: number; commission: number; providerEarnings: number }[];
-  newUsersByDay: { day: string; customers: number; providers: number }[];
-  topProviders: { id: string; name: string; totalJobs: number; rating: number; ratingCount: number; pendingCommission: number; totalCommission: number }[];
-  topServices: { service: string; count: number }[];
-  cashMovements: { entryType: string; amount: number; count: number }[];
-  ledgerByDay: { day: string; commissions: number; withdrawals: number; refunds: number; subscriptions: number; promoReimbursements?: number }[];
-  granularity?: "day" | "month";
-  providerRankingScope?: "period" | "lifetime";
-  legacyPartialRankings?: boolean;
-  period: { from: string; to: string };
-}
+import { scopedReport, bookingCohort, type ReportData, type ReportScope } from "@/lib/reportAccess";
 
-async function loadReport(from: string, to: string, signal: AbortSignal): Promise<ReportData> {
+async function loadReport(from: string, to: string, signal: AbortSignal, scope: ReportScope): Promise<ReportData> {
   const range = splitReportRange(from, to);
-  const fetchOne = (dates: { from: string; to: string }) => api<ReportData>("/api/admin/reports", { params: dates, signal });
+  const fetchOne = (dates: { from: string; to: string }) => api<ReportData>("/api/admin/reports", { params: dates, signal }).then(report => scopedReport(report, scope));
   try {
     return await fetchOne({ from, to });
   } catch (error) {
@@ -41,7 +28,7 @@ async function loadReport(from: string, to: string, signal: AbortSignal): Promis
     parts.push(await fetchOne(dates));
   }
   const monthly = (day: string) => day.slice(0, 7);
-  return {
+  return scopedReport({
     bookingsByStatus: aggregateRows(parts.flatMap(p => p.bookingsByStatus), "status", ["count"]),
     bookingsByService: [],
     revenueByDay: aggregateRows(parts.flatMap(p => p.revenueByDay), "day", ["completedBookings", "jobValue", "commission", "providerEarnings"], monthly),
@@ -50,13 +37,13 @@ async function loadReport(from: string, to: string, signal: AbortSignal): Promis
     cashMovements: aggregateRows(parts.flatMap(p => p.cashMovements), "entryType", ["amount", "count"]),
     ledgerByDay: aggregateRows(parts.flatMap(p => p.ledgerByDay), "day", ["commissions", "withdrawals", "refunds", "subscriptions", "promoReimbursements"], monthly),
     period: { from: parts[0].period.from, to: parts.at(-1)!.period.to },
-    granularity: "month", providerRankingScope: "lifetime", legacyPartialRankings: true,
-  };
+    granularity: "month", providerRankingScope: "lifetime", legacyPartialRankings: true, capabilities: { finance: parts.every(p => p.capabilities?.finance), providers: parts.every(p => p.capabilities?.providers) },
+  }, scope);
 }
 
 const REPORT_VIEWS = [
   { id: "overview", label: "Overview", tables: [] },
-  { id: "bookings", label: "Bookings & services", tables: ["Bookings by Status", "Bookings by Service", "Top Services"] },
+  { id: "bookings", label: "Bookings & services", tables: ["Bookings by Status", "Bookings by Service", "Top Services", "Completed Jobs by Period"] },
   { id: "finance", label: "Finance & cash flow", tables: ["Revenue", "Cash Movements", "Ledger by Day"] },
   { id: "growth", label: "Customer & provider growth", tables: ["New Users"] },
   { id: "providers", label: "Provider performance", tables: ["Top Providers"] },
@@ -79,11 +66,13 @@ function daysAgo(n: number) { const d = new Date(); d.setDate(d.getDate() - n); 
 type ReportTable = { name: string; header: string[]; rows: (string | number)[][] };
 
 function reportTables(report: ReportData, view: ReportView = "overview"): ReportTable[] {
+  const canFinance = report.capabilities?.finance === true;
+  const canProviders = report.capabilities?.providers === true;
   const tables: ReportTable[] = [
     {
-      name: "Revenue",
-      header: [report.granularity === "month" ? "Month" : "Day", "Completed Jobs", "Job Value", "Commission", "Provider Earnings"],
-      rows: report.revenueByDay.map((r) => [r.day, r.completedBookings, r.jobValue, r.commission, r.providerEarnings]),
+      name: canFinance ? "Revenue" : "Completed Jobs by Period",
+      header: [report.granularity === "month" ? "Month" : "Day", "Completed Jobs", ...(canFinance ? ["Job Value", "Commission", "Provider Earnings"] : [])],
+      rows: report.revenueByDay.map((r) => [r.day, r.completedBookings, ...(canFinance ? [r.jobValue, r.commission, r.providerEarnings] : [])]),
     },
     {
       name: "New Users",
@@ -97,14 +86,14 @@ function reportTables(report: ReportData, view: ReportView = "overview"): Report
     },
     {
       name: "Bookings by Service",
-      header: ["Service", "Count", "Job Value", "Commission"],
-      rows: report.bookingsByService.map((r) => [r.service, r.count, r.jobValue, r.commission]),
+      header: ["Service", "Count", ...(canFinance ? ["Job Value", "Commission"] : [])],
+      rows: report.bookingsByService.map((r) => [r.service, r.count, ...(canFinance ? [r.jobValue, r.commission] : [])]),
     },
     {
       name: "Top Providers",
-      header: ["Provider", report.providerRankingScope === "period" ? "Period Jobs" : "Lifetime Jobs", "Current Rating", "Rating Count", "Current Pending Commission", report.providerRankingScope === "period" ? "Period Commission" : "Lifetime Commission"],
+      header: ["Provider", report.providerRankingScope === "period" ? "Period Jobs" : "Lifetime Jobs", "Current Rating", "Rating Count", ...(canFinance ? ["Current Pending Commission", report.providerRankingScope === "period" ? "Period Commission" : "Lifetime Commission"] : [])],
       rows: report.topProviders.map((r) => [
-        r.name, r.totalJobs, r.ratingCount > 0 ? (r.rating / 10).toFixed(1) : "", r.ratingCount, r.pendingCommission, r.totalCommission,
+        r.name, r.totalJobs, r.ratingCount > 0 ? (r.rating / 10).toFixed(1) : "", r.ratingCount, ...(canFinance ? [r.pendingCommission, r.totalCommission] : []),
       ]),
     },
     {
@@ -124,7 +113,9 @@ function reportTables(report: ReportData, view: ReportView = "overview"): Report
     },
   ];
   const selected = REPORT_VIEWS.find(item => item.id === view);
-  return tables.filter(table => (view === "overview" || (selected?.tables as readonly string[])?.includes(table.name)) &&
+  return tables.filter(table => (view === "overview" || (selected?.tables as readonly string[])?.includes(table.name) || (view === "bookings" && table.name === "Completed Jobs by Period")) &&
+    (canFinance || !["Revenue", "Cash Movements", "Ledger by Day"].includes(table.name)) &&
+    (canProviders || table.name !== "Top Providers") &&
     (!report.legacyPartialRankings || !["Bookings by Service", "Top Services"].includes(table.name)));
 }
 
@@ -207,8 +198,7 @@ tr { page-break-inside: avoid; }
   <div class="subtitle">Period: ${escape(report.period.from)} &rarr; ${escape(report.period.to)} &middot; Generated ${new Date().toLocaleString()}</div>
 </header>
 <div class="summary">
-  <div class="kpi"><div class="v">${currency(totalRevenue)}</div><div class="l">Completed Job Value</div></div>
-  <div class="kpi"><div class="v">${currency(totalCommission)}</div><div class="l">Platform Commission</div></div>
+  ${report.capabilities?.finance ? `<div class="kpi"><div class="v">${currency(totalRevenue)}</div><div class="l">Completed Job Value</div></div><div class="kpi"><div class="v">${currency(totalCommission)}</div><div class="l">Platform Commission</div></div>` : ""}
   <div class="kpi"><div class="v">${totalBookings.toLocaleString()}</div><div class="l">Completed Jobs</div></div>
   <div class="kpi"><div class="v">${totalNewUsers.toLocaleString()}</div><div class="l">New Users</div></div>
 </div>
@@ -231,11 +221,12 @@ function downloadBlob(content: string, mime: string, filename: string) {
 export function ReportsPage() {
   const { hasPermission } = usePermissions();
   const canExport = hasPermission("export.read");
+  const scope = { finance: hasPermission("finance.read"), providers: hasPermission("users.read") };
   const [from, setFrom] = useState(() => toDate(daysAgo(30)));
   const [to, setTo] = useState(() => toDate(new Date()));
   const [draftFrom, setDraftFrom] = useState(from);
   const [draftTo, setDraftTo] = useState(to);
-  const [view, setView] = useState<ReportView>("overview");
+  const [selectedView, setView] = useState<ReportView>("overview");
   const [exportOpen, setExportOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const rangeError = validateReportRange(draftFrom, draftTo);
@@ -247,12 +238,16 @@ export function ReportsPage() {
   }
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ["admin-reports", from, to],
-    queryFn: ({ signal }) => loadReport(from, to, signal),
+    queryKey: ["admin-reports", from, to, scope.finance, scope.providers],
+    queryFn: ({ signal }) => loadReport(from, to, signal, scope),
     staleTime: 60000,
   });
 
   const report = data as ReportData | undefined;
+  const canFinance = scope.finance && report?.capabilities?.finance !== false;
+  const canProviders = scope.providers && report?.capabilities?.providers !== false;
+  const view = (selectedView === "finance" && !canFinance) || (selectedView === "providers" && !canProviders) ? "overview" : selectedView;
+  const cohort = bookingCohort(report?.bookingsByStatus || []);
 
   const totalRevenue = report?.revenueByDay.reduce((a, d) => a + (d.jobValue || 0), 0) || 0;
   const totalCommission = report?.revenueByDay.reduce((a, d) => a + (d.commission || 0), 0) || 0;
@@ -334,7 +329,7 @@ export function ReportsPage() {
         <span className="ml-auto text-xs text-slate-500">UTC · {from} to {to}</span>
       </div>
       <div role="tablist" aria-label="Report categories" className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-white p-1.5">
-        {REPORT_VIEWS.map(item => <button type="button" key={item.id} role="tab" aria-selected={view === item.id} onClick={() => setView(item.id)} className={`rounded-lg px-3 py-2 text-sm font-medium ${view === item.id ? "bg-blue-700 text-white" : "text-slate-600 hover:bg-slate-50"}`}>{item.label}</button>)}
+        {REPORT_VIEWS.filter(item => (item.id !== "finance" || canFinance) && (item.id !== "providers" || canProviders)).map(item => <button type="button" key={item.id} role="tab" aria-selected={view === item.id} onClick={() => setView(item.id)} className={`rounded-lg px-3 py-2 text-sm font-medium ${view === item.id ? "bg-blue-700 text-white" : "text-slate-600 hover:bg-slate-50"}`}>{item.label}</button>)}
       </div>
       {report?.legacyPartialRankings && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Multi-year totals and monthly trends are complete. Exact service rankings across years require the updated reporting API; they are omitted rather than estimated. Provider ranking is lifetime.</div>}
       {isLoading ? (
@@ -363,7 +358,7 @@ export function ReportsPage() {
               { label: "Platform Commission", value: currency(totalCommission), sub: `${totalRevenue > 0 ? ((totalCommission / totalRevenue) * 100).toFixed(1) : 0}% of revenue`, icon: TrendingUp, color: "text-blue-600", bg: "bg-blue-50" },
               { label: "Completed Jobs", value: totalBookings.toLocaleString(), sub: "completed in selected period", icon: BarChart2, color: "text-purple-600", bg: "bg-purple-50" },
               { label: "New Users", value: totalNewUsers.toLocaleString(), sub: "customers + providers", icon: Users, color: "text-orange-600", bg: "bg-orange-50" },
-            ].map(c => (
+            ].filter(c => canFinance || !["Completed Job Value", "Platform Commission"].includes(c.label)).map(c => (
               <div key={c.label} className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
                 <div className={`w-10 h-10 ${c.bg} rounded-xl flex items-center justify-center mb-3`}>
                   <c.icon size={20} className={c.color} />
@@ -375,7 +370,7 @@ export function ReportsPage() {
             ))}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+          {canFinance && <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
             {[
               { type: "commission_received", label: "Commission Received", icon: ArrowDownLeft, tone: "text-indigo-600 bg-indigo-50" },
               { type: "provider_withdrawal", label: "Withdrawals Paid", icon: ArrowUpRight, tone: "text-violet-600 bg-violet-50" },
@@ -388,23 +383,32 @@ export function ReportsPage() {
                 <div><p className="text-xl font-bold text-slate-900">{currency(row?.amount || 0)}</p><p className="text-xs text-slate-500">{item.label} · {row?.count || 0} entries</p></div>
               </div>;
             })}
-          </div>
+          </div>}
+
+          {/* Booking cohort snapshot: current outcomes of bookings created in the period. */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h3 className="text-sm font-semibold text-slate-900">Booking cohort outcomes</h3>
+            <p className="mt-1 text-xs text-slate-500">Current status of bookings created during the selected dates (not a completion-date conversion rate).</p>
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {[["Bookings created", cohort.total.toLocaleString()], ["Completed", cohort.completedPercent === null ? "—" : `${cohort.completed.toLocaleString()} · ${cohort.completedPercent.toFixed(1)}%`], ["Cancelled", cohort.cancelledPercent === null ? "—" : `${cohort.cancelled.toLocaleString()} · ${cohort.cancelledPercent.toFixed(1)}%`]].map(([label, value]) => <div key={label} className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 font-semibold text-slate-900">{value}</p></div>)}
+            </div>
+          </section>
 
           {/* Revenue & Bookings Chart */}
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
-            <h3 className="text-sm font-semibold text-slate-900 mb-5">Revenue & Bookings Over Time</h3>
+            <h3 className="text-sm font-semibold text-slate-900 mb-5">{canFinance ? "Revenue & Bookings Over Time" : "Completed Jobs Over Time"}</h3>
             <ResponsiveContainer width="100%" height={260}>
-              <AreaChart data={report?.revenueByDay || []} margin={{ top: 5, right: 20, left: 10, bottom: 5 }}>
+              <ComposedChart data={report?.revenueByDay || []} margin={{ top: 5, right: 20, left: 10, bottom: 5 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
                 <XAxis dataKey="day" tick={{ fontSize: 11, fill: "#94a3b8" }} tickFormatter={v => report?.granularity === "month" ? v : v.slice(5)} />
-                <YAxis yAxisId="left" tick={{ fontSize: 11, fill: "#94a3b8" }} tickFormatter={v => `Rs.${(v/1000).toFixed(0)}k`} />
+                {canFinance && <YAxis yAxisId="left" tick={{ fontSize: 11, fill: "#94a3b8" }} tickFormatter={v => `Rs.${(v/1000).toFixed(0)}k`} />}
                 <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 11, fill: "#94a3b8" }} />
                 <Tooltip formatter={(v, name) => [name === "jobValue" || name === "commission" ? currency(Number(v)) : v, name]} />
                 <Legend />
-                <Area yAxisId="left" type="monotone" dataKey="jobValue" name="Completed Job Value" stroke="#3b82f6" fill="#dbeafe" strokeWidth={2} />
-                <Area yAxisId="left" type="monotone" dataKey="commission" name="Commission" stroke="#22c55e" fill="#dcfce7" strokeWidth={2} />
+                {canFinance && <Area yAxisId="left" type="monotone" dataKey="jobValue" name="Completed Job Value" stroke="#3b82f6" fill="#dbeafe" strokeWidth={2} />}
+                {canFinance && <Area yAxisId="left" type="monotone" dataKey="commission" name="Commission" stroke="#22c55e" fill="#dcfce7" strokeWidth={2} />}
                 <Bar yAxisId="right" dataKey="completedBookings" name="Completed Jobs" fill="#8b5cf6" opacity={0.7} />
-              </AreaChart>
+              </ComposedChart>
             </ResponsiveContainer>
           </div>
 
@@ -456,7 +460,7 @@ export function ReportsPage() {
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Top Providers */}
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            {canProviders && <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               <div className="p-5 border-b border-slate-100">
                 <h3 className="text-sm font-semibold text-slate-900">Top Providers by Jobs</h3><p className="text-xs text-slate-500 mt-1">{report?.providerRankingScope === "period" ? "Selected period" : "Lifetime performance"}</p>
               </div>
@@ -466,7 +470,7 @@ export function ReportsPage() {
                     <th className="text-left px-5 py-2.5 text-xs font-semibold text-slate-500">Provider</th>
                     <th className="text-right px-5 py-2.5 text-xs font-semibold text-slate-500">Jobs</th>
                     <th className="text-right px-5 py-2.5 text-xs font-semibold text-slate-500">Rating</th>
-                    <th className="text-right px-5 py-2.5 text-xs font-semibold text-slate-500">Commission</th>
+                    {canFinance && <th className="text-right px-5 py-2.5 text-xs font-semibold text-slate-500">Commission</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -482,12 +486,12 @@ export function ReportsPage() {
                       <td className="px-5 py-3 text-right text-slate-700">
                         {p.ratingCount > 0 ? (p.rating / 10).toFixed(1) : "—"}
                       </td>
-                      <td className="px-5 py-3 text-right text-slate-700">{currency(p.totalCommission)}</td>
+                      {canFinance && <td className="px-5 py-3 text-right text-slate-700">{currency(p.totalCommission)}</td>}
                     </tr>
                   ))}
                 </tbody>
               </table>
-            </div>
+            </div>}
 
             {/* Top Services */}
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
@@ -509,7 +513,7 @@ export function ReportsPage() {
                         />
                       </div>
                       <span className="text-xs font-medium text-slate-700 w-8 text-right">{s.count}</span>
-                      <span className="text-xs text-slate-400 w-24 text-right">{currency(s.jobValue)}</span>
+                      {canFinance && <span className="text-xs text-slate-400 w-24 text-right">{currency(s.jobValue)}</span>}
                     </div>
                   );
                 })}

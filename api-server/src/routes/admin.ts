@@ -161,9 +161,13 @@ function staleAcceptedBooking(now: Date) {
 const completedJobValue = sql`coalesce(${bookingsTable.price}, 0) + coalesce(${bookingsTable.visitCharge}, 0)`;
 const pendingProviderDues = and(eq(usersTable.role, "provider"), sql`${usersTable.pendingCommission} > 0`);
 
-router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) => {
+router.get("/dashboard", requirePermission("dashboard.read"), async (req: AuthRequest, res) => {
   try {
     const now = new Date();
+    const can = (permission: string) => hasAdminPermission(req.user!, permission);
+    const canFinance = can("finance.read");
+    const canBookings = can("bookings.read");
+    const scopedNumber = (allowed: boolean, value: unknown) => allowed ? Number(value || 0) : 0;
 
     const [
       userStats,
@@ -194,8 +198,8 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
         onlineProviders: sql<number>`count(*) filter (where ${usersTable.role} = 'provider' and ${availableProvider})::int`,
         blockedProviders: sql<number>`count(*) filter (where ${usersTable.role} = 'provider' and ${usersTable.isBlocked} = true)::int`,
         premiumUsers: sql<number>`count(*) filter (where ${usersTable.isPremium} = true)::int`,
-        totalCommission: sql<number>`coalesce(sum(${usersTable.totalCommission}) filter (where ${usersTable.role} = 'provider'), 0)`,
-        pendingCommission: sql<number>`coalesce(sum(${usersTable.pendingCommission}) filter (where ${pendingProviderDues}), 0)`,
+        totalCommission: sql<number>`CASE WHEN ${canFinance} THEN coalesce(sum(${usersTable.totalCommission}) filter (where ${usersTable.role} = 'provider'), 0) ELSE 0 END`,
+        pendingCommission: sql<number>`CASE WHEN ${canFinance} THEN coalesce(sum(${usersTable.pendingCommission}) filter (where ${pendingProviderDues}), 0) ELSE 0 END`,
       }).from(usersTable),
       db.select({
         pendingBookings: sql<number>`count(*) filter (where ${bookingsTable.status} = 'pending')::int`,
@@ -204,26 +208,26 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
         completedBookings: sql<number>`count(*) filter (where ${bookingsTable.status} = 'completed')::int`,
         cancelledBookings: sql<number>`count(*) filter (where ${bookingsTable.status} = 'cancelled')::int`,
         staleAcceptedBookings: sql<number>`count(*) filter (where ${staleAcceptedBooking(now)})::int`,
-        completedJobValue: sql<number>`coalesce(sum(${completedJobValue}) filter (where ${bookingsTable.status} = 'completed'), 0)`,
-        earnedCommission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}) filter (where ${bookingsTable.status} = 'completed'), 0)`,
+        completedJobValue: sql<number>`CASE WHEN ${canFinance} THEN coalesce(sum(${completedJobValue}) filter (where ${bookingsTable.status} = 'completed'), 0) ELSE 0 END`,
+        earnedCommission: sql<number>`CASE WHEN ${canFinance} THEN coalesce(sum(${bookingsTable.commissionAmount}) filter (where ${bookingsTable.status} = 'completed'), 0) ELSE 0 END`,
       }).from(bookingsTable),
-      db.$count(supportTicketsTable, unresolvedSupportTicket),
-      db.$count(promotionsTable, activePromotion(now)),
+      can("support.read") ? db.$count(supportTicketsTable, unresolvedSupportTicket) : Promise.resolve(0),
+      can("promotions.read") ? db.$count(promotionsTable, activePromotion(now)) : Promise.resolve(0),
       db.$count(serviceCategoriesTable, eq(serviceCategoriesTable.isActive, true)),
-      db.$count(commissionPaymentsTable, eq(commissionPaymentsTable.status, "pending")),
-      db.$count(withdrawalRequestsTable, eq(withdrawalRequestsTable.status, "pending")),
-      db.$count(refundRequestsTable, eq(refundRequestsTable.status, "pending")),
-      db.$count(serviceAddRequestsTable, eq(serviceAddRequestsTable.status, "pending")),
-      db.$count(hourlyRateRequestsTable, eq(hourlyRateRequestsTable.status, "pending")),
-      db.$count(accountDeletionRequestsTable, eq(accountDeletionRequestsTable.status, "pending")),
-      db.$count(userSubscriptionsTable, eq(userSubscriptionsTable.status, "pending")),
-      db.$count(userSubscriptionsTable, eq(userSubscriptionsTable.status, "active")),
-      db.$count(negotiationsTable, inArray(negotiationsTable.status, ["customer_offer", "provider_counter"])),
-      db.$count(negotiationsTable, overdueNegotiation(now)),
-      db.execute<{ id: string; service: string; status: string; price: number | null; customer_name: string | null; provider_name: string | null; created_at: Date }>(
+      can("finance.read") ? db.$count(commissionPaymentsTable, eq(commissionPaymentsTable.status, "pending")) : Promise.resolve(0),
+      can("finance.read") ? db.$count(withdrawalRequestsTable, eq(withdrawalRequestsTable.status, "pending")) : Promise.resolve(0),
+      can("finance.read") ? db.$count(refundRequestsTable, eq(refundRequestsTable.status, "pending")) : Promise.resolve(0),
+      can("operations.read") ? db.$count(serviceAddRequestsTable, eq(serviceAddRequestsTable.status, "pending")) : Promise.resolve(0),
+      can("verification.read") ? db.$count(hourlyRateRequestsTable, eq(hourlyRateRequestsTable.status, "pending")) : Promise.resolve(0),
+      can("operations.read") ? db.$count(accountDeletionRequestsTable, eq(accountDeletionRequestsTable.status, "pending")) : Promise.resolve(0),
+      can("finance.read") ? db.$count(userSubscriptionsTable, eq(userSubscriptionsTable.status, "pending")) : Promise.resolve(0),
+      can("finance.read") ? db.$count(userSubscriptionsTable, eq(userSubscriptionsTable.status, "active")) : Promise.resolve(0),
+      can("operations.read") ? db.$count(negotiationsTable, inArray(negotiationsTable.status, ["customer_offer", "provider_counter"])) : Promise.resolve(0),
+      can("operations.read") ? db.$count(negotiationsTable, overdueNegotiation(now)) : Promise.resolve(0),
+      canBookings ? db.execute<{ id: string; service: string; status: string; price: number | null; customer_name: string | null; provider_name: string | null; created_at: Date }>(
         sql`SELECT b.id, b.service, b.status, b.price, cu.name AS customer_name, pu.name AS provider_name, b.created_at FROM bookings b LEFT JOIN users cu ON cu.id = b.customer_id LEFT JOIN users pu ON pu.id = b.provider_id ORDER BY b.created_at DESC LIMIT 8`
-      ),
-      getPlatformSettings(),
+      ) : Promise.resolve({ rows: [] }),
+      can("settings.read") ? getPlatformSettings() : Promise.resolve(null),
     ]);
 
     const users = userStats[0] || {} as any;
@@ -238,28 +242,31 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
       { key: "negotiations", label: "Overdue negotiations", count: Number(overdueNegotiations), severity: "high", to: "/negotiations?status=overdue" },
       { key: "accepted", label: "Accepted jobs idle for 2+ hours", count: Number(staleAcceptedBookings), severity: "high", to: "/bookings?status=stale_accepted" },
       { key: "support", label: "Open support tickets", count: Number(openSupportTickets), severity: Number(openSupportTickets) >= 20 ? "high" : "medium", to: "/complaints?status=unresolved" },
-    ].filter((alert) => alert.count > 0);
+    ].filter((alert) => alert.count > 0 && can({
+      verification: "verification.read", withdrawals: "finance.read", refunds: "finance.read",
+      negotiations: "operations.read", accepted: "bookings.read", support: "support.read",
+    }[alert.key] || "__ungranted__"));
 
     return res.json({
       dashboard: {
-        users: Number(users.users || 0),
-        providers: Number(users.providers || 0),
-        customers: Number(users.customers || 0),
-        admins: Number(users.admins || 0),
-        premiumUsers: Number(users.premiumUsers || 0),
-        blockedProviders: Number(blockedProviders),
-        onlineProviders: Number(onlineProviders),
-        pendingBookings: Number(bookings.pendingBookings || 0),
-        acceptedBookings: Number(bookings.acceptedBookings || 0),
-        inProgressBookings: Number(bookings.inProgressBookings || 0),
-        activeBookings,
-        completedBookings: Number(bookings.completedBookings || 0),
-        cancelledBookings: Number(bookings.cancelledBookings || 0),
-        pendingVerification: Number(pendingVerification),
-        approvedVerification: Number(approvedVerification),
+        users: scopedNumber(can("users.read"), users.users || 0),
+        providers: scopedNumber(can("users.read"), users.providers || 0),
+        customers: scopedNumber(can("users.read"), users.customers || 0),
+        admins: scopedNumber(can("audit.read"), users.admins || 0),
+        premiumUsers: scopedNumber(can("finance.read"), users.premiumUsers || 0),
+        blockedProviders: scopedNumber(can("users.read"), blockedProviders),
+        onlineProviders: scopedNumber(can("users.read"), onlineProviders),
+        pendingBookings: scopedNumber(can("bookings.read"), bookings.pendingBookings || 0),
+        acceptedBookings: scopedNumber(can("bookings.read"), bookings.acceptedBookings || 0),
+        inProgressBookings: scopedNumber(can("bookings.read"), bookings.inProgressBookings || 0),
+        activeBookings: scopedNumber(canBookings, activeBookings),
+        completedBookings: scopedNumber(can("bookings.read"), bookings.completedBookings || 0),
+        cancelledBookings: scopedNumber(can("bookings.read"), bookings.cancelledBookings || 0),
+        pendingVerification: scopedNumber(can("verification.read"), pendingVerification),
+        approvedVerification: scopedNumber(can("verification.read"), approvedVerification),
         openSupportTickets: Number(openSupportTickets),
         activePromotions: Number(activePromotions),
-        activeCategories: Number(activeCategories),
+        activeCategories: scopedNumber(can("marketing.read"), activeCategories),
         pendingCommissionPayments: Number(pendingCommissionPayments),
         pendingWithdrawals: Number(pendingWithdrawals),
         pendingRefunds: Number(pendingRefunds),
@@ -270,14 +277,14 @@ router.get("/dashboard", requirePermission("dashboard.read"), async (_req, res) 
         activeSubscriptions: Number(activeSubscriptions),
         activeNegotiations: Number(activeNegotiations),
         overdueNegotiations: Number(overdueNegotiations),
-        staleAcceptedBookings: Number(staleAcceptedBookings),
-        totalCommission: Number(users.totalCommission || 0),
-        pendingCommission: Number(users.pendingCommission || 0),
-        earnedCommission: Number(bookings.earnedCommission || 0),
-        completedJobValue: Number(bookings.completedJobValue || 0),
-        totalRevenue: Number(bookings.completedJobValue || 0),
+        staleAcceptedBookings: scopedNumber(can("bookings.read"), staleAcceptedBookings),
+        totalCommission: scopedNumber(can("finance.read"), users.totalCommission || 0),
+        pendingCommission: scopedNumber(can("finance.read"), users.pendingCommission || 0),
+        earnedCommission: scopedNumber(can("finance.read"), bookings.earnedCommission || 0),
+        completedJobValue: scopedNumber(can("finance.read"), bookings.completedJobValue || 0),
+        totalRevenue: scopedNumber(can("finance.read"), bookings.completedJobValue || 0),
         alerts,
-        recentBookings: Array.isArray(recentBookings) ? recentBookings.map((b: any) => ({
+        recentBookings: !canBookings ? [] : Array.isArray(recentBookings) ? recentBookings.map((b: any) => ({
           id: b.id,
           service: b.service,
           status: b.status,
@@ -2966,8 +2973,10 @@ router.get("/finance/summary", requirePermission("finance.read"), async (_req, r
 
 // ─── Reports ────────────────────────────────────────────────────────────────
 
-router.get("/reports", requirePermission("reports.read"), async (req, res) => {
+router.get("/reports", requirePermission("reports.read"), async (req: AuthRequest, res) => {
   try {
+    const canFinance = hasAdminPermission(req.user!, "finance.read");
+    const canProviders = hasAdminPermission(req.user!, "users.read");
     const range = parseAdminReportRange(req.query.from, req.query.to);
     if (!range) return res.status(400).json({ error: "A valid report date range of up to five years is required" });
     const { from, to, granularity } = range;
@@ -2982,16 +2991,16 @@ router.get("/reports", requirePermission("reports.read"), async (req, res) => {
     const revenueTrend = () => tx.select({
       day: sql<string>`to_char(${completionTs}, ${bucketFormat})`,
       completedBookings: sql<number>`count(*)::int`,
-      jobValue: sql<number>`coalesce(sum(${completedJobValue}),0)::float8`,
-      commission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::float8`,
-      providerEarnings: sql<number>`coalesce(sum(${bookingsTable.providerAmount}),0)::float8`,
+      jobValue: sql<number>`CASE WHEN ${canFinance} THEN coalesce(sum(${completedJobValue}),0)::float8 ELSE 0 END`,
+      commission: sql<number>`CASE WHEN ${canFinance} THEN coalesce(sum(${bookingsTable.commissionAmount}),0)::float8 ELSE 0 END`,
+      providerEarnings: sql<number>`CASE WHEN ${canFinance} THEN coalesce(sum(${bookingsTable.providerAmount}),0)::float8 ELSE 0 END`,
       }).from(bookingsTable)
       .where(and(eq(bookingsTable.status, "completed"), gte(completionTs, from), lte(completionTs, to)))
       .groupBy(sql`to_char(${completionTs}, ${bucketFormat})`)
       .orderBy(sql`to_char(${completionTs}, ${bucketFormat})`);
 
     if (req.query.view === "trend") {
-      return { revenueByDay: await revenueTrend() };
+      return { revenueByDay: await revenueTrend(), capabilities: { finance: canFinance, providers: canProviders } };
     }
 
     const [
@@ -3012,8 +3021,8 @@ router.get("/reports", requirePermission("reports.read"), async (req, res) => {
       tx.select({
         service: bookingsTable.service,
         count: sql<number>`count(*)::int`,
-        jobValue: sql<number>`coalesce(sum(${completedJobValue}),0)::float8`,
-        commission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::float8`,
+        jobValue: sql<number>`CASE WHEN ${canFinance} THEN coalesce(sum(${completedJobValue}),0)::float8 ELSE 0 END`,
+        commission: sql<number>`CASE WHEN ${canFinance} THEN coalesce(sum(${bookingsTable.commissionAmount}),0)::float8 ELSE 0 END`,
       }).from(bookingsTable)
         .where(and(eq(bookingsTable.status, "completed"), gte(completionTs, from), lte(completionTs, to)))
         .groupBy(bookingsTable.service)
@@ -3031,26 +3040,26 @@ router.get("/reports", requirePermission("reports.read"), async (req, res) => {
         .groupBy(sql`to_char(${usersTable.joinedAt}, ${bucketFormat})`)
         .orderBy(sql`to_char(${usersTable.joinedAt}, ${bucketFormat})`),
 
-      tx.select({
+      canProviders ? tx.select({
         id: usersTable.id, name: usersTable.name, totalJobs: sql<number>`count(*)::int`,
         rating: usersTable.rating, ratingCount: usersTable.ratingCount,
-        pendingCommission: usersTable.pendingCommission, totalCommission: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::float8`,
+        pendingCommission: sql<number>`CASE WHEN ${canFinance} THEN ${usersTable.pendingCommission} ELSE 0 END`, totalCommission: sql<number>`CASE WHEN ${canFinance} THEN coalesce(sum(${bookingsTable.commissionAmount}),0)::float8 ELSE 0 END`,
       }).from(bookingsTable).innerJoin(usersTable, eq(bookingsTable.providerId, usersTable.id))
         .where(and(eq(usersTable.role, "provider"), eq(bookingsTable.status, "completed"), gte(completionTs, from), lte(completionTs, to)))
         .groupBy(usersTable.id, usersTable.name, usersTable.rating, usersTable.ratingCount, usersTable.pendingCommission)
-        .orderBy(sql`count(*) DESC`, usersTable.id).limit(10),
+        .orderBy(sql`count(*) DESC`, usersTable.id).limit(10) : Promise.resolve([]),
 
       tx.select({ service: bookingsTable.service, count: sql<number>`count(*)::int` })
         .from(bookingsTable)
         .where(and(eq(bookingsTable.status, "completed"), gte(completionTs, from), lte(completionTs, to)))
         .groupBy(bookingsTable.service).orderBy(sql`count(*) desc`).limit(8),
 
-      tx.select({ entryType: financeLedgerTable.entryType, amount: sql<number>`coalesce(sum(${financeLedgerTable.amount}),0)::float8`, count: sql<number>`count(*)::int` })
+      canFinance ? tx.select({ entryType: financeLedgerTable.entryType, amount: sql<number>`coalesce(sum(${financeLedgerTable.amount}),0)::float8`, count: sql<number>`count(*)::int` })
         .from(financeLedgerTable)
         .where(and(gte(financeLedgerTable.occurredAt, from), lte(financeLedgerTable.occurredAt, to)))
-        .groupBy(financeLedgerTable.entryType),
+        .groupBy(financeLedgerTable.entryType) : Promise.resolve([]),
 
-      tx.select({
+      canFinance ? tx.select({
         day: sql<string>`to_char(${financeLedgerTable.occurredAt}, ${bucketFormat})`,
         commissions: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'commission_received'),0)::float8`,
         withdrawals: sql<number>`coalesce(sum(${financeLedgerTable.amount}) filter (where ${financeLedgerTable.entryType} = 'provider_withdrawal'),0)::float8`,
@@ -3060,12 +3069,12 @@ router.get("/reports", requirePermission("reports.read"), async (req, res) => {
       }).from(financeLedgerTable)
         .where(and(gte(financeLedgerTable.occurredAt, from), lte(financeLedgerTable.occurredAt, to)))
         .groupBy(sql`to_char(${financeLedgerTable.occurredAt}, ${bucketFormat})`)
-        .orderBy(sql`to_char(${financeLedgerTable.occurredAt}, ${bucketFormat})`),
+        .orderBy(sql`to_char(${financeLedgerTable.occurredAt}, ${bucketFormat})`) : Promise.resolve([]),
     ]);
 
     return {
       bookingsByStatus, bookingsByService, revenueByDay, newUsersByDay, topProviders, topServices,
-      cashMovements, ledgerByDay, granularity, providerRankingScope: "period", period: { from: from.toISOString(), to: to.toISOString() },
+      cashMovements, ledgerByDay, granularity, capabilities: { finance: canFinance, providers: canProviders }, providerRankingScope: "period", period: { from: from.toISOString(), to: to.toISOString() },
     };
     });
     return res.json(report);

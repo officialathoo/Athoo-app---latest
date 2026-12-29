@@ -65,6 +65,18 @@ with sync_playwright() as p:
     expect(page.get_by_role("link",name="Verification 4")).to_be_visible(timeout=10000)
     assert page.get_by_role("link",name="Refunds",exact=False).count()==0
     assert not any(path=="/api/admin/refunds" for method,path in requests)
+    # Reports permission grants aggregates, not named users or money.
+    fixture.update({"adminRole":"custom","adminPermissions":["dashboard.read","reports.read"]})
+    page.goto("http://127.0.0.1:4173/reports")
+    expect(page.get_by_role("heading",name="Booking cohort outcomes")).to_be_visible(timeout=15000)
+    expect(page.get_by_role("heading",name="Completed Jobs Over Time")).to_be_visible()
+    assert page.get_by_role("tab",name="Finance & cash flow").count()==0
+    assert page.get_by_role("tab",name="Provider performance").count()==0
+    assert page.get_by_role("heading",name="Top Providers by Jobs").count()==0
+    assert page.get_by_text("Platform Commission",exact=True).count()==0
+    page.get_by_role("tab",name="Bookings & services").click()
+    expect(page.get_by_role("heading",name="Completed Jobs by Period")).to_be_visible()
+    assert page.get_by_role("columnheader",name="Commission",exact=True).count()==0
     assert not errors,errors
-    print("PASS: realtime notice, one chime, duplicate suppression, sidebar refresh, read-all, two-year legacy API fallback, finance view; no uncaught browser errors.")
+    print("PASS: realtime notice, one chime, duplicate suppression, sidebar refresh, read-all, two-year legacy API fallback, finance view, restricted report columns and categories; no uncaught browser errors.")
     browser.close()
