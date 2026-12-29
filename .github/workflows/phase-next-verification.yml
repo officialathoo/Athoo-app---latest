@@ -156,7 +156,7 @@ jobs:
               --define:import.meta.url=__athooFixtureUrl \
               --banner:js="const __athooFixtureUrl = require('node:url').pathToFileURL(__filename).href;" \
               --outfile="$output"
-            node --test "$output"
+            timeout 120s node --test "$output"
             rm -f "$output"
             trap - EXIT
           done

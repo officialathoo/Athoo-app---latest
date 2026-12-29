@@ -18,14 +18,16 @@ import invoicesRouter from "../../src/routes/invoices";
 import chatRouter from "../../src/routes/chat";
 import addressesRouter from "../../src/routes/addresses";
 import { signAccessToken } from "../../src/middlewares/auth";
+import { startRateLimitStore, stopRateLimitStore } from "../../src/lib/rateLimits";
 import { saveProviderSchedule, DEFAULT_PROVIDER_SCHEDULE } from "../../src/lib/providerAvailability";
 
 const url = new URL(process.env.DATABASE_URL || "");
 assert.equal(url.hostname, "127.0.0.1");
 assert.equal(url.pathname, "/athoo_queue_ci");
-after(() => pool.end());
+after(async () => { stopRateLimitStore(); await pool.end(); });
 
-test("real authenticated object routes preserve owner/participant flows, enforce admin RBAC, resist concurrent IDOR and over-posting", async t => {
+test("real authenticated object routes preserve owner/participant flows, enforce admin RBAC, resist concurrent IDOR and over-posting", { timeout: 60_000 }, async t => {
+  await startRateLimitStore();
   const prefix = "object-auth-ci-";
   const identity = (n: number, role: string, permissions: string[] = [], adminRole = "custom") => ({
     id: prefix + n, publicId: "OBJ-CI-" + n, phone: "030000009" + String(n).padStart(2,"0"),
