@@ -20,7 +20,7 @@ after(async () => { stopRateLimitStore(); await pool.end(); });
 test("paused upload containment preserves operational traffic and refuses issuance, promotion and quarantine reads", { timeout: 45_000 }, async () => {
   Object.assign(process.env, { NODE_ENV:"production", UPLOADS_TEMPORARILY_PAUSED:"true", UPLOAD_SCAN_MODE:"required", UPLOAD_SCANNER_TEMPORARY_BYPASS:"false", UPLOAD_SCANNER_URL:"", UPLOAD_SCANNER_TOKEN:"" });
   await startRateLimitStore();
-  const user = { id:"paused-upload-ci-user", name:"Synthetic upload test", publicId:"CUPAUSE01", phone:"03000000891", role:"customer", accountStatus:"active" };
+  const user = { id:"paused-upload-ci-user", name:"Synthetic upload test", publicId:"CUPAUSE01", phone:"03000000781", role:"customer", accountStatus:"active" };
   await db.insert(usersTable).values(user);
   const device="isolated-upload-pause";
   const sid="paused-upload-ci-session";
