@@ -13,6 +13,9 @@ test("admin build emits a safe non-cacheable release manifest", () => {
   assert.match(vite, /athoo-admin-release-manifest/);
   assert.match(vite, /fileName:\s*"release\.json"/);
   assert.match(vite, /VERCEL_GIT_COMMIT_SHA/);
+  assert.match(vite, /commitSha: safeCommit\(process\.env\.VERCEL_GIT_COMMIT_SHA\)[\s\S]*?checkoutCommit\(\)[\s\S]*?VITE_RELEASE_COMMIT_SHA/);
+  assert.match(vite, /execFileSync\("git", \["rev-parse", "HEAD"\]/);
+  assert.match(vite, /environment: first\(\s*process\.env\.VERCEL_ENV,/);
   assert.match(vite, /VITE_RELEASE_VERSION/);
   assert.doesNotMatch(vite, /password|apiKey|credential/i);
   assert.match(vercel, /"source": "\/release\.json"/);
