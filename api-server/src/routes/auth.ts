@@ -129,6 +129,9 @@ router.post("/purpose-token", requireAuth, async (req: AuthRequest, res: Respons
 
 router.post("/send-otp", async (req, res) => {
   try {
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+      return res.status(400).json({ error: "Invalid verification request.", code: "INVALID_OTP_REQUEST" });
+    }
     const { phone, email, purpose: rawPurpose, role: rawRole } = req.body as {
       phone?: string;
       email?: string;
@@ -136,7 +139,7 @@ router.post("/send-otp", async (req, res) => {
       role?: string;
     };
 
-    if (!phone) {
+    if (typeof phone !== "string" || phone.length > 64 || !phone.trim()) {
       return res.status(400).json({ error: "Valid phone number required", code: "INVALID_PHONE" });
     }
 
@@ -149,8 +152,8 @@ router.post("/send-otp", async (req, res) => {
     if (!normalizedPhone) {
       return res.status(400).json({ error: "Enter a valid Pakistani mobile number, for example 03001234567.", code: "INVALID_PHONE" });
     }
-    const normalizedEmail = cleanEmail(email);
-    if (email && !normalizedEmail) {
+    const normalizedEmail = typeof email === "string" && email.length <= 254 ? cleanEmail(email) : null;
+    if (email != null && email !== "" && !normalizedEmail) {
       return res.status(400).json({ error: "Enter a valid email address or leave the email field empty.", code: "INVALID_EMAIL" });
     }
     const expectedRole = cleanRole(rawRole);
@@ -162,25 +165,28 @@ router.post("/send-otp", async (req, res) => {
       where: eq(usersTable.phone, normalizedPhone),
     });
 
-    if (purpose === "login") {
-      const unavailable = accountUnavailableResponse(existingUser, expectedRole);
-      if (unavailable) return res.status(unavailable.status).json({ error: unavailable.error, code: unavailable.code });
-      if (await isAuthIdentityBlacklisted(normalizedPhone, existingUser?.email)) {
-        return res.status(403).json({ error: "This account is suspended. Please contact Athoo Support.", code: "ACCOUNT_SUSPENDED" });
-      }
-    } else {
-      if (existingUser) {
-        const actualRole = existingUser.role === "provider" ? "provider" : "customer";
-        return res.status(409).json({
-          error: `This phone number is already registered as a ${actualRole}. Please sign in instead.`,
-          code: "ACCOUNT_ALREADY_EXISTS",
-          existingRole: actualRole,
-        });
-      }
-      if (await isAuthIdentityBlacklisted(normalizedPhone, normalizedEmail)) {
-        return res.status(403).json({ error: "Registration is not permitted for this account. Please contact Athoo Support.", code: "REGISTRATION_BLOCKED" });
-      }
+    // Public admission acknowledges the request, not account existence or delivery.
+    // Keep the existing success/expiry/resend contract for installed clients.
+    const accepted = () => ({
+      success: true,
+      purpose,
+      expiresInSeconds: OTP_TTL_SECONDS,
+      resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+      message: purpose === "login"
+        ? "If these details are eligible, a verification code will arrive. Check your registered contact or try another sign-in method."
+        : "If these details are eligible, a verification code will arrive. If you already have an account, sign in instead.",
+    });
+    const loginUnavailable = purpose === "login" && Boolean(accountUnavailableResponse(existingUser, expectedRole));
+    const registrationUnavailable = purpose === "registration" && Boolean(existingUser &&
+      (existingUser.role !== "customer" && existingUser.role !== "provider" || accountUnavailableResponse(existingUser)));
+    const blacklisted = await isAuthIdentityBlacklisted(normalizedPhone, purpose === "login" ? existingUser?.email : normalizedEmail)
+      || (purpose === "registration" && Boolean(existingUser?.email) && await isAuthIdentityBlacklisted(normalizedPhone, existingUser?.email));
+    if (loginUnavailable || registrationUnavailable || blacklisted) {
+      return res.json(accepted());
     }
+    // A non-admin existing account can prove phone ownership in the registration
+    // flow. Its role/duplicate-account hint is disclosed only after a valid OTP.
+    // Do not dispatch registration OTPs to a stored or supplied email.
 
     const code = generateOtp();
     const otpId = generateId();
@@ -197,22 +203,10 @@ router.post("/send-otp", async (req, res) => {
         maxAttempts: OTP_MAX_ATTEMPTS,
       });
     } catch (error) {
-      if (postgresErrorCode(error) === "23505") {
-        return res.status(429).json({
-          error: "A verification code was just requested. Please wait before requesting another code.",
-          code: "OTP_REQUEST_IN_PROGRESS",
-          retryAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
-        });
-      }
+      if (postgresErrorCode(error) === "23505") return res.json(accepted());
       throw error;
     }
-    if (!reservation.ok) {
-      return res.status(429).json({
-        error: `Please wait ${reservation.retryAfterSeconds} seconds before requesting another code.`,
-        code: "OTP_RESEND_COOLDOWN",
-        retryAfterSeconds: reservation.retryAfterSeconds,
-      });
-    }
+    if (!reservation.ok) return res.json(accepted());
     const { expiresAt } = reservation;
 
     logger.info({ otpId, purpose, role: expectedRole }, "authentication OTP persisted");
@@ -230,26 +224,22 @@ router.post("/send-otp", async (req, res) => {
       role: expectedRole,
       expiresMinutes: Math.ceil(OTP_TTL_SECONDS / 60),
       email: targetEmail,
-      userId: existingUser?.id || null,
-      userName: existingUser?.name || null,
-    });
+      userId: purpose === "login" ? existingUser?.id || null : null,
+      userName: purpose === "login" ? existingUser?.name || null : null,
+    }).catch(() => null);
 
-    const { whatsappSent, emailSent, smsSent } = otpDelivery;
-    const delivered = otpDelivery.delivered || isDev;
-    const deliveryChannel = isDev && !otpDelivery.delivered
+    const delivered = Boolean(otpDelivery?.delivered) || isDev;
+    const deliveryChannel = isDev && !otpDelivery?.delivered
       ? "development"
-      : otpDelivery.deliveryChannel;
+      : otpDelivery?.deliveryChannel ?? null;
 
     if (!delivered) {
       await db.update(otpsTable).set({
         used: true,
         invalidatedReason: "delivery_failed",
       }).where(eq(otpsTable.id, otpId));
-      logger.warn({ otpId, purpose, hasEmail: Boolean(targetEmail) }, "OTP delivery failed");
-      return res.status(503).json({
-        error: "Verification code delivery is temporarily unavailable. Please try again shortly.",
-        code: "OTP_DELIVERY_UNAVAILABLE",
-      });
+      logger.warn({ otpId, purpose, code: "OTP_DELIVERY_UNAVAILABLE" }, "OTP delivery failed");
+      return res.json(accepted());
     }
 
     await db.update(otpsTable).set({
@@ -265,22 +255,7 @@ router.post("/send-otp", async (req, res) => {
       expiresAt,
     }, "authentication OTP delivered");
 
-    const message = otpDelivery.delivered
-      ? otpDelivery.message
-      : "Verification code generated for local development.";
-
-    return res.json({
-      success: true,
-      purpose,
-      expiresInSeconds: OTP_TTL_SECONDS,
-      resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
-      emailSent,
-      whatsappSent,
-      smsSent,
-      deliveryChannels: otpDelivery.deliveredChannels,
-      message,
-      ...(isDev ? { code } : {}),
-    });
+    return res.json({ ...accepted(), ...(isDev ? { code } : {}) });
   } catch (e) {
     logger.error({ err: e }, "send-otp error");
     return res.status(500).json({ error: "We could not send the verification code. Please try again.", code: "OTP_SEND_FAILED" });
@@ -289,6 +264,9 @@ router.post("/send-otp", async (req, res) => {
 
 router.post("/verify-otp", async (req, res) => {
   try {
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+      return res.status(400).json({ error: "Invalid verification request.", code: "INVALID_OTP_REQUEST" });
+    }
     const { phone, code, purpose: rawPurpose, role: rawRole } = req.body as {
       phone?: string;
       code?: string;
@@ -296,7 +274,7 @@ router.post("/verify-otp", async (req, res) => {
       role?: string;
     };
 
-    if (typeof phone !== "string" || !phone || typeof code !== "string" || !/^\d{4}$/.test(code.trim())) {
+    if (typeof phone !== "string" || phone.length > 64 || !phone || typeof code !== "string" || !/^\d{4}$/.test(code.trim())) {
       return res.status(400).json({ error: "Phone and a four-digit OTP are required", code: "OTP_REQUIRED" });
     }
 
@@ -313,41 +291,35 @@ router.post("/verify-otp", async (req, res) => {
     if (!normalizedPhone) {
       return res.status(400).json({ error: "Enter a valid Pakistani mobile number.", code: "INVALID_PHONE" });
     }
+    // Missing, expired, consumed and exhausted codes must be indistinguishable
+    // before proof of phone ownership. Limits are still persisted atomically.
+    const invalid = () => res.status(400).json({
+      error: "The verification code is invalid, expired, or no longer available. Request a new code if needed.",
+      code: "OTP_INVALID",
+    });
     const otp = await latestOtp(normalizedPhone, purpose, expectedRole);
-    if (otp?.used && otp.invalidatedReason === "attempt_limit") {
-      return res.status(429).json({ error: "Too many incorrect attempts. Please request a new code.", code: "OTP_ATTEMPT_LIMIT" });
-    }
-    if (!otp || otp.used) {
-      return res.status(400).json({ error: "The verification code is invalid or has already been used.", code: "OTP_INVALID" });
-    }
+    if (!otp || otp.used) return invalid();
 
     if (new Date(otp.expiresAt).getTime() <= Date.now()) {
       await db.update(otpsTable).set({ used: true, invalidatedReason: "expired" }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false)));
-      return res.status(400).json({ error: "The verification code has expired. Please request a new code.", code: "OTP_EXPIRED" });
+      return invalid();
     }
 
     if ((otp.attempts || 0) >= (otp.maxAttempts || OTP_MAX_ATTEMPTS)) {
-      await db.update(otpsTable).set({ used: true, invalidatedReason: "attempt_limit" }).where(eq(otpsTable.id, otp.id));
-      return res.status(429).json({ error: "Too many incorrect attempts. Please request a new code.", code: "OTP_ATTEMPT_LIMIT" });
+      await db.update(otpsTable).set({ used: true, invalidatedReason: "attempt_limit" }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false)));
+      return invalid();
     }
 
     const validCode = otpHashMatches(otp.code, hashOtp(normalizedPhone, code.trim(), purpose));
     if (!validCode) {
       const nextAttempts = sql<number>`coalesce(${otpsTable.attempts}, 0) + 1`;
       const limit = sql<number>`coalesce(nullif(${otpsTable.maxAttempts}, 0), ${OTP_MAX_ATTEMPTS})`;
-      const [updated] = await db.update(otpsTable).set({
+      await db.update(otpsTable).set({
         attempts: nextAttempts,
         used: sql<boolean>`${nextAttempts} >= ${limit}`,
         invalidatedReason: sql<string | null>`case when ${nextAttempts} >= ${limit} then 'attempt_limit' else ${otpsTable.invalidatedReason} end`,
-      }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false), otpIsUnexpired, sql`coalesce(${otpsTable.attempts}, 0) < ${limit}`)).returning({ attempts: otpsTable.attempts, used: otpsTable.used });
-      if (!updated) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
-      const attempts = updated.attempts || 0;
-      const exhausted = updated.used;
-      return res.status(exhausted ? 429 : 400).json({
-        error: exhausted ? "Too many incorrect attempts. Please request a new code." : "The verification code is incorrect.",
-        code: exhausted ? "OTP_ATTEMPT_LIMIT" : "OTP_INCORRECT",
-        attemptsRemaining: Math.max(0, (otp.maxAttempts || OTP_MAX_ATTEMPTS) - attempts),
-      });
+      }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false), otpIsUnexpired, sql`coalesce(${otpsTable.attempts}, 0) < ${limit}`));
+      return invalid();
     }
 
     const [consumed] = await db.update(otpsTable).set({ used: true, invalidatedReason: "verified" }).where(and(
@@ -355,15 +327,18 @@ router.post("/verify-otp", async (req, res) => {
       otpIsUnexpired,
       sql`coalesce(${otpsTable.attempts}, 0) < coalesce(nullif(${otpsTable.maxAttempts}, 0), ${OTP_MAX_ATTEMPTS})`,
     )).returning({ id: otpsTable.id });
-    if (!consumed) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
+    if (!consumed) return invalid();
 
     if (purpose === "registration") {
+      if (await isAuthIdentityBlacklisted(normalizedPhone)) {
+        return res.status(403).json({ error: "Registration is not permitted. Please contact Athoo Support.", code: "REGISTRATION_BLOCKED" });
+      }
       const existingUser = await db.query.usersTable.findFirst({ where: eq(usersTable.phone, normalizedPhone) });
       if (existingUser) {
         return res.status(409).json({
           error: "This phone number is already registered. Please sign in instead.",
           code: "ACCOUNT_ALREADY_EXISTS",
-          existingRole: existingUser.role,
+          ...(existingUser.role === "customer" || existingUser.role === "provider" ? { existingRole: existingUser.role } : {}),
         });
       }
       const registrationToken = signPurposeToken({

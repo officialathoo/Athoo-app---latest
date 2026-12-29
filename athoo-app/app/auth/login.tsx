@@ -555,7 +555,7 @@ export default function LoginScreen() {
                 <>
                   {otpDeliveryMessage ? (
                     <View style={styles.otpSentBox}>
-                      <Text style={[styles.otpSentText, localizedText]}>{otpDeliveryMessage}</Text>
+                      <Text style={[styles.otpSentText, localizedText]}>{tr(otpDeliveryMessage)}</Text>
                     </View>
                   ) : null}
 

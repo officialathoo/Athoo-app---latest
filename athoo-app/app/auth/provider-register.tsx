@@ -841,8 +841,7 @@ export default function ProviderRegisterScreen() {
       <OtpModal
         visible={showOtp}
         title={tr("Phone Verification")}
-        subtitle={tr("Enter the 4-digit code shown below")}
-        sentTo={form.phone}
+        subtitle={tr("If these details are eligible, a verification code will arrive. If you already have an account, sign in instead.")}
         hint={otpHint}
         onVerify={async (code: string) => {
           const res = await verifyOtpAndLogin(form.phone, code, true, "registration", "provider");

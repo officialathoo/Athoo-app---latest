@@ -6,17 +6,21 @@ import path from "node:path";
 const root = path.resolve(import.meta.dirname, "../..");
 const read = (file: string) => fs.readFileSync(path.join(root, file), "utf8");
 
-test("production OTP success requires a real portable delivery channel", () => {
+test("production OTP verification requires a real portable delivery channel; public admission is not a delivery receipt", () => {
   const source = read("api-server/src/routes/auth.ts");
   const delivery = read("api-server/src/lib/otpDelivery.ts");
   assert.match(source, /deliverAuthenticationOtp/);
-  assert.match(source, /const delivered = otpDelivery\.delivered \|\| isDev/);
+  assert.match(source, /const delivered = Boolean\(otpDelivery\?\.delivered\) \|\| isDev/);
   assert.match(source, /if \(!delivered\)/);
   assert.match(source, /OTP_DELIVERY_UNAVAILABLE/);
   assert.match(source, /function hashOtp/);
   assert.match(source, /createHmac\("sha256"/);
   assert.match(source, /codeHash: hashOtp\(normalizedPhone, code, purpose\)/);
   assert.match(source, /invalidatedReason: "delivery_failed"/);
+  const publicSend = source.slice(source.indexOf('router.post("/send-otp"'), source.indexOf('router.post("/verify-otp"'));
+  assert.match(publicSend, /if \(!delivered\) [\s\S]*?invalidatedReason: "delivery_failed"[\s\S]*?return res\.json\(accepted\(\)\)/);
+  assert.doesNotMatch(publicSend, /emailSent|whatsappSent|smsSent|deliveryChannels:/);
+  assert.match(publicSend, /return res\.json\(\{ \.\.\.accepted\(\), \.\.\.\(isDev \? \{ code \} : \{\}\) \}\)/);
   assert.match(source, /otpsTable\.phone, phone[\s\S]*otpsTable\.purpose, purpose/);
   assert.match(delivery, /OTP_DELIVERY_CHANNELS/);
   assert.match(delivery, /OTP_DELIVERY_MODE/);

@@ -81,7 +81,9 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
   const details = { phone: "03000000004", purpose: "registration", role: "customer" };
   const [sendStatus, sent] = await request("send-otp", details);
   assert.equal(sendStatus, 200, sent.code);
-  assert.deepEqual(sent.deliveryChannels, ["evolution_whatsapp"]);
+  assert.equal(sent.success, true);
+  assert.equal(Object.hasOwn(sent, "deliveryChannels"), false);
+  assert.equal(Object.hasOwn(sent, "whatsappSent"), false);
   assert.equal(Object.hasOwn(sent, "code"), false);
   assert.equal(deliveredMessage?.url, "/message/sendText/Athoo");
   assert.equal(deliveredMessage?.number, "923000000004");

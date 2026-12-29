@@ -130,3 +130,147 @@ test("real password and reset HTTP routes conceal account details while preservi
     await new Promise<void>(resolve=>transport.close(()=>resolve()));
   }
 });
+
+test("phone login and registration OTPs conceal pre-proof account state; eligible flow, cooldown and failed delivery remain safe", { timeout: 30_000 }, async () => {
+  const phone = "03000000831", unknown = "03000000832", blocked = "03000000833";
+  const failed = "03000000834", newPhone = "03000000835", provider = "03000000836";
+  await db.insert(usersTable).values([
+    { id: "phone-privacy-login", name: "CI phone login", phone, publicId: "C00831", role: "customer", accountStatus: "active" },
+    { id: "phone-privacy-blocked", name: "CI phone blocked", phone: blocked, publicId: "C00833", role: "customer", accountStatus: "active" },
+    { id: "phone-privacy-failed", name: "CI phone failure", phone: failed, publicId: "C00834", role: "customer", accountStatus: "active" },
+    { id: "phone-privacy-provider", name: "CI phone provider", phone: provider, publicId: "P00836", role: "provider", accountStatus: "active" },
+  ]);
+  await db.insert(adminBlacklistTable).values({ id: "phone-privacy-blacklist", type: "phone", value: blocked, isActive: true });
+  const deliveries = new Map<string, string[]>();
+  const transport = createServer(async (req,res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    const destination = "0" + String(body.number).slice(2);
+    assert.ok([phone, failed, newPhone, provider].includes(destination), "unexpected destination");
+    const code = String(body.text).match(/\b\d{4}\b/)?.[0] || "";
+    assert.match(code, /^\d{4}$/);
+    deliveries.set(destination, [...(deliveries.get(destination) || []), code]);
+    res.writeHead(destination === failed ? 503 : 201, {"content-type":"application/json"});
+    res.end(JSON.stringify({key:{id:"isolated-transport"}}));
+  });
+  transport.listen(0,"127.0.0.1"); await once(transport,"listening");
+  const transportAddress = transport.address();
+  assert.ok(transportAddress && typeof transportAddress !== "string");
+  Object.assign(process.env, {
+    NODE_ENV: "production",
+    ALLOW_DEV_OTP_RESPONSE: "false",
+    EVOLUTION_API_BASE_URL: "http://127.0.0.1:" + transportAddress.port,
+    EVOLUTION_API_KEY: "isolated-phone-fixture",
+    EVOLUTION_INSTANCE: "Athoo",
+    EVOLUTION_OTP_MESSAGE_TEMPLATE: "Your code is {code}.",
+    OTP_DELIVERY_MODE: "first_success",
+    OTP_DELIVERY_CHANNELS: "evolution_whatsapp",
+    EMAIL_PROVIDER: "smtp",
+    SMTP_HOST: "",
+  });
+  const app = express();
+  app.use(express.json());
+  app.use("/auth", authRouter);
+  const server = app.listen(0,"127.0.0.1"); await once(server,"listening");
+  try {
+    const listen = server.address(); assert.ok(listen && typeof listen !== "string");
+    let requestCount = 0;
+    const post = async (path: string, body: object) => {
+      requestCount++;
+      const r = await fetch("http://127.0.0.1:" + listen.port + "/auth/" + path,{
+        method:"POST",headers:{"content-type":"application/json","x-athoo-device-id":"isolated-phone-privacy-device"},
+        body:JSON.stringify(body),signal:AbortSignal.timeout(10_000),
+      });
+      return {status:r.status, body:await r.json()};
+    };
+    const send = (number: string, role = "customer", purpose = "login") => post("send-otp", {phone:number,role,purpose});
+    const verify = (number: string, code: string, role = "customer", purpose = "login") => post("verify-otp", {phone:number,code,role,purpose});
+    const latestCode = (number: string) => deliveries.get(number)?.at(-1) || "";
+    const activeOtp = (number: string, purpose = "login") => db.query.otpsTable.findFirst({
+      where:and(eq(otpsTable.phone,number),eq(otpsTable.purpose,purpose),eq(otpsTable.used,false)),
+    });
+
+    // 24 requests against the same real phone, with an actual provider fixture.
+    const burstAt = performance.now();
+    const burst = await Promise.all(Array.from({length:24},()=>send(phone)));
+    const sendElapsedMs = Math.round(performance.now()-burstAt);
+    const accepted = burst[0];
+    assert.equal(accepted.status,200);
+    assert.equal(accepted.body.success,true);
+    assert.deepEqual(Object.keys(accepted.body).sort(),["expiresInSeconds","message","purpose","resendAfterSeconds","success"]);
+    for (const response of burst) assert.deepEqual(response,accepted);
+    assert.equal(deliveries.get(phone)?.length,1);
+    for (const response of [await send(unknown),await send(blocked),await send(phone,"provider"),await send(provider,"customer"),await send(failed)]) {
+      assert.deepEqual(response,accepted);
+    }
+    assert.equal(deliveries.size,2);
+    assert.equal(deliveries.get(failed)?.length,1);
+    const failedOtp=await db.query.otpsTable.findFirst({where:and(eq(otpsTable.phone,failed),eq(otpsTable.purpose,"login"))});
+    assert.equal(failedOtp?.used,true);
+    assert.equal(failedOtp?.invalidatedReason,"delivery_failed");
+
+    const goodCode=latestCode(phone);
+    const incorrect = goodCode === "1234" ? "1235" : "1234";
+    const generic=await verify(unknown,incorrect);
+    assert.equal(generic.status,400);
+    assert.equal(generic.body.code,"OTP_INVALID");
+    for (const result of [await verify(blocked,incorrect),await verify(phone,goodCode,"provider"),await verify(failed,latestCode(failed))]) {
+      assert.deepEqual(result,generic);
+    }
+    const reserved=await activeOtp(phone);
+    assert.ok(reserved);
+    const attemptAt = performance.now();
+    const guesses = await Promise.all(Array.from({length:24},()=>verify(phone,incorrect)));
+    const attemptElapsedMs = Math.round(performance.now()-attemptAt);
+    for (const result of guesses) assert.deepEqual(result,generic);
+    const exhausted=await db.query.otpsTable.findFirst({where:eq(otpsTable.id,reserved.id)});
+    assert.equal(exhausted?.attempts,reserved.maxAttempts);
+    assert.equal(exhausted?.invalidatedReason,"attempt_limit");
+    assert.deepEqual(await verify(phone,goodCode),generic);
+
+    assert.deepEqual(await send(phone),accepted);
+    const expiring=await activeOtp(phone); assert.ok(expiring);
+    await db.update(otpsTable).set({expiresAt:new Date(Date.now()-1000)}).where(eq(otpsTable.id,expiring.id));
+    assert.deepEqual(await verify(phone,latestCode(phone)),generic);
+    assert.equal((await db.query.otpsTable.findFirst({where:eq(otpsTable.id,expiring.id)}))?.invalidatedReason,"expired");
+    assert.deepEqual(await send(phone),accepted);
+    const consumed = await Promise.all(Array.from({length:12},()=>verify(phone,latestCode(phone))));
+    const logged=consumed.filter(r=>r.status===200);
+    assert.equal(logged.length,1);
+    assert.ok(logged[0].body.token && logged[0].body.refreshToken);
+    assert.equal(logged[0].body.user.id,"phone-privacy-login");
+    for (const result of consumed.filter(r=>r.status!==200)) assert.deepEqual(result,generic);
+    const providerResponse=await send(provider,"provider");
+    assert.deepEqual(providerResponse,accepted);
+    const providerLogin=await verify(provider,latestCode(provider),"provider");
+    assert.equal(providerLogin.status,200);
+    assert.equal(providerLogin.body.user.id,"phone-privacy-provider");
+
+    // Registration of a genuinely new phone still yields a role-bound token.
+    // A registered phone receives a phone-only proof, then an accurate sign-in hint.
+    const newRegistration=await send(newPhone,"customer","registration");
+    const duplicate=await send(phone,"provider","registration");
+    const blockedRegistration=await send(blocked,"customer","registration");
+    assert.deepEqual(duplicate,newRegistration);
+    assert.deepEqual(blockedRegistration,newRegistration);
+    assert.deepEqual(await verify(phone,incorrect,"customer","registration"),generic);
+    const duplicateVerified=await verify(phone,latestCode(phone),"provider","registration");
+    assert.equal(duplicateVerified.status,409);
+    assert.equal(duplicateVerified.body.code,"ACCOUNT_ALREADY_EXISTS");
+    assert.equal(duplicateVerified.body.existingRole,"customer");
+    assert.equal(Object.hasOwn(duplicateVerified.body,"registrationToken"),false);
+    const registrationVerified=await verify(newPhone,latestCode(newPhone),"customer","registration");
+    assert.equal(registrationVerified.status,200);
+    assert.ok(registrationVerified.body.registrationToken);
+    assert.equal(registrationVerified.body.isNewUser,true);
+    assert.deepEqual(await verify(newPhone,latestCode(newPhone),"customer","registration"),generic);
+    assert.equal((await pool.query("SELECT count(*)::int AS count FROM otps WHERE phone = ANY($1)",[[unknown,blocked]])).rows[0].count,0);
+    assert.equal(deliveries.has(unknown),false);
+    assert.equal(deliveries.has(blocked),false);
+    console.log(JSON.stringify({phoneOtpRequests:requestCount,burst:24,sendElapsedMs,attemptElapsedMs,parallelCorrect:12,successfulSessions:logged.length,preProofResponsesUniform:true,failedDeliveryInvalidated:true,noUnknownOrBlockedDelivery:true}));
+  } finally {
+    await new Promise<void>(resolve=>server.close(()=>resolve()));
+    await new Promise<void>(resolve=>transport.close(()=>resolve()));
+  }
+});
