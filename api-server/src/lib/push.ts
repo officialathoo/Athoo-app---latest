@@ -269,6 +269,7 @@ async function sendExpoBatch(messages: PushMessage[]): Promise<PushBatchResult> 
         method: "POST",
         headers,
         body: JSON.stringify(expoMessages),
+        redirect: "error",
         signal: controller.signal,
       });
       const text = await response.text();
@@ -472,6 +473,7 @@ async function fetchExpoReceipts(tickets: PushTicketToken[]): Promise<{ invalidT
       method: "POST",
       headers,
       body: JSON.stringify({ ids: tickets.map((ticket) => ticket.id) }),
+      redirect: "error",
       signal: controller.signal,
     });
     const text = await response.text();

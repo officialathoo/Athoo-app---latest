@@ -179,7 +179,7 @@ test("registration verification, email change, recovery, and security alerts are
   assert.match(auth, /password_reset/);
   assert.match(auth, /queuePasswordChangedEmail/);
   assert.match(auth, /endpoint cannot be used to discover whether an account exists/);
-  assert.match(auth, /isDev && user \? \{ code, maskedPhone, emailSent, whatsappSent, smsSent, deliveryChannel \} : \{\}/);
+  assert.match(auth, /isDev && user && otpId \? \{ code, maskedPhone, emailSent, whatsappSent, smsSent, deliveryChannel \} : \{\}/);
   assert.match(account, /purpose: "email_change"/);
   assert.match(account, /EMAIL_IN_USE/);
   assert.match(account, /revokeAllUserSessions\(req\.user!\.userId, "email_changed"\)/);

@@ -23,6 +23,7 @@ import crypto from "crypto";
 import { accountUnavailableResponse, cleanOtpPurpose, otpHashMatches, OTP_TTL_SECONDS, OTP_MAX_ATTEMPTS, OTP_RESEND_COOLDOWN_SECONDS, type OtpPurpose } from "../lib/authOtpPolicy";
 import { hasSeenDevice, normalizeEmailAddress, queueNewDeviceEmail, queuePasswordChangedEmail, queueWelcomeEmail, sendEmailChallenge, verifyEmailChallenge } from "../lib/emailAuth";
 import { commitPasswordReset } from "../lib/passwordReset";
+import { sealResetChallenge, openResetChallenge, isSealedResetChallenge, GENERIC_RESET_CODE_ERROR, GENERIC_PASSWORD_LOGIN_ERROR } from "../lib/resetChallenge";
 import { disconnectUserSessions } from "../lib/sessionConnections";
 import { reserveAuthenticationOtp } from "../lib/otpReservation";
 import { deliverAuthenticationOtp } from "../lib/otpDelivery";
@@ -32,6 +33,9 @@ import { dateOnly, validateDocumentValidity } from "../lib/documentValidity";
 import { publicUserId } from "../lib/publicIds";
 
 const router = Router();
+
+// A valid cost-10 bcrypt hash used only to equalize failed password work.
+const DUMMY_PASSWORD_LOGIN_HASH = "$2b$10$TqZe.5UOKnsMu0HC7uvkLeRs6hcMVKlRMKXbePsDMPB5MAIeRLROO";
 
 function firstHeaderValue(value: string | string[] | undefined): string | null {
   if (Array.isArray(value)) return value[0] ?? null;
@@ -1466,57 +1470,30 @@ router.post("/login", async (req, res) => {
       ),
     });
     const user = identityMatches.find((candidate) => candidate.role === expectedRole) || null;
-    if (!user) {
-      const otherAccount = identityMatches.find((candidate) => candidate.role === "customer" || candidate.role === "provider");
-      if (otherAccount) {
-        const actualRole = otherAccount.role === "provider" ? "provider" : "customer";
-        return res.status(409).json({
-          error: `This account is registered as a ${actualRole}. Choose ${actualRole === "provider" ? "Provider" : "Customer"} sign in.`,
-          code: "ACCOUNT_ROLE_MISMATCH",
-          actualRole,
-        });
+    const otherAccount = identityMatches.find((candidate) => candidate.role === "customer" || candidate.role === "provider");
+    const candidate = user || otherAccount;
+    // Run one password check for unknown, OTP-only and known accounts alike.
+    // Account/role/status hints are revealed only after proof of the password.
+    const valid = await bcrypt.compare(password, candidate?.password || DUMMY_PASSWORD_LOGIN_HASH);
+    if (!candidate?.password || !valid) {
+      if (user) {
+        db.insert(loginHistoryTable).values({ id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: user.role, method: "password", success: false, failReason: "Invalid credentials", ipAddress: req.ip, userAgent: req.headers["user-agent"] || null, deviceId: String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase() || null }).catch(() => {});
       }
-      return res.status(404).json({
-        error: normalizedIdentifier.includes("@")
-          ? "No active Athoo account was found with this email address."
-          : "No active Athoo account was found with this phone number.",
-        code: "ACCOUNT_NOT_FOUND",
+      return res.status(401).json(GENERIC_PASSWORD_LOGIN_ERROR);
+    }
+    if (!user) {
+      const actualRole = candidate.role === "provider" ? "provider" : "customer";
+      return res.status(409).json({
+        error: `This account is registered as a ${actualRole}. Choose ${actualRole === "provider" ? "Provider" : "Customer"} sign in.`,
+        code: "ACCOUNT_ROLE_MISMATCH",
+        actualRole,
       });
     }
     const unavailable = accountUnavailableResponse(user, expectedRole);
-    if (unavailable) {
-      return res.status(unavailable.status).json({ error: unavailable.error, code: unavailable.code });
-    }
+    if (unavailable) return res.status(unavailable.status).json({ error: unavailable.error, code: unavailable.code });
 
-    // Check admin blacklist (phone or email)
-    const blacklisted = await db.query.adminBlacklistTable.findFirst({
-      where: and(
-        eq(adminBlacklistTable.isActive, true),
-        or(
-          eq(adminBlacklistTable.value, normalizedPhone),
-          eq(adminBlacklistTable.value, normalizedEmail)
-        )
-      ),
-    });
-    if (blacklisted) {
-      res.status(403).json({ error: "This account is suspended. Please contact Athoo Support.", code: "ACCOUNT_SUSPENDED" });
-      return;
-    }
-
-    if (!user.password) {
-      res.status(401).json({
-        error: "This account uses OTP login. Please sign in with your phone number and OTP instead.",
-        code: "OTP_LOGIN_REQUIRED",
-      });
-      return;
-    }
-
-    const valid = await bcrypt.compare(password, user.password);
-
-    if (!valid) {
-      db.insert(loginHistoryTable).values({ id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: user.role, method: "password", success: false, failReason: "Incorrect password", ipAddress: req.ip, userAgent: req.headers["user-agent"] || null, deviceId: String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase() || null }).catch(() => {});
-      res.status(401).json({ error: "Incorrect password. Please try again.", code: "PASSWORD_INCORRECT" });
-      return;
+    if (await isAuthIdentityBlacklisted(user.phone, user.email)) {
+      return res.status(403).json({ error: "This account is suspended. Please contact Athoo Support.", code: "ACCOUNT_SUSPENDED" });
     }
 
     const userAgent = String(req.headers["user-agent"] || "");
@@ -1525,7 +1502,7 @@ router.post("/login", async (req, res) => {
       hasSeenDevice(user.id, deviceId, userAgent),
       recordUserActivity(user, true),
     ]);
-    const session = await issueSession(user, req, user.password);
+    const session = await issueSession(user, req, candidate.password);
     const token = session.token;
 
     db.insert(loginHistoryTable).values({ id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: user.role, method: "password", success: true, ipAddress: req.ip, userAgent: userAgent || null, deviceId: deviceId || null }).catch(() => {});
@@ -1610,9 +1587,10 @@ router.post("/set-password", requireAuth, async (req: AuthRequest, res: Response
 router.post("/forgot-password/send-otp", async (req, res) => {
   try {
     const { phone, email, identifier, role: rawRole } = req.body;
-    const rawInput = String(identifier || phone || email || "").trim();
+    const suppliedIdentity = identifier || phone || email;
+    const rawInput = typeof suppliedIdentity === "string" ? suppliedIdentity.trim() : "";
 
-    if (!rawInput || rawInput.length < 3) {
+    if (!rawInput || rawInput.length < 3 || rawInput.length > 320) {
       return res.status(400).json({ error: "A valid phone number or email address is required" });
     }
 
@@ -1663,6 +1641,7 @@ router.post("/forgot-password/send-otp", async (req, res) => {
     }
 
     if (user?.role === "admin") user = undefined;
+    if (user && await isAuthIdentityBlacklisted(user.phone, user.email)) user = undefined;
 
     const code = generateOtp();
     const isDev = process.env.NODE_ENV === "development" && process.env.ALLOW_DEV_OTP_RESPONSE === "true";
@@ -1671,6 +1650,7 @@ router.post("/forgot-password/send-otp", async (req, res) => {
     let smsSent = false;
     let deliveryChannel: string | null = null;
     let otpId: string | null = null;
+    let challengeOtpId: string | null = null;
     if (user) {
       const reservation = await reserveAuthenticationOtp({
         id: generateId(),
@@ -1683,6 +1663,7 @@ router.post("/forgot-password/send-otp", async (req, res) => {
         maxAttempts: OTP_MAX_ATTEMPTS,
       });
       if (reservation.ok) otpId = reservation.id;
+      challengeOtpId = reservation.ok ? reservation.id : reservation.existingId;
     }
 
     if (user && otpId) {
@@ -1722,7 +1703,7 @@ router.post("/forgot-password/send-otp", async (req, res) => {
       ? "*".repeat(Math.max(0, normalizedPhone.length - 4)) + normalizedPhone.slice(-4)
       : "****";
     const challengeToken = signPurposeToken(
-      { userId: `reset-challenge:${normalizedPhone}`, role: "reset", purpose: "password_reset_challenge" },
+      { userId: sealResetChallenge(challengeOtpId), role: "reset", purpose: "password_reset_challenge" },
       "10m",
     );
 
@@ -1733,7 +1714,7 @@ router.post("/forgot-password/send-otp", async (req, res) => {
       resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
       // Delivery details are intentionally hidden outside development so this
       // endpoint cannot be used to discover whether an account exists.
-      ...(isDev && user ? { code, maskedPhone, emailSent, whatsappSent, smsSent, deliveryChannel } : {}),
+      ...(isDev && user && otpId ? { code, maskedPhone, emailSent, whatsappSent, smsSent, deliveryChannel } : {}),
       message: "If an account matches those details, a reset OTP has been sent.",
     });
   } catch (e) {
@@ -1753,33 +1734,51 @@ router.post("/forgot-password/verify-otp", async (req, res) => {
     }
 
     let normalizedPhone = "";
+    let challengeOtpId: string | null = null;
+    let sealed = false;
     if (challengeToken) {
+      if (typeof challengeToken !== "string" || challengeToken.length > 4096) {
+        return res.status(400).json(GENERIC_RESET_CODE_ERROR);
+      }
       const challenge = verifyToken(challengeToken);
       if (
         !challenge ||
         challenge.tokenType !== "purpose" ||
         challenge.role !== "reset" ||
         challenge.purpose !== "password_reset_challenge" ||
-        !String(challenge.userId || "").startsWith("reset-challenge:")
+        typeof challenge.userId !== "string"
       ) {
         return res.status(400).json({ error: "Reset request is invalid or expired. Please start again." });
       }
-      normalizedPhone = String(challenge.userId).slice("reset-challenge:".length);
+      sealed = isSealedResetChallenge(challenge.userId);
+      if (sealed) {
+        challengeOtpId = openResetChallenge(challenge.userId);
+        if (!challengeOtpId) return res.status(400).json(GENERIC_RESET_CODE_ERROR);
+      } else {
+        // Accept only short-lived pre-rollout tokens during a rolling deployment.
+        if (!challenge.userId.startsWith("reset-challenge:")) return res.status(400).json(GENERIC_RESET_CODE_ERROR);
+        normalizedPhone = cleanPhone(challenge.userId.slice("reset-challenge:".length));
+        if (!normalizedPhone) return res.status(400).json(GENERIC_RESET_CODE_ERROR);
+      }
     } else {
       // Backward compatibility for an older mobile build during rollout.
-      normalizedPhone = cleanPhone(String(phone || ""));
+      normalizedPhone = typeof phone === "string" && phone.length <= 32 ? cleanPhone(phone) : "";
+      if (!normalizedPhone) return res.status(400).json(GENERIC_RESET_CODE_ERROR);
     }
 
-    const otp = await latestOtp(normalizedPhone, "password_reset");
-    if (otp?.used && otp.invalidatedReason === "attempt_limit") {
-      return res.status(429).json({ error: "Too many incorrect attempts. Please request a new code.", code: "OTP_ATTEMPT_LIMIT" });
-    }
+    // v2 binds to one OTP record, including during resends/cooldown. Decoys
+    // have indistinguishable signed claims but never reference a stored OTP.
+    const otp = sealed
+      ? await db.query.otpsTable.findFirst({ where: and(eq(otpsTable.id, challengeOtpId!), eq(otpsTable.purpose, "password_reset")) })
+      : await latestOtp(normalizedPhone, "password_reset");
+    if (sealed && otp) normalizedPhone = otp.phone;
+    const reject = () => res.status(400).json(GENERIC_RESET_CODE_ERROR);
     if (!otp || otp.used) {
-      return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
+      return reject();
     }
     if (new Date(otp.expiresAt).getTime() <= Date.now()) {
       await db.update(otpsTable).set({ used: true, invalidatedReason: "expired" }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false)));
-      return res.status(400).json({ error: "The OTP has expired. Please request a new code.", code: "OTP_EXPIRED" });
+      return reject();
     }
     const validCode = otpHashMatches(otp.code, hashOtp(normalizedPhone, code.trim(), "password_reset"));
     if (!validCode) {
@@ -1790,12 +1789,15 @@ router.post("/forgot-password/verify-otp", async (req, res) => {
         used: sql<boolean>`${nextAttempts} >= ${limit}`,
         invalidatedReason: sql<string | null>`case when ${nextAttempts} >= ${limit} then 'attempt_limit' else ${otpsTable.invalidatedReason} end`,
       }).where(and(eq(otpsTable.id, otp.id), eq(otpsTable.used, false), otpIsUnexpired, sql`coalesce(${otpsTable.attempts}, 0) < ${limit}`)).returning({ attempts: otpsTable.attempts, used: otpsTable.used });
-      if (!updated) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
-      const exhausted = updated.used;
-      return res.status(exhausted ? 429 : 400).json({
-        error: exhausted ? "Too many incorrect attempts. Please request a new code." : "The OTP is incorrect.",
-        code: exhausted ? "OTP_ATTEMPT_LIMIT" : "OTP_INCORRECT",
-      });
+      return reject();
+    }
+
+    // Do not allow a previously issued code to authenticate a user whose
+    // role or blacklist status has changed since challenge issuance.
+    const currentUser = await db.query.usersTable.findFirst({ where: eq(usersTable.phone, normalizedPhone) });
+    if (!currentUser || currentUser.role === "admin" || (otp.role && otp.role !== currentUser.role) ||
+      await isAuthIdentityBlacklisted(currentUser.phone, currentUser.email)) {
+      return reject();
     }
 
     const [consumed] = await db.update(otpsTable).set({ used: true, invalidatedReason: "verified" }).where(and(
@@ -1803,7 +1805,7 @@ router.post("/forgot-password/verify-otp", async (req, res) => {
       otpIsUnexpired,
       sql`coalesce(${otpsTable.attempts}, 0) < coalesce(nullif(${otpsTable.maxAttempts}, 0), ${OTP_MAX_ATTEMPTS})`,
     )).returning({ id: otpsTable.id });
-    if (!consumed) return res.status(400).json({ error: "Invalid or expired OTP", code: "OTP_INVALID" });
+    if (!consumed) return reject();
 
     // Issue a short-lived reset token — step 3 MUST present this to prove OTP was verified.
     // Without it, any caller who knows a phone number could skip to step 3.
@@ -1823,7 +1825,7 @@ router.post("/forgot-password/reset", async (req, res) => {
   try {
     const { resetToken, newPassword } = req.body;
 
-    if (typeof resetToken !== "string" || !resetToken || typeof newPassword !== "string" || newPassword.length < 8 || Buffer.byteLength(newPassword, "utf8") > 72) {
+    if (typeof resetToken !== "string" || !resetToken || resetToken.length > 4096 || typeof newPassword !== "string" || newPassword.length < 8 || Buffer.byteLength(newPassword, "utf8") > 72) {
       return res.status(400).json({ error: "Valid reset token and password (min 8 chars) required" });
     }
 
@@ -1841,7 +1843,7 @@ router.post("/forgot-password/reset", async (req, res) => {
       where: eq(usersTable.phone, normalizedPhone),
     });
 
-    if (!user || user.role === "admin") {
+    if (!user || user.role === "admin" || await isAuthIdentityBlacklisted(user.phone, user.email)) {
       return res.status(400).json({ error: "Reset token is invalid or expired. Please start over." });
     }
 

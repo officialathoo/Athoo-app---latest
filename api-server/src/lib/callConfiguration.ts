@@ -174,6 +174,7 @@ async function generateCloudflareTurnConfiguration(subjectId: string): Promise<R
           Accept: "application/json",
         },
         body: JSON.stringify({ ttl: settings.ttlSeconds }),
+        redirect: "error",
         signal: controller.signal,
       });
 

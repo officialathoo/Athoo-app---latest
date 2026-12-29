@@ -1,3 +1,4 @@
+import { fetchConfiguredUpstream } from "../lib/outboundHttp.ts";
 import { isIP } from "node:net";
 
 export type JsonRecord = Record<string, unknown>;
@@ -138,11 +139,5 @@ export async function fetchWithTimeout(
   init: RequestInit,
   timeoutMs: number,
 ): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
+  return fetchConfiguredUpstream(url, init, timeoutMs);
 }
