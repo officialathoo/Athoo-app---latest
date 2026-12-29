@@ -111,8 +111,10 @@ export default function EmailVerificationScreen() {
       if (__DEV__ && result.code) setCode(result.code);
 
       Alert.alert(
-        tr("Email sent"),
-        tr("A new 6-digit verification code was sent to your email."),
+        tr(publicLoginVerification ? "Request received" : "Email sent"),
+        tr(publicLoginVerification
+          ? "If the email is eligible, a verification code will arrive. Check your inbox and spam folder."
+          : "A new 6-digit verification code was sent to your email."),
       );
     } catch (error) {
       Alert.alert(
@@ -177,7 +179,7 @@ export default function EmailVerificationScreen() {
         <Text style={[styles.title, localizedText]}>{tr("Verify your email")}</Text>
         <Text style={[styles.subtitle, localizedText]}>
           {verificationEmail
-            ? tr("Enter the code sent to {{email}}.", { email: verificationEmail })
+            ? tr(publicLoginVerification ? "If a code arrives at {{email}}, enter it below." : "Enter the code sent to {{email}}.", { email: verificationEmail })
             : tr("Add an email address from your profile before verification.")}
         </Text>
 

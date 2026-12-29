@@ -102,6 +102,18 @@ export default function LoginScreen() {
     setOtpResendIn(0);
   };
 
+  const openEmailVerification = () => {
+    if (loading) return;
+    if (!/^\S+@\S+\.\S+$/.test(email.trim())) {
+      Alert.alert(tr("Invalid Email"), tr("Please enter a valid email address."));
+      return;
+    }
+    router.push({
+      pathname: "/auth/email-verification" as any,
+      params: { role: isProvider ? "provider" : "customer", email: email.trim().toLowerCase(), mode: "login" },
+    });
+  };
+
   const handleSendOtp = async () => {
     if (loading || otpResendIn > 0) return;
     if (otpChannel === "phone") {
@@ -139,15 +151,7 @@ export default function LoginScreen() {
             },
             {
               text: tr("Verify Email Now"),
-              onPress: () =>
-                router.push({
-                  pathname: "/auth/email-verification" as any,
-                  params: {
-                    role: roleValue,
-                    email: email.trim().toLowerCase(),
-                    mode: "login",
-                  },
-                }),
+              onPress: openEmailVerification,
             },
           ],
         );
@@ -640,6 +644,18 @@ export default function LoginScreen() {
                     </Text>
                   </Pressable>
                 </>
+              )}
+              {otpChannel === "email" && (
+                <Pressable
+                  testID="login-email-verification"
+                  style={styles.changePhoneBtn}
+                  onPress={openEmailVerification}
+                  disabled={loading}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: loading }}
+                >
+                  <Text style={[styles.changePhoneText, localizedText]}>{tr("Verify Email Now")}</Text>
+                </Pressable>
               )}
             </View>
           )}

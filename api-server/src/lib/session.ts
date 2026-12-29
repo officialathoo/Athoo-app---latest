@@ -1,4 +1,5 @@
 import { adminMfaPolicy } from "./adminMfa";
+import { accountUnavailableResponse } from "./authOtpPolicy";
 import crypto from "node:crypto";
 import { isCommissionRestricted } from "../domain/commissionDeadline";
 import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
@@ -46,7 +47,7 @@ export function lockAccountSessionChanges(tx: Transaction, userId: string) {
 
 export class SessionCredentialsChangedError extends Error {}
 
-export async function createSession(user: any, meta: SessionMeta = {}, refreshDays = REFRESH_SESSION_DAYS, proof?: { passwordHash: string; adminMfaVerified?: boolean }) {
+export async function createSession(user: any, meta: SessionMeta = {}, refreshDays = REFRESH_SESSION_DAYS, proof?: { passwordHash: string; adminMfaVerified?: boolean } | { verifiedEmail: string; adminMfaVerified?: never }) {
   const sessionId = crypto.randomUUID();
   const refreshToken = newRefreshToken();
   const expiresAt = new Date(Date.now() + refreshDays * 24 * 60 * 60 * 1000);
@@ -61,7 +62,13 @@ export async function createSession(user: any, meta: SessionMeta = {}, refreshDa
     if (user.role === "admin" && adminMfaPolicy(user.id).required && !proof?.adminMfaVerified) {
       throw new SessionCredentialsChangedError();
     }
-    if (proof) {
+    if (proof && "verifiedEmail" in proof) {
+      const [current] = await tx.select().from(usersTable).where(eq(usersTable.id, user.id)).for("update");
+      if (!current || current.role !== user.role || !current.emailVerified ||
+          current.email?.trim().toLowerCase() !== proof.verifiedEmail || accountUnavailableResponse(current)) {
+        throw new SessionCredentialsChangedError("Verified email changed before sign-in finished");
+      }
+    } else if (proof) {
       const current = await tx.query.usersTable.findFirst({
         where: and(eq(usersTable.id, user.id), eq(usersTable.role, user.role), eq(usersTable.password, proof.passwordHash)),
         columns: { id: true },

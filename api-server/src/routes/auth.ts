@@ -22,7 +22,7 @@ import { cleanupReplacedOwnedMedia } from "../lib/mediaLifecycle";
 import * as bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { accountUnavailableResponse, cleanOtpPurpose, otpHashMatches, OTP_TTL_SECONDS, OTP_MAX_ATTEMPTS, OTP_RESEND_COOLDOWN_SECONDS, type OtpPurpose } from "../lib/authOtpPolicy";
-import { hasSeenDevice, normalizeEmailAddress, queueNewDeviceEmail, queuePasswordChangedEmail, queueWelcomeEmail, sendEmailChallenge, verifyEmailChallenge } from "../lib/emailAuth";
+import { getEmailOtpPolicy, hasSeenDevice, markCurrentEmailVerified, normalizeEmailAddress, queueNewDeviceEmail, queuePasswordChangedEmail, queueWelcomeEmail, sendEmailChallenge, verifyEmailChallenge } from "../lib/emailAuth";
 import { commitPasswordReset } from "../lib/passwordReset";
 import { sealResetChallenge, openResetChallenge, isSealedResetChallenge, GENERIC_RESET_CODE_ERROR, GENERIC_PASSWORD_LOGIN_ERROR } from "../lib/resetChallenge";
 import { disconnectUserSessions } from "../lib/sessionConnections";
@@ -70,12 +70,34 @@ function normalizedEmailCondition(email: string) {
 }
 
 async function findEmailLoginUser(email: string, expectedRole: "customer" | "provider") {
-  const matches = await db.query.usersTable.findMany({ where: normalizedEmailCondition(email) });
-  return matches.find((candidate) => candidate.role === expectedRole)
-    || matches.find((candidate) => candidate.emailVerified === true)
-    || matches[0]
-    || null;
+  const matches = await db.query.usersTable.findMany({
+    where: normalizedEmailCondition(email),
+    orderBy: sql`${usersTable.emailVerified} DESC NULLS LAST`, limit: 2,
+  });
+  const first = matches[0];
+  // The unique verified owner wins. Historical ambiguous unverified addresses
+  // must be resolved by authenticated account verification, not guessed.
+  if (!first || first.role !== expectedRole) return null;
+  return first.emailVerified || matches.length === 1 ? first : null;
 }
+
+function publicEmailAdmission(email: string, purpose: "login" | "verify_email") {
+  const policy = getEmailOtpPolicy();
+  return {
+    success: true,
+    maskedEmail: email.replace(/^(.{1,2}).*(@.*)$/, "$1***$2"),
+    expiresInSeconds: policy.ttlSeconds,
+    resendAfterSeconds: policy.resendAfterSeconds,
+    message: purpose === "login"
+      ? "If the email is eligible, a sign-in code will arrive. Verify your email or use another sign-in method if needed."
+      : "If the email is eligible, a verification code will arrive. Check your inbox and spam folder.",
+  };
+}
+
+const publicEmailInvalid = {
+  error: "The email code is invalid, expired, or no longer available. Request a new code if needed.",
+  code: "EMAIL_OTP_INVALID",
+};
 
 function cleanRole(role?: string): "customer" | "provider" | null {
   if (role === "customer" || role === "provider") return role;
@@ -402,41 +424,16 @@ router.post("/email/send-otp", async (req, res) => {
     const expectedRole = cleanRole(req.body?.role);
     if (!email) return res.status(400).json({ error: "Enter a valid email address.", code: "INVALID_EMAIL" });
     if (!expectedRole) return res.status(400).json({ error: "Select Customer or Provider before requesting an email code.", code: "ROLE_REQUIRED" });
-
+    const accepted = publicEmailAdmission(email, "login");
     const user = await findEmailLoginUser(email, expectedRole);
-    const unavailable = accountUnavailableResponse(user, expectedRole);
-    if (unavailable) return res.status(unavailable.status).json({ error: unavailable.error, code: unavailable.code });
-    if (!user) return res.status(404).json({ error: "No active Athoo account was found with this email address.", code: "ACCOUNT_NOT_FOUND" });
-    if (await isAuthIdentityBlacklisted(user.phone, email)) {
-      return res.status(403).json({ error: "This account is suspended. Please contact Athoo Support.", code: "ACCOUNT_SUSPENDED" });
-    }
-    if (!user.emailVerified) {
-      return res.status(403).json({ error: "Verify this email from your Athoo profile before using email OTP login.", code: "EMAIL_NOT_VERIFIED" });
-    }
-
+    if (accountUnavailableResponse(user, expectedRole) || !user || !user.emailVerified ||
+        await isAuthIdentityBlacklisted(user.phone, email)) return res.json(accepted);
     const result = await sendEmailChallenge({ userId: user.id, email, name: user.name, role: expectedRole, purpose: "login" });
-    if (!result.success) {
-      const status = result.errorCode === "EMAIL_OTP_RESEND_COOLDOWN" ? 429 : 503;
-      return res.status(status).json({
-        error: result.errorCode === "EMAIL_OTP_RESEND_COOLDOWN"
-          ? `Please wait ${result.resendAfterSeconds} seconds before requesting another email code.`
-          : "The sign-in email could not be delivered. Please try another login method or contact support.",
-        code: result.errorCode,
-        retryAfterSeconds: result.resendAfterSeconds,
-      });
-    }
-    const maskedEmail = email.replace(/^(.{1,2}).*(@.*)$/, "$1***$2");
-    return res.json({
-      success: true,
-      maskedEmail,
-      expiresInSeconds: result.expiresInSeconds,
-      resendAfterSeconds: result.resendAfterSeconds,
-      message: `Sign-in code sent to ${maskedEmail}.`,
-      ...(result.code ? { code: result.code } : {}),
-    });
+    // Admission is not a delivery receipt. Provider errors and cooldown remain internal.
+    return res.json({ ...accepted, ...(result.code ? { code: result.code } : {}) });
   } catch (error) {
     logger.error({ err: error }, "email login OTP send failed");
-    return res.status(500).json({ error: "We could not send the email sign-in code.", code: "EMAIL_OTP_SEND_FAILED" });
+    return res.status(500).json({ error: "We could not request the email sign-in code.", code: "EMAIL_OTP_SEND_FAILED" });
   }
 });
 
@@ -444,106 +441,19 @@ router.post("/email/verification/send", async (req, res) => {
   try {
     const email = normalizeEmailAddress(req.body?.email);
     const expectedRole = cleanRole(req.body?.role);
-
-    if (!email) {
-      return res.status(400).json({
-        error: "Enter a valid email address.",
-        code: "INVALID_EMAIL",
-      });
-    }
-
-    if (!expectedRole) {
-      return res.status(400).json({
-        error: "Select Customer or Provider before verifying your email.",
-        code: "ROLE_REQUIRED",
-      });
-    }
-
+    if (!email) return res.status(400).json({ error: "Enter a valid email address.", code: "INVALID_EMAIL" });
+    if (!expectedRole) return res.status(400).json({ error: "Select Customer or Provider before verifying your email.", code: "ROLE_REQUIRED" });
+    const accepted = publicEmailAdmission(email, "verify_email");
     const user = await findEmailLoginUser(email, expectedRole);
-    const unavailable = accountUnavailableResponse(user, expectedRole);
-
-    if (unavailable) {
-      return res.status(unavailable.status).json({
-        error: unavailable.error,
-        code: unavailable.code,
-      });
-    }
-
-    if (!user) {
-      return res.status(404).json({
-        error: "No active Athoo account was found with this email address.",
-        code: "ACCOUNT_NOT_FOUND",
-      });
-    }
-
-    if (await isAuthIdentityBlacklisted(user.phone, email)) {
-      return res.status(403).json({
-        error: "This account is suspended. Please contact Athoo Support.",
-        code: "ACCOUNT_SUSPENDED",
-      });
-    }
-
-    if (user.emailVerified) {
-      return res.json({
-        success: true,
-        alreadyVerified: true,
-      });
-    }
-
-    const existingVerifiedOwner = await db.query.usersTable.findFirst({
-      where: and(
-        normalizedEmailCondition(email),
-        eq(usersTable.emailVerified, true),
-      ),
-    });
-
-    if (existingVerifiedOwner && existingVerifiedOwner.id !== user.id) {
-      return res.status(409).json({
-        error: "This email address is already verified on another account.",
-        code: "EMAIL_IN_USE",
-      });
-    }
-
-    const result = await sendEmailChallenge({
-      userId: user.id,
-      email,
-      name: user.name,
-      role: expectedRole,
-      purpose: "verify_email",
-    });
-
-    if (!result.success) {
-      const status =
-        result.errorCode === "EMAIL_OTP_RESEND_COOLDOWN" ? 429 : 503;
-
-      return res.status(status).json({
-        error:
-          result.errorCode === "EMAIL_OTP_RESEND_COOLDOWN"
-            ? "Please wait " +
-              result.resendAfterSeconds +
-              " seconds before requesting another email code."
-            : "The verification email could not be delivered. Please try again shortly.",
-        code: result.errorCode,
-        retryAfterSeconds: result.resendAfterSeconds,
-      });
-    }
-
-    const maskedEmail = email.replace(/^(.{1,2}).*(@.*)$/, "$1***$2");
-
-    return res.json({
-      success: true,
-      maskedEmail,
-      expiresInSeconds: result.expiresInSeconds,
-      resendAfterSeconds: result.resendAfterSeconds,
-      ...(result.code ? { code: result.code } : {}),
-    });
+    if (accountUnavailableResponse(user, expectedRole) || !user ||
+        await isAuthIdentityBlacklisted(user.phone, email)) return res.json(accepted);
+    // An already-verified mailbox is not disclosed until the caller proves
+    // possession. Public verification never returns a login session.
+    const result = await sendEmailChallenge({ userId: user.id, email, name: user.name, role: expectedRole, purpose: "verify_email" });
+    return res.json({ ...accepted, ...(result.code ? { code: result.code } : {}) });
   } catch (error) {
     logger.error({ err: error }, "public email verification send failed");
-
-    return res.status(500).json({
-      error: "We could not send the email verification code.",
-      code: "EMAIL_VERIFICATION_SEND_FAILED",
-    });
+    return res.status(500).json({ error: "We could not request the email verification code.", code: "EMAIL_VERIFICATION_SEND_FAILED" });
   }
 });
 
@@ -551,122 +461,28 @@ router.post("/email/verification/verify", async (req, res) => {
   try {
     const email = normalizeEmailAddress(req.body?.email);
     const expectedRole = cleanRole(req.body?.role);
-    const code = String(req.body?.code || "").trim();
-
+    const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
     if (!email || !/^\d{6}$/.test(code)) {
-      return res.status(400).json({
-        error: "Email and a valid 6-digit code are required.",
-        code: "EMAIL_VERIFICATION_REQUIRED",
-      });
+      return res.status(400).json({ error: "Email and a valid 6-digit code are required.", code: "EMAIL_VERIFICATION_REQUIRED" });
     }
-
-    if (!expectedRole) {
-      return res.status(400).json({
-        error: "Select Customer or Provider before verifying your email.",
-        code: "ROLE_REQUIRED",
-      });
-    }
-
+    if (!expectedRole) return res.status(400).json({ error: "Select Customer or Provider before verifying your email.", code: "ROLE_REQUIRED" });
+    const invalid = () => res.status(400).json(publicEmailInvalid);
     const user = await findEmailLoginUser(email, expectedRole);
-    const unavailable = accountUnavailableResponse(user, expectedRole);
-
-    if (unavailable) {
-      return res.status(unavailable.status).json({
-        error: unavailable.error,
-        code: unavailable.code,
-      });
-    }
-
-    if (!user) {
-      return res.status(404).json({
-        error: "No active Athoo account was found with this email address.",
-        code: "ACCOUNT_NOT_FOUND",
-      });
-    }
-
-    if (await isAuthIdentityBlacklisted(user.phone, email)) {
-      return res.status(403).json({
-        error: "This account is suspended. Please contact Athoo Support.",
-        code: "ACCOUNT_SUSPENDED",
-      });
-    }
-
-    if (user.emailVerified) {
-      return res.json({
-        success: true,
-        alreadyVerified: true,
-      });
-    }
-
-    const existingVerifiedOwner = await db.query.usersTable.findFirst({
-      where: and(
-        normalizedEmailCondition(email),
-        eq(usersTable.emailVerified, true),
-      ),
-    });
-
-    if (existingVerifiedOwner && existingVerifiedOwner.id !== user.id) {
-      return res.status(409).json({
-        error: "This email address is already verified on another account.",
-        code: "EMAIL_IN_USE",
-      });
-    }
-
-    const verified = await verifyEmailChallenge({
-      userId: user.id,
-      email,
-      purpose: "verify_email",
-      code,
-      role: expectedRole,
-    });
-
-    if (!verified.success) {
-      const status =
-        verified.code === "EMAIL_OTP_ATTEMPT_LIMIT" ? 429 : 400;
-
-      return res.status(status).json({
-        error:
-          verified.code === "EMAIL_OTP_EXPIRED"
-            ? "The email verification code has expired. Request a new code."
-            : verified.code === "EMAIL_OTP_ATTEMPT_LIMIT"
-              ? "Too many incorrect attempts. Request a new code."
-              : "The email verification code is incorrect.",
-        code: verified.code,
-        attemptsRemaining: verified.attemptsRemaining,
-      });
-    }
-
+    if (accountUnavailableResponse(user, expectedRole) || !user ||
+        await isAuthIdentityBlacklisted(user.phone, email)) return invalid();
+    const verified = await verifyEmailChallenge({ userId: user.id, email, purpose: "verify_email", code, role: expectedRole });
+    if (!verified.success) return invalid();
     try {
-      await db
-        .update(usersTable)
-        .set({
-          emailVerified: true,
-          updatedAt: new Date(),
-        })
-        .where(eq(usersTable.id, user.id));
+      const updated = await markCurrentEmailVerified(user.id, email, expectedRole);
+      if (!updated) return invalid();
     } catch (error) {
-      if (postgresErrorCode(error) === "23505") {
-        return res.status(409).json({
-          error: "This email address is already verified on another account.",
-          code: "EMAIL_IN_USE",
-        });
-      }
-
+      if (postgresErrorCode(error) === "23505") return invalid();
       throw error;
     }
-
-    // Verification proves ownership of the mailbox only.
-    // A normal password/OTP login is still required to create a session.
-    return res.json({
-      success: true,
-    });
+    return res.json({ success: true });
   } catch (error) {
     logger.error({ err: error }, "public email verification failed");
-
-    return res.status(500).json({
-      error: "We could not verify the email address.",
-      code: "EMAIL_VERIFICATION_FAILED",
-    });
+    return res.status(500).json({ error: "We could not verify the email address.", code: "EMAIL_VERIFICATION_FAILED" });
   }
 });
 
@@ -674,40 +490,31 @@ router.post("/email/verify-otp", async (req, res) => {
   try {
     const email = normalizeEmailAddress(req.body?.email);
     const expectedRole = cleanRole(req.body?.role);
-    const code = String(req.body?.code || "").trim();
+    const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
     if (!email || !/^\d{6}$/.test(code)) return res.status(400).json({ error: "Email and a valid 6-digit code are required.", code: "EMAIL_OTP_REQUIRED" });
     if (!expectedRole) return res.status(400).json({ error: "Select Customer or Provider before verifying the email code.", code: "ROLE_REQUIRED" });
-
+    const invalid = () => res.status(400).json(publicEmailInvalid);
     const user = await findEmailLoginUser(email, expectedRole);
-    const unavailable = accountUnavailableResponse(user, expectedRole);
-    if (unavailable) return res.status(unavailable.status).json({ error: unavailable.error, code: unavailable.code });
-    if (!user) return res.status(404).json({ error: "No active Athoo account was found with this email address.", code: "ACCOUNT_NOT_FOUND" });
-    if (!user.emailVerified) return res.status(403).json({ error: "This email is not verified.", code: "EMAIL_NOT_VERIFIED" });
-    if (await isAuthIdentityBlacklisted(user.phone, email)) {
-      return res.status(403).json({ error: "This account is suspended. Please contact Athoo Support.", code: "ACCOUNT_SUSPENDED" });
-    }
-
+    if (accountUnavailableResponse(user, expectedRole) || !user || !user.emailVerified ||
+        await isAuthIdentityBlacklisted(user.phone, email)) return invalid();
     const verified = await verifyEmailChallenge({ userId: user.id, email, purpose: "login", code, role: expectedRole });
-    if (!verified.success) {
-      const status = verified.code === "EMAIL_OTP_ATTEMPT_LIMIT" ? 429 : 400;
-      return res.status(status).json({
-        error: verified.code === "EMAIL_OTP_EXPIRED"
-          ? "The email sign-in code has expired. Request a new code."
-          : verified.code === "EMAIL_OTP_ATTEMPT_LIMIT"
-            ? "Too many incorrect attempts. Request a new code."
-            : "The email sign-in code is incorrect.",
-        code: verified.code,
-        attemptsRemaining: verified.attemptsRemaining,
-      });
-    }
+    if (!verified.success) return invalid();
 
     const userAgent = String(req.headers["user-agent"] || "");
     const deviceId = String(req.headers["x-athoo-device-id"] || "").trim().toLowerCase();
+    // Revalidate the mailbox and role under the account session lock. A code
+    // consumed just before an email change cannot create a new session.
+    let session;
+    try {
+      session = await createSession(user, { ipAddress: req.ip, userAgent, deviceId }, undefined, { verifiedEmail: email });
+    } catch (error) {
+      if (error instanceof SessionCredentialsChangedError) return invalid();
+      throw error;
+    }
     const [seenDevice] = await Promise.all([
       hasSeenDevice(user.id, deviceId, userAgent),
       recordUserActivity(user, true),
     ]);
-    const session = await issueSession(user, req);
     await db.insert(loginHistoryTable).values({
       id: generateId(), userId: user.id, phone: user.phone, email: user.email, role: user.role,
       method: "email_otp", success: true, ipAddress: req.ip, userAgent: userAgent || null, deviceId: deviceId || null,

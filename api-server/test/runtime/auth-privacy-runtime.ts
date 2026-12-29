@@ -5,7 +5,7 @@ import { once } from "node:events";
 import express from "express";
 import * as bcrypt from "bcryptjs";
 import { db, pool } from "@workspace/db";
-import { usersTable, otpsTable, adminBlacklistTable, authSessionsTable } from "@workspace/db/schema";
+import { usersTable, otpsTable, adminBlacklistTable, authSessionsTable, emailVerificationChallengesTable } from "@workspace/db/schema";
 import { and, eq } from "drizzle-orm";
 import authSelectedRecoveryRouter from "../../src/routes/authSelectedRecovery";
 import authRouter from "../../src/routes/auth";
@@ -270,6 +270,160 @@ test("phone login and registration OTPs conceal pre-proof account state; eligibl
     assert.equal(deliveries.has(blocked),false);
     console.log(JSON.stringify({phoneOtpRequests:requestCount,burst:24,sendElapsedMs,attemptElapsedMs,parallelCorrect:12,successfulSessions:logged.length,preProofResponsesUniform:true,failedDeliveryInvalidated:true,noUnknownOrBlockedDelivery:true}));
   } finally {
+    await new Promise<void>(resolve=>server.close(()=>resolve()));
+    await new Promise<void>(resolve=>transport.close(()=>resolve()));
+  }
+});
+
+test("email OTP admission, mailbox proof, concurrent resend and stale-address races are safe", { timeout: 45_000 }, async t => {
+  const known = "ci-email-known@example.invalid", pending = "ci-email-pending@example.invalid";
+  const unknown = "ci-email-unknown@example.invalid", blocked = "ci-email-blocked@example.invalid";
+  const failed = "ci-email-failed@example.invalid", ambiguous = "ci-email-duplicate@example.invalid";
+  const raceVerify = "ci-email-race-verify@example.invalid", raceLogin = "ci-email-race-login@example.invalid";
+  const fixtures = [
+    { id: "email-privacy-known", email: known, emailVerified: true },
+    { id: "email-privacy-pending", email: pending, emailVerified: false },
+    { id: "email-privacy-blocked", email: blocked, emailVerified: true },
+    { id: "email-privacy-failed", email: failed, emailVerified: true },
+    { id: "email-privacy-duplicate1", email: ambiguous, emailVerified: false },
+    { id: "email-privacy-duplicate2", email: ambiguous, emailVerified: false },
+    { id: "email-privacy-race-verify", email: raceVerify, emailVerified: false },
+    { id: "email-privacy-race-login", email: raceLogin, emailVerified: true },
+  ];
+  await db.insert(usersTable).values(fixtures.map((item,i)=>({
+    ...item, name:"CI email fixture", phone:"0300000084"+i, publicId:"C0084"+i,
+    role:"customer", accountStatus:"active",
+  })));
+  await db.insert(adminBlacklistTable).values({ id:"email-privacy-blacklist", type:"email", value:blocked, isActive:true });
+  const deliveries = new Map<string,string[]>();
+  const transport = createServer(async (req,res)=>{
+    const chunks:Buffer[]=[];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body=JSON.parse(Buffer.concat(chunks).toString());
+    assert.ok(fixtures.some(f=>f.email===body.to));
+    const code=String(body.text).match(/\b\d{6}\b/)?.[0]||"";
+    assert.match(code,/^\d{6}$/);
+    deliveries.set(body.to,[...(deliveries.get(body.to)||[]),code]);
+    res.writeHead(body.to===failed?503:200,{"content-type":"application/json"});
+    res.end(JSON.stringify({id:"isolated-email-receipt"}));
+  });
+  transport.listen(0,"127.0.0.1"); await once(transport,"listening");
+  const addr=transport.address(); assert.ok(addr&&typeof addr!=="string");
+  const originalFetch=globalThis.fetch;
+  const providerUrl="https://isolated-email.invalid/send";
+  // Production adapter requires HTTPS. Only this synthetic origin is bridged
+  // to a real loopback HTTP provider, with no external network access.
+  t.mock.method(globalThis,"fetch",async (input: RequestInfo | URL, init?: RequestInit)=>{
+    const url=String(input);
+    if(url===providerUrl) return originalFetch("http://127.0.0.1:"+addr.port+"/send",init);
+    assert.ok(url.startsWith("http://127.0.0.1:"),"non-fixture network request blocked");
+    return originalFetch(input,init);
+  });
+  Object.assign(process.env,{
+    NODE_ENV:"production",ALLOW_DEV_OTP_RESPONSE:"false",
+    EMAIL_PROVIDER:"http_json",EMAIL_HTTP_ENDPOINT:providerUrl,
+    EMAIL_FROM_ADDRESS:"fixture@example.invalid",EMAIL_HTTP_BODY_TEMPLATE_JSON:"",
+    EMAIL_REGISTRATION_VERIFICATION_ENABLED:"true",
+  });
+  const app=express(); app.use(express.json()); app.use("/auth",authRouter);
+  const server=app.listen(0,"127.0.0.1"); await once(server,"listening");
+  try {
+    const listen=server.address(); assert.ok(listen&&typeof listen!=="string");
+    let requestCount=0;
+    const post=async(path:string,body:object)=>{
+      requestCount++;
+      const r=await fetch("http://127.0.0.1:"+listen.port+"/auth/email/"+path,{
+        method:"POST",headers:{"content-type":"application/json","x-athoo-device-id":"isolated-email-privacy-device"},
+        body:JSON.stringify(body),signal:AbortSignal.timeout(15_000),
+      });
+      return {status:r.status,body:await r.json()};
+    };
+    const send=(email:string,role="customer",verification=false)=>post(verification?"verification/send":"send-otp",{email,role});
+    const verify=(email:string,code:string,role="customer",verification=false)=>post(verification?"verification/verify":"verify-otp",{email,role,code});
+    const latest=(email:string)=>deliveries.get(email)?.at(-1)||"";
+    const withoutMask=(r:any)=>{const {maskedEmail,...body}=r.body;return {status:r.status,body};};
+    const open=async(email:string,purpose:string)=>db.query.emailVerificationChallengesTable.findFirst({
+      where:and(eq(emailVerificationChallengesTable.email,email),eq(emailVerificationChallengesTable.purpose,purpose)),
+      orderBy:(c,{desc})=>[desc(c.createdAt),desc(c.id)]
+    });
+    const age=async(email:string,purpose:string)=>{const row=await open(email,purpose);assert.ok(row);await pool.query("UPDATE email_verification_challenges SET created_at = (now() AT TIME ZONE 'UTC') - interval '1 hour' WHERE id=$1",[row.id]);};
+    const start=performance.now();
+    const burst=await Promise.all(Array.from({length:24},()=>send(known)));
+    const sendElapsedMs=Math.round(performance.now()-start);
+    const accepted=burst[0]; assert.equal(accepted.status,200);
+    assert.deepEqual(Object.keys(accepted.body).sort(),["expiresInSeconds","maskedEmail","message","resendAfterSeconds","success"]);
+    for(const r of burst) assert.deepEqual(r,accepted);
+    assert.equal(deliveries.get(known)?.length,1);
+    for(const r of [await send(unknown),await send(pending),await send(blocked),await send(known,"provider"),await send(ambiguous),await send(failed)]) assert.deepEqual(withoutMask(r),withoutMask(accepted));
+    assert.equal(deliveries.size,2);
+    assert.equal((await open(failed,"login"))?.invalidatedReason,"delivery_failed");
+    const invalid=await verify(unknown,"123456");
+    assert.equal(invalid.status,400); assert.equal(invalid.body.code,"EMAIL_OTP_INVALID");
+    const incorrect=latest(known)==="123456"?"123457":"123456";
+    for(const r of [await verify(known,latest(known),"provider"),await verify(pending,incorrect),await verify(blocked,incorrect),await verify(failed,latest(failed))]) assert.deepEqual(r,invalid);
+    const started=performance.now();
+    const guesses=await Promise.all(Array.from({length:24},()=>verify(known,incorrect)));
+    const attemptElapsedMs=Math.round(performance.now()-started);
+    for(const r of guesses) assert.deepEqual(r,invalid);
+    const exhausted=await open(known,"login"); assert.ok(exhausted);
+    assert.equal(exhausted.attempts,exhausted.maxAttempts);
+    assert.equal(exhausted.invalidatedReason,"attempt_limit");
+    assert.deepEqual(await verify(known,latest(known)),invalid);
+    await age(known,"login");
+    await send(known);
+    const expiring=await open(known,"login"); assert.ok(expiring);
+    await db.update(emailVerificationChallengesTable).set({expiresAt:new Date(Date.now()-1000)}).where(eq(emailVerificationChallengesTable.id,expiring.id));
+    assert.deepEqual(await verify(known,latest(known)),invalid);
+    await age(known,"login");
+    await send(known);
+    const results=await Promise.all(Array.from({length:12},()=>verify(known,latest(known))));
+    assert.equal(results.filter(r=>r.status===200).length,1);
+    assert.ok(results.find(r=>r.status===200)?.body.token);
+    for(const r of results.filter(r=>r.status!==200)) assert.deepEqual(r,invalid);
+
+    // No public alreadyVerified shortcut, no ambiguous-account selection.
+    const verifyAdmission=await send(pending,"customer",true);
+    for(const r of [await send(known,"customer",true),await send(unknown,"customer",true),await send(blocked,"customer",true),await send(ambiguous,"customer",true)]) assert.deepEqual(withoutMask(r),withoutMask(verifyAdmission));
+    assert.equal(Object.hasOwn(verifyAdmission.body,"alreadyVerified"),false);
+    assert.deepEqual(await verify(known,latest(known)==="123456"?"123457":"123456","customer",true),invalid);
+    const already=await verify(known,latest(known),"customer",true);
+    assert.deepEqual(already,{status:200,body:{success:true}});
+    const mailbox=await verify(pending,latest(pending),"customer",true);
+    assert.deepEqual(mailbox,{status:200,body:{success:true}});
+    assert.equal((await db.query.usersTable.findFirst({where:eq(usersTable.id,"email-privacy-pending")}))?.emailVerified,true);
+    assert.deepEqual(await verify(pending,latest(pending),"customer",true),invalid);
+    await send(pending);
+    assert.equal((await verify(pending,latest(pending))).status,200);
+
+    // Hold a concurrent email change uncommitted while the old code is
+    // consumed. Final proof must recheck the row after obtaining its lock.
+    for(const [email,id,verification] of [[raceVerify,"email-privacy-race-verify",true],[raceLogin,"email-privacy-race-login",false]] as const){
+      const purpose=verification?"verify_email":"login";
+      await send(email,"customer",verification);
+      const challenge=await open(email,purpose); assert.ok(challenge);
+      const client=await pool.connect();
+      try{
+        await client.query("BEGIN");
+        await client.query("UPDATE users SET email=$1,email_verified=false WHERE id=$2",["changed-"+email,id]);
+        const request=verify(email,latest(email),"customer",verification);
+        let consumed=false;
+        for(let i=0;i<100;i++){
+          const result=await pool.query("SELECT invalidated_reason FROM email_verification_challenges WHERE id=$1",[challenge.id]);
+          if(result.rows[0]?.invalidated_reason==="verified"){consumed=true;break;}
+          await new Promise(resolve=>setTimeout(resolve,25));
+        }
+        await client.query("COMMIT");
+        assert.ok(consumed,"old proof was consumed before the competing address change committed");
+        assert.deepEqual(await request,invalid);
+        const current=await db.query.usersTable.findFirst({where:eq(usersTable.id,id)});
+        assert.equal(current?.emailVerified,false); assert.equal(current?.email,"changed-"+email);
+        const sessions=await db.query.authSessionsTable.findMany({where:eq(authSessionsTable.userId,id)});
+        assert.equal(sessions.length,0);
+      }finally{await client.query("ROLLBACK").catch(()=>undefined);client.release();}
+    }
+    assert.equal(deliveries.has(unknown),false);assert.equal(deliveries.has(blocked),false);assert.equal(deliveries.has(ambiguous),false);
+    console.log(JSON.stringify({emailOtpRequests:requestCount,burst:24,sendElapsedMs,attemptElapsedMs,parallelCorrect:12,successfulSessions:1,staleAddressRaceDenials:2,preProofResponsesUniform:true,ambiguousOrBlockedDelivery:false}));
+  }finally{
     await new Promise<void>(resolve=>server.close(()=>resolve()));
     await new Promise<void>(resolve=>transport.close(()=>resolve()));
   }

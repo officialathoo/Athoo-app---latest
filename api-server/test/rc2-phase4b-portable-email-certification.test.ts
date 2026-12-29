@@ -159,7 +159,8 @@ test("email OTP login validates role, account state, and verified ownership befo
   const challenge = block.indexOf("sendEmailChallenge");
   assert.ok(sendStart >= 0 && sendEnd > sendStart);
   assert.match(block, /findEmailLoginUser\(email, expectedRole\)/);
-  assert.match(auth, /matches\.find\(\(candidate\) => candidate\.role === expectedRole\)/);
+  assert.match(auth, /first\.role !== expectedRole/);
+  assert.match(auth, /first\.emailVerified \|\| matches\.length === 1/);
   assert.match(auth, /lower\(trim\(\$\{usersTable\.email\}\)\)/);
   assert.ok(accountCheck >= 0 && verifiedCheck > accountCheck && challenge > verifiedCheck);
   assert.match(block, /isAuthIdentityBlacklisted/);

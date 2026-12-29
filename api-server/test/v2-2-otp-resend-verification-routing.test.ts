@@ -81,12 +81,14 @@ test("all active OTP interfaces expose resend behavior", () => {
   assert.ok(source("athoo-app/components/screens/AccountActionVerificationModal.tsx").includes("resendIn"));
 });
 
-test("email OTP login rejects unknown and unverified email accounts", () => {
+test("email OTP login admits public requests uniformly while refusing unverified or unknown delivery", () => {
   const backend = source("api-server/src/routes/auth.ts");
 
-  assert.ok(backend.includes("ACCOUNT_NOT_FOUND"));
-  assert.ok(backend.includes("EMAIL_NOT_VERIFIED"));
-  assert.ok(backend.includes('purpose: "login"'));
+  const send = backend.slice(backend.indexOf('router.post("/email/send-otp"'), backend.indexOf('router.post("/email/verification/send"'));
+  assert.ok(send.includes('publicEmailAdmission(email, "login")'));
+  assert.ok(send.includes("!user.emailVerified"));
+  assert.ok(send.includes("return res.json(accepted)"));
+  assert.ok(send.includes('purpose: "login"'));
 });
 
 test("password recovery preserves account enumeration protection", () => {
@@ -114,7 +116,8 @@ test("public email verification proves mailbox ownership without creating a sess
   const verifySegment = backend.slice(verifyStart, loginVerifyStart);
 
   assert.ok(verifySegment.includes('purpose: "verify_email"'));
-  assert.ok(verifySegment.includes("emailVerified: true"));
+  assert.ok(verifySegment.includes("markCurrentEmailVerified"));
+  assert.ok(source("api-server/src/lib/emailAuth.ts").includes("emailVerified: true"));
   assert.equal(verifySegment.includes("issueSession("), false);
 });
 
@@ -127,12 +130,14 @@ test("public email verification send and verify endpoints are rate limited", () 
   assert.ok(app.includes("public-email-verification-verify"));
 });
 
-test("unverified email OTP login offers Verify Email Now", () => {
+test("email OTP login offers Verify Email Now without account disclosure and supports legacy backend", () => {
   const login = source("athoo-app/app/auth/login.tsx");
   const authContext = source("athoo-app/context/AuthContext.tsx");
 
   assert.ok(login.includes("EMAIL_NOT_VERIFIED"));
   assert.ok(login.includes("Verify Email Now"));
+  assert.ok(login.includes('testID="login-email-verification"'));
+  assert.ok(login.includes("onPress={openEmailVerification}"));
   assert.ok(login.includes('mode: "login"'));
   assert.ok(authContext.includes("errorCode"));
 });

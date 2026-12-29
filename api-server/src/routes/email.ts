@@ -12,7 +12,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { requireAdmin, requireAuth, requirePermission, type AuthRequest, verifyToken } from "../middlewares/auth";
 import { getRuntimeEmailConfigurationStatus, verifyEmailTransport } from "../lib/email";
 import { deliverEmailNow, scheduleEmailCampaign } from "../lib/emailDelivery";
-import { normalizeEmailAddress, sendEmailChallenge, verifyEmailChallenge } from "../lib/emailAuth";
+import { markCurrentEmailVerified, normalizeEmailAddress, sendEmailChallenge, verifyEmailChallenge } from "../lib/emailAuth";
 import { logger } from "../lib/logger";
 
 const publicRouter = Router();
@@ -180,18 +180,12 @@ userRouter.post("/verification/verify", async (req: AuthRequest, res) => {
       return res.status(status).json({ error: result.code === "EMAIL_OTP_EXPIRED" ? "Email code expired. Request a new code." : result.code === "EMAIL_OTP_ATTEMPT_LIMIT" ? "Too many incorrect attempts. Request a new code." : "Email verification code is incorrect.", code: result.code, attemptsRemaining: result.attemptsRemaining });
     }
     try {
-      const [updated] = await db.update(usersTable).set({ emailVerified: true, updatedAt: new Date() }).where(eq(usersTable.id, user.id)).returning({
-        id: usersTable.id,
-        name: usersTable.name,
-        email: usersTable.email,
-        emailVerified: usersTable.emailVerified,
-        phone: usersTable.phone,
-        role: usersTable.role,
-        updatedAt: usersTable.updatedAt,
-      });
-      return res.json({ success: true, user: updated });
+      const updated = await markCurrentEmailVerified(user.id, user.email, user.role);
+      if (!updated) return res.status(409).json({ error: "Email changed before verification completed. Request a new code.", code: "EMAIL_CHANGED" });
+      const { id, name, email, emailVerified, phone, role, updatedAt } = updated;
+      return res.json({ success: true, user: { id, name, email, emailVerified, phone, role, updatedAt } });
     } catch (error: any) {
-      if (String(error?.code || "") === "23505") {
+      if (String(error?.cause?.code || error?.code || "") === "23505") {
         return res.status(409).json({ error: "This email address is already verified on another account", code: "EMAIL_IN_USE" });
       }
       throw error;
