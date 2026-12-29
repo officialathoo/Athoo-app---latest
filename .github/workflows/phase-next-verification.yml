@@ -150,7 +150,12 @@ jobs:
           for fixture in queue-lease-runtime session-join-runtime saved-address-concurrency-runtime financial-integrity-runtime admin-live-repair-runtime admin-analytics-runtime; do
             output=$(mktemp --suffix=.cjs "$PWD/.phase-runtime-XXXXXX")
             trap 'rm -f "$output"' EXIT
-            pnpm exec esbuild "test/runtime/$fixture.ts" --bundle --platform=node --format=cjs --outfile="$output"
+            # The admin router includes invoice QR code loading via createRequire(import.meta.url).
+            # Preserve the real bundle filename URL when running that ESM dependency as a CJS test bundle.
+            pnpm exec esbuild "test/runtime/$fixture.ts" --bundle --platform=node --format=cjs \
+              --define:import.meta.url=__athooFixtureUrl \
+              --banner:js="const __athooFixtureUrl = require('node:url').pathToFileURL(__filename).href;" \
+              --outfile="$output"
             node --test "$output"
             rm -f "$output"
             trap - EXIT
