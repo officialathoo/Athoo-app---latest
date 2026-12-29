@@ -24,6 +24,10 @@ import { saveProviderSchedule, DEFAULT_PROVIDER_SCHEDULE } from "../../src/lib/p
 const url = new URL(process.env.DATABASE_URL || "");
 assert.equal(url.hostname, "127.0.0.1");
 assert.equal(url.pathname, "/athoo_queue_ci");
+// Production-mode invoice verification needs a dedicated signing secret.
+// Use a synthetic fixture-only key and reserved domain, never live settings.
+process.env.INVOICE_VERIFICATION_SECRET = "isolated-ci-only-invoice-verification-key-not-production";
+process.env.PUBLIC_API_BASE_URL = "https://api.example.invalid";
 after(async () => { stopRateLimitStore(); await pool.end(); });
 
 test("real authenticated object routes preserve owner/participant flows, enforce admin RBAC, resist concurrent IDOR and over-posting", { timeout: 60_000 }, async t => {
@@ -132,6 +136,14 @@ test("real authenticated object routes preserve owner/participant flows, enforce
     for (const path of ["bookings/"+bookingId,"invoices/"+invoiceId,"invoices/booking/"+bookingId,"chat/"+chatId+"/messages"]) {
       await expect(owner,path,200);await expect(p1,path,200);await expect(outsider,path,403);
     }
+    const ownInvoice=(await expect(owner,"invoices/"+invoiceId,200)).invoice;
+    const verification=new URL(ownInvoice.verification.verificationUrl);
+    assert.equal(verification.hostname,"api.example.invalid");
+    const checked=await expect(outsider,verification.pathname.replace(/^\/api\//,"")+verification.search,200);
+    assert.equal(checked.valid,true);
+    assert.equal(checked.invoice.invoiceNumber,"ATH-990000001");
+    assert.equal(Object.hasOwn(checked.invoice,"customerName"),false);
+    assert.equal(Object.hasOwn(checked.invoice,"address"),false);
     // The no-op contract for notifications remains safe and avoids disclosing IDs.
     await expect(outsider,"me/notifications/"+notifId+"/read",200,"PATCH");
     await expect(outsider,"addresses/"+addressId,404,"DELETE");
