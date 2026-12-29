@@ -12,6 +12,7 @@ import { signAccessToken } from "../../src/middlewares/auth";
 import { startRateLimitStore, stopRateLimitStore } from "../../src/lib/rateLimits";
 import { scanStoredUpload, UploadScanUnavailableError } from "../../src/lib/uploadScanner";
 import { isUploadReadyForServing } from "../../src/lib/verifiedUploads";
+import { userUploadKey, userQuarantineKey, userScanQuarantineKey } from "../../src/lib/storageSecurity";
 
 const url = new URL(process.env.DATABASE_URL || "");
 assert.equal(url.hostname, "127.0.0.1"); assert.equal(url.pathname, "/athoo_queue_ci");
@@ -26,15 +27,18 @@ test("paused upload containment preserves operational traffic and refuses issuan
   const sid="paused-upload-ci-session";
   await db.insert(authSessionsTable).values({id:sid,userId:user.id,refreshTokenHash:"synthetic-pause-session",deviceId:device,expiresAt:new Date(Date.now()+300_000)});
   await db.insert(serviceAreasTable).values({id:"paused-upload-ci-area",name:"CI isolated area",isActive:true});
-  const path=(kind:string,id:string)=>"/objects/uploads/"+kind+"/"+user.id+"/2026/12/"+id+".png";
-  const finalPath=path("private","old-clean");
-  const pendingPath=path("private","pending");
-  const quarantineClean=path("quarantine/incoming","old-clean");
-  const quarantinePending=path("quarantine/incoming","pending");
+  const date=new Date("2026-12-29T00:00:00Z");
+  const final=(id:string)=>"/objects/"+userUploadKey(user.id,"fixture.png",id,date,"private");
+  const quarantine=(id:string)=>"/objects/"+userQuarantineKey(user.id,"fixture.png",id,date);
+  const locked=(id:string)=>"/objects/"+userScanQuarantineKey(user.id,"fixture.png",id,date);
+  const finalPath=final("old-clean");
+  const pendingPath=final("pending");
+  const quarantineClean=quarantine("old-clean");
+  const quarantinePending=quarantine("pending");
   const common={ownerId:user.id,scope:"private",declaredContentType:"image/png",declaredSize:68,originalName:"fixture.png",expiresAt:new Date(Date.now()+120_000)};
   await db.insert(uploadSecurityRecordsTable).values([
-    {...common,objectPath:finalPath,quarantinePath:quarantineClean,scanPath:path("quarantine/scanning","old-clean"),scanStatus:"clean",sha256:"a".repeat(64),detectedContentType:"image/png",actualSize:68,scanner:"external-v1"},
-    {...common,objectPath:pendingPath,quarantinePath:quarantinePending,scanPath:path("quarantine/scanning","pending"),scanStatus:"pending"}
+    {...common,objectPath:finalPath,quarantinePath:quarantineClean,scanPath:locked("old-clean"),scanStatus:"clean",sha256:"a".repeat(64),detectedContentType:"image/png",actualSize:68,scanner:"external-v1"},
+    {...common,objectPath:pendingPath,quarantinePath:quarantinePending,scanPath:locked("pending"),scanStatus:"pending"}
   ]);
   const app=express();app.use(express.json());app.use("/api",healthRouter);app.use("/api",storageRouter);
   const server=app.listen(0,"127.0.0.1");await once(server,"listening");
