@@ -11,6 +11,7 @@ import {
 import {
   resolveUploadScannerMode,
   uploadScannerTemporaryBypassEnabled,
+  uploadsTemporarilyPaused,
 } from "./uploadScannerMode";
 
 const PREFIX_LIMIT = 64 * 1024;
@@ -27,9 +28,9 @@ export type UploadScanResult = {
 };
 
 export class UploadScanUnavailableError extends Error {
-  readonly reasonCode: "scanner_not_configured" | "scanner_busy" | "scanner_unavailable" | "scanner_invalid_response";
+  readonly reasonCode: "scanner_not_configured" | "scanner_busy" | "scanner_unavailable" | "scanner_invalid_response" | "scanner_paused";
 
-  constructor(reasonCode: "scanner_not_configured" | "scanner_busy" | "scanner_unavailable" | "scanner_invalid_response") {
+  constructor(reasonCode: "scanner_not_configured" | "scanner_busy" | "scanner_unavailable" | "scanner_invalid_response" | "scanner_paused") {
     super("Upload security scanning is temporarily unavailable");
     this.name = "UploadScanUnavailableError";
     this.reasonCode = reasonCode;
@@ -107,9 +108,11 @@ export function getUploadScannerStatus(): {
   configured: boolean;
   productionSafe: boolean;
   temporaryBypass: boolean;
+  uploadsPaused: boolean;
 } {
   const config = scannerConfiguration();
   const temporaryBypass = uploadScannerTemporaryBypassEnabled();
+  const uploadsPaused = uploadsTemporarilyPaused();
   let validUrl = false;
   try {
     const parsed = new URL(config.url);
@@ -119,8 +122,9 @@ export function getUploadScannerStatus(): {
   return {
     mode: config.mode,
     configured,
-    productionSafe: config.mode === "required" && configured && !temporaryBypass,
+    productionSafe: config.mode === "required" && configured && !temporaryBypass && !uploadsPaused,
     temporaryBypass,
+    uploadsPaused,
   };
 }
 
@@ -288,6 +292,7 @@ export async function scanStoredUpload(input: {
   expectedSize: number;
   maxBytes: number;
 }): Promise<UploadScanResult> {
+  if (uploadsTemporarilyPaused()) throw new UploadScanUnavailableError("scanner_paused");
   const config = scannerConfiguration();
   const inspector = new InspectionTransform(input.declaredContentType, input.maxBytes);
   let malwareClean = true;

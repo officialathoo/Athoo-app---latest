@@ -6,7 +6,7 @@ services:
     rootDir: .
     buildCommand: corepack enable && corepack prepare pnpm@10.33.2 --activate && pnpm install --frozen-lockfile && pnpm --filter @workspace/api-server build
     startCommand: node scripts/tools/validate-environment.mjs --process && pnpm db:migrate && pnpm --filter @workspace/api-server start
-    healthCheckPath: /api/healthz/deep
+    healthCheckPath: /api/healthz/ready
     autoDeployTrigger: commit
     envVars:
       - key: NODE_ENV
@@ -147,6 +147,9 @@ services:
         value: required
       - key: UPLOAD_SCANNER_TEMPORARY_BYPASS
         value: "false"
+      # Temporary owner-approved maintenance: undo only after real scanner probes pass.
+      - key: UPLOADS_TEMPORARILY_PAUSED
+        value: "true"
       - key: UPLOAD_SCANNER_URL
         sync: false
       - key: UPLOAD_SCANNER_TOKEN

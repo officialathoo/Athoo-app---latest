@@ -119,7 +119,14 @@ const uploadScannerTemporaryBypass = uploadScannerTemporaryBypassRaw === "true";
 const uploadScannerUrl = values.get("UPLOAD_SCANNER_URL") || "";
 const uploadScannerToken = values.get("UPLOAD_SCANNER_TOKEN") || "";
 
-if (uploadScannerTemporaryBypass) {
+const uploadPauseRaw = (values.get("UPLOADS_TEMPORARILY_PAUSED") || "false").trim().toLowerCase();
+if (!new Set(["true", "false"]).has(uploadPauseRaw)) errors.push("UPLOADS_TEMPORARILY_PAUSED must be true or false");
+const uploadsPaused = uploadPauseRaw === "true";
+if (uploadsPaused && uploadScannerTemporaryBypass) errors.push("UPLOADS_TEMPORARILY_PAUSED cannot be combined with UPLOAD_SCANNER_TEMPORARY_BYPASS");
+
+if (uploadsPaused) {
+  warnings.push("UPLOADS_TEMPORARILY_PAUSED=true: new files cannot be issued or promoted; full scanner certification remains blocked");
+} else if (uploadScannerTemporaryBypass) {
   warnings.push(
     "UPLOAD_SCANNER_TEMPORARY_BYPASS=true: external malware scanning is temporarily disabled; production certification remains blocked",
   );

@@ -139,7 +139,7 @@ test("production configuration fails closed without an authenticated HTTPS scann
   assert.match(app, /sensitiveAccountKey\("upload-security", req\)/);
   const blueprint = read("render.yaml");
   assert.match(blueprint, /startCommand: node scripts\/tools\/validate-environment\.mjs --process && pnpm db:migrate/);
-  assert.match(blueprint, /healthCheckPath: \/api\/healthz\/deep/);
+  assert.match(blueprint, /healthCheckPath: \/api\/healthz\/ready/);
   for (const key of ["UPLOAD_SCAN_MODE", "UPLOAD_SCANNER_URL", "UPLOAD_SCANNER_TOKEN", "UPLOAD_LEGACY_READ_POLICY"]) {
     assert.match(blueprint, new RegExp(`key: ${key}`));
   }

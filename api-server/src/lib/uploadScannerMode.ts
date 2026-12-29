@@ -12,6 +12,12 @@ export function uploadScannerTemporaryBypassEnabled(
     .toLowerCase() === "true";
 }
 
+// Owner-approved, fail-closed maintenance mode. No new upload can be
+// published, even if a legacy bypass flag was left enabled.
+export function uploadsTemporarilyPaused(environment: NodeJS.ProcessEnv = process.env): boolean {
+  return String(environment.UPLOADS_TEMPORARILY_PAUSED || "").trim().toLowerCase() === "true";
+}
+
 export function resolveUploadScannerMode(
   environment: NodeJS.ProcessEnv = process.env,
 ): UploadScannerMode {
@@ -21,7 +27,9 @@ export function resolveUploadScannerMode(
       .toLowerCase(),
   );
 
-  // Temporary stabilization switch. It disables only the external antivirus
+  if (uploadsTemporarilyPaused(environment)) return "required";
+
+  // Legacy temporary stabilization switch. It disables only the external antivirus
   // dependency while preserving quarantine, locked snapshots, size limits,
   // magic-byte/MIME validation and active-content checks. Readiness and final
   // production certification remain blocked while this switch is enabled.

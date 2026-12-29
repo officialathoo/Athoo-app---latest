@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const validator = fileURLToPath(new URL("../../scripts/tools/validate-environment.mjs", import.meta.url));
-const execute = (args: string[]) => spawnSync(process.execPath, [validator, ...args], { encoding: "utf8", env: {}, timeout: 10_000 });
+const execute = (args: string[], env: NodeJS.ProcessEnv = {}) => spawnSync(process.execPath, [validator, ...args], { encoding: "utf8", env, timeout: 10_000 });
 
 test("Render process configuration validates actual environment, including pnpm argument separator", () => {
   for (const args of [["--process"], ["--", "--process"]]) {
@@ -43,4 +43,16 @@ test("invalid environment file reports line number without credential contents",
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+test("paused uploads allow core startup without a scanner only with bypass off", () => {
+  const base = { NODE_ENV: "production", UPLOAD_SCAN_MODE: "required", UPLOADS_TEMPORARILY_PAUSED: "true" };
+  const paused = JSON.parse(execute(["--process"], { ...base, UPLOAD_SCANNER_TEMPORARY_BYPASS: "false" }).stderr);
+  assert.ok(paused.warnings.some((v: string) => v.includes("full scanner certification remains blocked")));
+  assert.ok(!paused.errors.some((v: string) => /UPLOAD_SCANNER_URL|UPLOAD_SCANNER_TOKEN/.test(v)));
+  const conflict = JSON.parse(execute(["--process"], { ...base, UPLOAD_SCANNER_TEMPORARY_BYPASS: "true" }).stderr);
+  assert.ok(conflict.errors.some((v: string) => v.includes("cannot be combined")));
+  const open = JSON.parse(execute(["--process"], { ...base, UPLOADS_TEMPORARILY_PAUSED: "false" }).stderr);
+  assert.ok(open.errors.some((v: string) => v.includes("UPLOAD_SCANNER_URL")));
+  assert.ok(open.errors.some((v: string) => v.includes("UPLOAD_SCANNER_TOKEN")));
 });

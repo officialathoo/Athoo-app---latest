@@ -138,7 +138,7 @@ test("Render fails closed on scanner readiness and process-environment validatio
   const render = read("render.yaml");
   const validator = read("scripts/tools/validate-environment.mjs");
   assert.match(render, /startCommand: node scripts\/tools\/validate-environment\.mjs --process && pnpm db:migrate/);
-  assert.match(render, /healthCheckPath: \/api\/healthz\/deep/);
+  assert.match(render, /healthCheckPath: \/api\/healthz\/ready/);
   for (const key of [
     "UPLOAD_SCAN_MODE",
     "UPLOAD_SCANNER_URL",

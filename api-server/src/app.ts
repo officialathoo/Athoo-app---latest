@@ -29,8 +29,8 @@ const app: Express = express();
 // Disable weak ETag 304s on dynamic mobile/admin API data; Athoo uses realtime events and explicit client caching instead.
 app.disable("etag");
 
-const healthLimiterPaths = new Set(["/health", "/healthz", "/healthz/deep", "/healthz/metrics"]);
-const livenessPaths = new Set(["/", "/api/health", "/api/healthz", "/api/healthz/deep"]);
+const healthLimiterPaths = new Set(["/health", "/healthz", "/healthz/deep", "/healthz/ready", "/healthz/metrics"]);
+const livenessPaths = new Set(["/", "/api/health", "/api/healthz", "/api/healthz/deep", "/api/healthz/ready"]);
 
 const trustProxyRaw = String(process.env.TRUST_PROXY || "false").trim();
 let trustProxy: boolean | number | string = trustProxyRaw;
@@ -129,7 +129,7 @@ app.use(
 // Cuts JSON response size ~70% on typical admin/list endpoints.
 app.use(compression({ threshold: 1024 }));
 
-app.use(["/api/health", "/api/healthz/deep"], (_req, res, next) => {
+app.use(["/api/health", "/api/healthz/deep", "/api/healthz/ready"], (_req, res, next) => {
   if (!app.locals.draining) return next();
   res.setHeader("Cache-Control", "no-store");
   res.status(503).json({ status: "draining" });
@@ -155,7 +155,7 @@ app.use(
 
 // Readiness calls may query the database and provider configuration.
 app.use(
-  ["/api/health", "/api/healthz/deep", "/api/healthz/metrics"],
+  ["/api/health", "/api/healthz/deep", "/api/healthz/ready", "/api/healthz/metrics"],
   rateLimit("readiness", {
     windowMs: 60_000,
     max: 60,
