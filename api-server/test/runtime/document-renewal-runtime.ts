@@ -12,6 +12,7 @@ import { signAccessToken } from "../../src/middlewares/auth";
 import { requestTrace, withJobTrace } from "../../src/lib/requestTrace";
 import { createApplicationLogger } from "../../src/lib/logger";
 import { loadProviderCompliance, persistProviderCompliance } from "../../src/lib/documentCompliance";
+import { userUploadKey, userQuarantineKey, userScanQuarantineKey } from "../../src/lib/storageSecurity";
 
 const url = new URL(process.env.DATABASE_URL || "");
 assert.equal(url.hostname, "127.0.0.1");
@@ -39,13 +40,16 @@ test("renewal permissions, bounded filters, transactional review and safe log co
   const past=new Date(Date.now()-30*86400000);
   const issued=new Date(Date.now()-86400000).toISOString().slice(0,10);
   await db.insert(providerDocumentsTable).values(types.map(type=>({id:prefix+type,providerId:provider.id,type,status:"approved",url:"/objects/fixture-old-"+type,issuedAt:past,expiresAt:past})));
-  const path=(owner:string,key:string)=>"/objects/uploads/private/"+owner+"/2026-01-01/"+key+".png";
+  const fixtureDate=new Date("2026-01-01T00:00:00Z");
+  const path=(owner:string,key:string)=>"/objects/"+userUploadKey(owner,"synthetic.png",key,fixtureDate,"private");
   const paths=types.map(t=>path(provider.id,t));
   const pending=path(provider.id,"pending"), notRecorded=path(provider.id,"missing"), otherPath=path(other.id,"other");
   await db.insert(uploadSecurityRecordsTable).values([...paths,pending,otherPath].map((p,i)=>({
-    objectPath:p,quarantinePath:"/objects/uploads/quarantine/"+prefix+i,scanPath:"/objects/uploads/quarantine/locked/"+prefix+i,
+    objectPath:p,quarantinePath:"/objects/"+userQuarantineKey(p===otherPath?other.id:provider.id,"synthetic.png",prefix+i,fixtureDate),
+    scanPath:"/objects/"+userScanQuarantineKey(p===otherPath?other.id:provider.id,"synthetic.png",prefix+i,fixtureDate),
     ownerId:p===otherPath?other.id:provider.id,scope:"private",originalName:"synthetic.png",declaredContentType:"image/png",declaredSize:68,
     scanStatus:p===pending?"pending":"clean",sha256:p===pending?null:"a".repeat(64),detectedContentType:p===pending?null:"image/png",
+    actualSize:p===pending?null:68,scanner:p===pending?null:"external-v1",scannedAt:p===pending?null:new Date(),
     expiresAt:new Date(Date.now()+300000),
   })));
   const logLines:string[]=[];
