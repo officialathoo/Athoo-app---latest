@@ -1,3 +1,5 @@
+import { FinanceLedgerConflictError, recordFinanceLedgerEntry, type FinanceTx } from "../lib/financeLedger";
+import { parseManualCommissionPayment } from "../domain/manualFinance";
 import { discardUpstreamBody } from "../lib/outboundHttp.ts";
 import { parseAdminReportRange } from "../domain/adminReportRange";
 import { createHash } from "node:crypto";
@@ -956,10 +958,9 @@ router.patch("/providers/:id/commission-limit", requirePermission("finance.write
 
 router.post("/providers/:id/commission-payment", requirePermission("finance.write"), async (req: AuthRequest, res) => {
   try {
-    const amount = Number((req.body as any).amount);
-    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 2147483647) {
-      return res.status(400).json({ error: "Valid payment amount is required" });
-    }
+    const input = parseManualCommissionPayment(req.body, req.get("Idempotency-Key"));
+    if (!input) return res.status(400).json({ error: "A valid positive whole-rupee amount and stable payment reference are required" });
+    const { amount, reference: rawReference } = input;
 
     const provider = await db.query.usersTable.findFirst({
       where: eq(usersTable.id, String(req.params.id)),
@@ -968,18 +969,15 @@ router.post("/providers/:id/commission-payment", requirePermission("finance.writ
       return res.status(404).json({ error: "Provider not found" });
     }
 
-    const rawReference = req.get("Idempotency-Key") ?? req.body?.paymentReference;
-    if (rawReference != null && (typeof rawReference !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(rawReference))) {
-      return res.status(400).json({ error: "Invalid payment reference" });
-    }
-    const referenceId = rawReference ? `${provider.id}:${rawReference}` : generateId();
+    const referenceId = `${provider.id}:${rawReference}`;
     const outcome = await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '5000ms'`);
       await tx.execute(sql`select id from users where id = ${provider.id} for update`);
       const current = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, provider.id) });
       if (!current || current.role !== "provider") return { error: "Provider not found" };
       const prior = await tx.query.financeLedgerTable.findFirst({ where: and(eq(financeLedgerTable.referenceType, "manual_commission_payment"), eq(financeLedgerTable.referenceId, referenceId)) });
       if (prior) {
-        if (prior.amount !== amount || prior.providerId !== provider.id) return { error: "Payment reference already used with different details" };
+        if (prior.amount !== amount || prior.providerId !== provider.id || prior.entryType !== "commission_received" || prior.paymentReference !== rawReference) return { error: "Payment reference already used with different details" };
         return { updated: current, duplicate: true };
       }
       if (amount > Number(current.pendingCommission || 0)) return { error: "Payment exceeds pending commission" };
@@ -1003,18 +1001,19 @@ router.post("/providers/:id/commission-payment", requirePermission("finance.writ
         updatedAt: new Date(),
       })
       .where(eq(usersTable.id, provider.id)).returning();
-      await tx.insert(financeLedgerTable).values({
+      await recordFinanceLedgerEntry(tx, {
         id: generateId(), entryType: "commission_received", referenceType: "manual_commission_payment",
         referenceId, providerId: provider.id, amount, paymentReference: rawReference ?? null,
         createdBy: req.user!.userId, occurredAt: new Date(),
       });
+      await persistAdminAction(tx, req, "provider_commission_payment_recorded", "user", provider.id, { amount, referenceId });
       return { updated, duplicate: false };
     });
     if ("error" in outcome) return res.status(409).json({ error: outcome.error });
     const updated = outcome.updated;
-    if (!outcome.duplicate) await logAdminAction(req, "provider_commission_payment_recorded", "user", req.params.id, { amount, referenceId });
     return res.json({ provider: safeUserAllowlist(updated) });
   } catch (error) {
+    if (financeMutationConflict(error, res)) return;
     logger.error({ err: error }, "admin commission payment error");
     return res.status(500).json({ error: "Failed to record commission payment" });
   }
@@ -2549,29 +2548,39 @@ router.patch("/negotiations/:id/close", requirePermission("operations.write"), a
 
 // ─── Audit Log ─────────────────────────────────────────────────────────────
 
-async function logAdminAction(
+async function persistAdminAction(
+  executor: Pick<FinanceTx, "query" | "insert">,
   req: AuthRequest,
   action: string,
   target?: string,
   targetId?: string,
-  details?: Record<string, unknown>
+  details?: Record<string, unknown>,
 ) {
-  try {
-    const admin = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
-    await db.insert(auditLogTable).values({
-      id: generateId(),
-      adminId: req.user!.userId,
-      adminName: admin?.name || "Admin",
-      adminRole: admin?.adminRole || req.user!.adminRole,
-      action,
-      target,
-      targetId,
-      details: details || null,
-      ip: req.ip || req.socket?.remoteAddress || null,
-    });
-  } catch {
-    // Non-critical — don't fail the request
+  const admin = await executor.query.usersTable.findFirst({
+    where: eq(usersTable.id, req.user!.userId), columns: { name: true, adminRole: true },
+  });
+  await executor.insert(auditLogTable).values({
+    id: generateId(), adminId: req.user!.userId, adminName: admin?.name || "Admin",
+    adminRole: admin?.adminRole || req.user!.adminRole, action, target, targetId,
+    details: details || null, ip: req.ip || req.socket?.remoteAddress || null,
+  });
+}
+async function logAdminAction(req: AuthRequest, action: string, target?: string, targetId?: string, details?: Record<string, unknown>) {
+  try { await persistAdminAction(db, req, action, target, targetId, details); }
+  catch { /* Existing non-financial audit policy retained. */ }
+}
+function financeMutationConflict(error: unknown, res: Response): boolean {
+  const e = error as { code?: unknown; cause?: { code?: unknown } } | null;
+  const code = e?.cause?.code || e?.code;
+  if (error instanceof FinanceLedgerConflictError) {
+    res.status(409).json({ error: error.message, code: "LEDGER_RECONCILIATION_REQUIRED" });
+    return true;
   }
+  if (code === "55P03" || code === "40P01") {
+    res.status(503).set("Retry-After", "2").json({ error: "Financial record is busy. Please retry with the same reference.", code: "FINANCE_BUSY" });
+    return true;
+  }
+  return false;
 }
 
 router.get("/audit-log", requirePermission("audit.read"), async (req, res) => {
@@ -2931,12 +2940,12 @@ router.get("/finance/summary", requirePermission("finance.read"), async (_req, r
         blockedProviders: sql<number>`count(*) filter (where ${usersTable.isBlocked} = true)::int`,
       }).from(usersTable).where(pendingProviderDues),
       db.select({
-        completedJobValue: sql<number>`coalesce(sum(${completedJobValue}),0)::int`,
-        commissionEarned: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::int`,
-        providerEarnings: sql<number>`coalesce(sum(${bookingsTable.providerAmount}),0)::int`,
+        completedJobValue: sql<number>`coalesce(sum(${completedJobValue}),0)::float8`,
+        commissionEarned: sql<number>`coalesce(sum(${bookingsTable.commissionAmount}),0)::float8`,
+        providerEarnings: sql<number>`coalesce(sum(${bookingsTable.providerAmount}),0)::float8`,
         completedBookings: sql<number>`count(*)::int`,
       }).from(bookingsTable).where(eq(bookingsTable.status, "completed")),
-      db.select({ entryType: financeLedgerTable.entryType, amount: sql<number>`coalesce(sum(${financeLedgerTable.amount}),0)::int` })
+      db.select({ entryType: financeLedgerTable.entryType, amount: sql<number>`coalesce(sum(${financeLedgerTable.amount}),0)::float8` })
         .from(financeLedgerTable).groupBy(financeLedgerTable.entryType),
       db.$count(commissionPaymentsTable, eq(commissionPaymentsTable.status, "pending")),
       db.$count(withdrawalRequestsTable, eq(withdrawalRequestsTable.status, "pending")),
@@ -3185,10 +3194,18 @@ router.post("/promo-reimbursements/:id/record", requirePermission("finance.write
   const bookingId = req.params.id;
   try {
     const result = await db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '5000ms'`);
       const [reimbursement] = await tx.select().from(bookingPromoReimbursementsTable)
         .where(eq(bookingPromoReimbursementsTable.bookingId, bookingId)).for("update");
       if (!reimbursement) return { status: 404 as const, error: "Reimbursement not found" };
       if (reimbursement.status === "settled" && reimbursement.paymentReference === reference) {
+        const ledger = await tx.query.financeLedgerTable.findFirst({ where: and(
+          eq(financeLedgerTable.referenceType, "booking_promo_reimbursement"), eq(financeLedgerTable.referenceId, bookingId),
+        ) });
+        if (!ledger || ledger.entryType !== "customer_promo_reimbursement" || ledger.amount !== reimbursement.amount ||
+            ledger.paymentReference !== reference || ledger.bookingId !== bookingId || ledger.providerId !== reimbursement.providerId) {
+          throw new FinanceLedgerConflictError();
+        }
         return { status: 200 as const, duplicate: true };
       }
       if (reimbursement.status !== "payable") {
@@ -3198,16 +3215,18 @@ router.post("/promo-reimbursements/:id/record", requirePermission("finance.write
       await tx.update(bookingPromoReimbursementsTable).set({
         status: "settled", paymentReference: reference, settledBy: req.user!.userId, settledAt: now,
       }).where(eq(bookingPromoReimbursementsTable.bookingId, bookingId));
-      await tx.insert(financeLedgerTable).values({
+      await recordFinanceLedgerEntry(tx, {
         id: generateId(), entryType: "customer_promo_reimbursement", referenceType: "booking_promo_reimbursement",
         referenceId: bookingId, bookingId, providerId: reimbursement.providerId, amount: reimbursement.amount,
         paymentReference: reference, createdBy: req.user!.userId, occurredAt: now,
       });
+      await persistAdminAction(tx, req, "promo_reimbursement_recorded", "booking_promo_reimbursement", bookingId, { amount: reimbursement.amount });
       return { status: 200 as const, duplicate: false };
     });
     if ("error" in result) return res.status(result.status).json({ error: result.error });
     return res.json({ success: true, duplicate: result.duplicate });
   } catch (error: any) {
+    if (financeMutationConflict(error, res)) return;
     if ((error?.cause?.code || error?.code) === "23505") {
       return res.status(409).json({ error: "This transfer reference has already been recorded" });
     }

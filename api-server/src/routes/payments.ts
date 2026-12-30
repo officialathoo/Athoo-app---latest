@@ -1,4 +1,4 @@
-import { parseReconciliationWindow, reconcileFinanceLedgerRange } from "../lib/financeReconciliation";
+import { parseReconciliationWindow, reconcileFinanceLedgerReport } from "../lib/financeReconciliation";
 import { createPaymentAccount, updatePaymentAccount, removePaymentAccount, PaymentAccountError } from "../lib/paymentAccountMutations";
 import { FinanceLedgerConflictError, recordFinanceLedgerEntry, isUniqueConflict } from "../lib/financeLedger";
 import { sameFinancialRequest } from "../domain/financialRequestIdentity";
@@ -175,8 +175,9 @@ adminRouter.get("/reconciliation", requirePermission("finance.read"), async (req
   const window = parseReconciliationWindow(req.query.from, req.query.to);
   if (!window) return res.status(400).json({ error: "Choose a valid date range of up to 31 days (YYYY-MM-DD)" });
   try {
-    const rows = await reconcileFinanceLedgerRange(window);
-    return res.json({ window, scope: "source-created-at", rows });
+    const report = await reconcileFinanceLedgerReport(window);
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ window, scope: "source-created-at", ledgerScope: "ledger-occurred-at", ...report });
   } catch (error) {
     logger.error({ err: error }, "finance reconciliation failed");
     return res.status(503).json({ error: "Reconciliation is temporarily unavailable. Try a shorter date range." });

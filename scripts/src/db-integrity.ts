@@ -35,7 +35,7 @@ async function main(): Promise<void> {
       ["stale_upload_security_scans", `SELECT count(*)::int AS count FROM upload_security_records WHERE scan_status='scanning' AND scan_started_at < now() - interval '30 minutes'`],
       ["expired_pending_upload_grants", `SELECT count(*)::int AS count FROM upload_security_records WHERE scan_status='pending' AND expires_at < now() - interval '24 hours'`],
       ["expired_upload_quarantine_not_cleaned", `SELECT count(*)::int AS count FROM upload_security_records WHERE scan_status IN ('clean','rejected','expired') AND expires_at < now() - interval '24 hours' AND quarantine_deleted_at IS NULL`],
-      ["invalid_finance_ledger_types", `SELECT count(*)::int AS count FROM finance_ledger WHERE entry_type NOT IN ('commission_received','provider_withdrawal','customer_refund','subscription_received')`],
+      ["invalid_finance_ledger_types", `SELECT count(*)::int AS count FROM finance_ledger WHERE entry_type NOT IN ('commission_received','provider_withdrawal','customer_refund','subscription_received','customer_promo_reimbursement')`],
       ["stale_processing_jobs", `SELECT count(*)::int AS count FROM background_jobs WHERE status='processing' AND locked_at < now() - interval '15 minutes'`],
       ["missing_user_public_ids", `SELECT count(*)::int AS count FROM users WHERE public_id IS NULL OR btrim(public_id) = ''`],
       ["duplicate_user_public_ids", `SELECT count(*)::int AS count FROM (SELECT public_id FROM users GROUP BY public_id HAVING count(*) > 1) d`],

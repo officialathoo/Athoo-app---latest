@@ -47,3 +47,4 @@ jobs:
           python3 admin-panel/test/admin-realtime-browser.py
           python3 admin-panel/test/queue-dead-letters-browser.py
           python3 admin-panel/test/leads-browser.py
+          python3 admin-panel/test/finance-reconciliation-browser.py
