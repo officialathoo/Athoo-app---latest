@@ -184,6 +184,7 @@ export default function RegisterScreen() {
 
         {step === "otp" && (
           <View style={styles.form}>
+            <Text style={[styles.otpTimerText, localizedText]}>{tr("If these details are eligible, a verification code will arrive. If you already have an account, sign in instead.")}</Text>
             {otpHint ? <View style={[styles.otpHintBox, localizedRow]}><Icon name="info" size={14} color={theme.colors.secondary} /><Text style={[styles.otpHintText, localizedText]}>{tr("Your OTP: {{code}}", { code: otpHint })}</Text></View> : null}
             <View style={styles.inputGroup}><Text style={[styles.label, localizedText]}>{tr("4-Digit OTP")}</Text><View style={[styles.inputWrapper, localizedRow]}><Icon name="lock" size={18} color={theme.colors.textMuted} /><TextInput style={[styles.input, styles.otpInput]} value={otp} onChangeText={(v) => setOtp(v.replace(/[^0-9]/g, "").slice(0, 4))} placeholder="----" placeholderTextColor={theme.colors.textMuted} keyboardType="number-pad" maxLength={4} autoFocus /></View></View>
             <Text style={[styles.otpTimerText, localizedText, otpExpiresIn === 0 && styles.otpTimerExpired]}>{otpExpiresIn > 0 ? tr("Code expires in {{time}}", { time: `${Math.floor(otpExpiresIn / 60)}:${String(otpExpiresIn % 60).padStart(2, "0")}` }) : tr("Code expired. Request a new OTP.")}</Text>

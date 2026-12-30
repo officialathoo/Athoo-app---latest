@@ -1,4 +1,4 @@
-name: ATHOO existing Android verification and banner UX OTA
+name: ATHOO existing Android authentication privacy OTA
 
 on:
   push:
@@ -26,11 +26,11 @@ jobs:
       APP_VERSION: "2.2.0"
       EXPO_PUBLIC_RELEASE_VERSION: "2.2.0"
       EXPO_PUBLIC_RELEASE_COMMIT_SHA: ${{ github.sha }}
-      EXPECTED_API_COMMIT: 17f3f7162191ecd20a8929faecf338cf90a1fb2a
-      PREVIOUS_OTA_SOURCE_COMMIT: 1fc7209de1a2a103e7d92e6031d2fdc409b41051
-      AUDITED_MOBILE_COMMIT: 6aaadb5f560c23b61626007c71e1370513cf39d4
-      PREVIOUS_UPDATE_ID: 01a2bd27-3390-7bbe-87fa-6402e4cba9d7
-      PREVIOUS_UPDATE_GROUP: 06eb6d83-1135-42d5-9d77-a3e987c45d37
+      EXPECTED_API_COMMIT: 1ec9cacc84415abd06961a1231911627fd0fb6da
+      PREVIOUS_OTA_SOURCE_COMMIT: 49ba35ee0f140e32bd008e96ad9ee4abd9042878
+      AUDITED_MOBILE_COMMIT: 1ec9cacc84415abd06961a1231911627fd0fb6da
+      PREVIOUS_UPDATE_ID: 01a2bd39-6ecd-71b6-a285-239fb96a8232
+      PREVIOUS_UPDATE_GROUP: 533e067e-5726-465f-9bab-a5647d03eca0
       EXPO_PUBLIC_API_BASE_URL: https://athoo-api.onrender.com
       API_BASE_URL: https://athoo-api.onrender.com
       EXPO_NO_TELEMETRY: "1"
@@ -53,7 +53,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD^)" = "$PREVIOUS_OTA_SOURCE_COMMIT"
-          diff -u <(printf '%s\n' '.github/workflows/android-redesign-production-ota.yml' 'athoo-app/app/(provider)/verification-documents.tsx' 'athoo-app/app/auth/provider-register.tsx' 'athoo-app/components/marketing/MarketingBannerCard.tsx') <(git diff --name-only "$PREVIOUS_OTA_SOURCE_COMMIT" HEAD)
+          diff -u <(printf '%s\n' '.github/workflows/android-redesign-production-ota.yml' 'athoo-app/app/auth/email-verification.tsx' 'athoo-app/app/auth/login.tsx' 'athoo-app/app/auth/provider-register.tsx' 'athoo-app/app/auth/register.tsx' 'athoo-app/context/LanguageContext.tsx') <(git diff --name-only "$PREVIOUS_OTA_SOURCE_COMMIT" HEAD)
           grep -q 'allowsEditing: false' 'athoo-app/app/(provider)/verification-documents.tsx'
           grep -q 'allowsEditing: false' 'athoo-app/app/auth/provider-register.tsx'
           git diff --exit-code "$AUDITED_MOBILE_COMMIT" HEAD -- athoo-app
@@ -64,6 +64,8 @@ jobs:
         run: |
           curl -fsS --retry 2 --retry-all-errors --max-time 60 "$API_BASE_URL/api/healthz" -o "$RUNNER_TEMP/athoo-health.json"
           node -e 'const a=require(process.argv[1]); if(a.status!=="ok" || a.release?.environment!=="production" || a.release?.commitSha!==process.env.EXPECTED_API_COMMIT) throw new Error("Production API health verification failed.");' "$RUNNER_TEMP/athoo-health.json"
+          curl -fsS --retry 2 --retry-all-errors --max-time 60 "$API_BASE_URL/api/healthz/ready" -o "$RUNNER_TEMP/athoo-ready.json"
+          node -e 'const a=require(process.argv[1]); if(a.release?.commitSha!==process.env.EXPECTED_API_COMMIT || !["ready","ready_with_uploads_paused"].includes(a.status) || !a.checks?.database?.ok || !a.checks?.rateLimit?.ready) throw new Error("Production API readiness failed.");' "$RUNNER_TEMP/athoo-ready.json"
           node -e 'const c=require("./app.config.js").expo;if(c.android.package!=="com.athoo26436.athooapp" || c.version!=="2.2.0" || c.runtimeVersion?.policy!=="appVersion" || c.extra.API_BASE_URL!==process.env.API_BASE_URL) throw new Error("Installed Android app identity or API mismatch.");'
       - name: Resolve the existing Expo project and inspect the production channel
         working-directory: athoo-app
@@ -160,7 +162,7 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EAS_TOKEN || secrets.EXPO_ACCESS_TOKEN }}
         run: |
           id_file="$RUNNER_TEMP/athoo-published-update.json"
-          npx --yes eas-cli@21.8.0 update --channel production --platform android --environment production --message "ATHOO verification and banner UX ${EXPO_PUBLIC_RELEASE_COMMIT_SHA::7}" --non-interactive --json > "$id_file"
+          npx --yes eas-cli@21.8.0 update --channel production --platform android --environment production --message "ATHOO authentication privacy ${EXPO_PUBLIC_RELEASE_COMMIT_SHA::7}" --non-interactive --json > "$id_file"
           node -e 'const updates = require(process.argv[1]); if (!Array.isArray(updates) || updates.length!==1 || updates[0].platform!=="android" || updates[0].runtimeVersion!=="2.2.0" || !updates[0].id) throw new Error("Unexpected EAS publish result."); console.log("Published Android production update:", JSON.stringify({id:updates[0].id,group:updates[0].group,runtimeVersion:updates[0].runtimeVersion}));' "$id_file"
       - name: Verify the Android update and launch bundle
         run: |
@@ -223,7 +225,7 @@ jobs:
                                  "Google Maps Directions", "https://www.google.com/maps/dir/?api=1&destination=",
                                  "Request timed out", "Request cancelled",
                                  "This request was already submitted with different details. Refresh your history before submitting another request.",
-                                 "You keep your Premium benefits until the current period ends.", "View details")
+                                 "You keep your Premium benefits until the current period ends.", "View details", "login-email-verification", "If the email is eligible, a verification code will arrive.", "If these details are eligible, a verification code will arrive.")
                   if (not all(marker in bundle for marker in markers)
                       or not all(marker.encode("utf-8") in bundle or marker.encode("utf-16le") in bundle for marker in new_markers)
                       or b"athoo-android-verification.onrender.com" in bundle):
