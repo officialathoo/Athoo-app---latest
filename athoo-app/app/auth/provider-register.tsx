@@ -34,6 +34,7 @@ import { uploadPickedImage } from "@/services/storage";
 import { LegalAcceptanceCheckbox, LEGAL_VERSION } from "@/components/ui/LegalAcceptanceCheckbox";
 import { CityPicker } from "@/components/ui/CityPicker";
 import { apiErrorToMessage } from "@/lib/apiError";
+import { createOperationGate } from "@/services/operationGate";
 
 type InputFieldProps = {
   label: string;
@@ -138,6 +139,7 @@ export default function ProviderRegisterScreen() {
 
   const [step, setStep] = useState(0);
   const [loading, setLoading] = useState(false);
+  const registrationGate = useMemo(() => createOperationGate(), []);
   const [sendingOtp, setSendingOtp] = useState(false);
   const [showOtp, setShowOtp] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
@@ -379,6 +381,7 @@ export default function ProviderRegisterScreen() {
   };
 
   const handleNext = () => {
+    if (registrationGate.isActive()) return;
     if (step === 0 && !validateStep0()) return;
     if (step === 1 && !validateStep1()) return;
     if (step === 2) {
@@ -397,79 +400,88 @@ export default function ProviderRegisterScreen() {
       Alert.alert(tr("Required"), tr("Please accept the Terms of Service and Privacy Policy to continue."));
       return;
     }
+    const release = registrationGate.acquire();
+    if (!release) return;
     setLoading(true);
-    const ok = await register({
-      name: form.name,
-      phone: form.phone,
-      email: form.email || undefined,
-      role: "provider",
-      services: form.services,
-      fatherName: form.fatherName.trim(),
-      cnicNumber: form.cnic.replace(/\D/g, ""),
-      cnicExpiry: form.cnicLifetime ? undefined : form.cnicExpiry,
-      cnicLifetime: form.cnicLifetime,
-      policeIssuedAt: form.policeIssuedAt,
-      policeExpiresAt: form.policeExpiresAt,
-      experience: form.experience.trim() || undefined,
-      location: form.city ? `${form.city}${form.address ? ", " + form.address : ""}` : undefined,
-      ratePerHour: form.hourlyRate ? parseInt(form.hourlyRate, 10) : undefined,
-      termsAccepted: true,
-      privacyAccepted: true,
-      legalVersion: LEGAL_VERSION,
-      registrationToken,
-    });
-    if (ok.success) {
-      // Upload KYC documents to object storage and save to the API
-      const docEntries = Object.entries(docFiles);
-      if (docEntries.length > 0) {
-        const docLabel: Record<string, string> = {
-          cnic_front: "CNIC Front",
-          cnic_back: "CNIC Back",
-          selfie: "Live Selfie",
-          video: "Introduction Video",
-          diploma: "Diploma / Certificate",
-          police: "Police Verification Letter",
-        };
-        const failedRequired: string[] = [];
-        for (const [docId, localUri] of docEntries) {
-          try {
-            const ext = (localUri.split(/[?#]/)[0].split(".").pop() || "jpg").toLowerCase();
-            const contentType = ext === "mp4" ? "video/mp4" : ext === "mov" ? "video/quicktime" : ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : ext === "heic" || ext === "heif" ? "image/heic" : "image/jpeg";
-            const objectPath = await uploadPickedImage(localUri, `${docId}.${ext}`, contentType, undefined, "private");
-            await api.postDocument({
-              type: docId,
-              label: docLabel[docId] || docId,
-              url: objectPath,
-              ...(docId === "cnic_front" || docId === "cnic_back" ? {
-                expiresAt: form.cnicLifetime ? undefined : form.cnicExpiry,
-                expiryNotApplicable: form.cnicLifetime,
-              } : {}),
-              ...(docId === "police" ? {
-                issuedAt: form.policeIssuedAt,
-                expiresAt: form.policeExpiresAt,
-                expiryNotApplicable: false,
-              } : {}),
-            });
-          } catch {
-            if (["cnic_front", "cnic_back", "selfie", "police"].includes(docId)) failedRequired.push(tr(docLabel[docId] || docId));
+    try {
+      const ok = await register({
+        name: form.name,
+        phone: form.phone,
+        email: form.email || undefined,
+        role: "provider",
+        services: form.services,
+        fatherName: form.fatherName.trim(),
+        cnicNumber: form.cnic.replace(/\D/g, ""),
+        cnicExpiry: form.cnicLifetime ? undefined : form.cnicExpiry,
+        cnicLifetime: form.cnicLifetime,
+        policeIssuedAt: form.policeIssuedAt,
+        policeExpiresAt: form.policeExpiresAt,
+        experience: form.experience.trim() || undefined,
+        location: form.city ? `${form.city}${form.address ? ", " + form.address : ""}` : undefined,
+        ratePerHour: form.hourlyRate ? parseInt(form.hourlyRate, 10) : undefined,
+        termsAccepted: true,
+        privacyAccepted: true,
+        legalVersion: LEGAL_VERSION,
+        registrationToken,
+      });
+      if (ok.success) {
+        // Upload KYC documents to object storage and save to the API
+        const docEntries = Object.entries(docFiles);
+        if (docEntries.length > 0) {
+          const docLabel: Record<string, string> = {
+            cnic_front: "CNIC Front",
+            cnic_back: "CNIC Back",
+            selfie: "Live Selfie",
+            video: "Introduction Video",
+            diploma: "Diploma / Certificate",
+            police: "Police Verification Letter",
+          };
+          const failedRequired: string[] = [];
+          for (const [docId, localUri] of docEntries) {
+            try {
+              const ext = (localUri.split(/[?#]/)[0].split(".").pop() || "jpg").toLowerCase();
+              const contentType = ext === "mp4" ? "video/mp4" : ext === "mov" ? "video/quicktime" : ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : ext === "heic" || ext === "heif" ? "image/heic" : "image/jpeg";
+              const objectPath = await uploadPickedImage(localUri, `${docId}.${ext}`, contentType, undefined, "private");
+              await api.postDocument({
+                type: docId,
+                label: docLabel[docId] || docId,
+                url: objectPath,
+                ...(docId === "cnic_front" || docId === "cnic_back" ? {
+                  expiresAt: form.cnicLifetime ? undefined : form.cnicExpiry,
+                  expiryNotApplicable: form.cnicLifetime,
+                } : {}),
+                ...(docId === "police" ? {
+                  issuedAt: form.policeIssuedAt,
+                  expiresAt: form.policeExpiresAt,
+                  expiryNotApplicable: false,
+                } : {}),
+              });
+            } catch {
+              if (["cnic_front", "cnic_back", "selfie", "police"].includes(docId)) failedRequired.push(tr(docLabel[docId] || docId));
+            }
+          }
+          if (failedRequired.length > 0) {
+            Alert.alert(
+              tr("Registration saved — documents need attention"),
+              tr("Your account was created, but these required documents did not upload: {{documents}}. Please upload them again from Verification Documents.", { documents: failedRequired.join(", ") }),
+              [{ text: tr("Manage Documents"), onPress: () => router.replace("/(provider)/verification-documents" as any) }],
+            );
+            return;
           }
         }
-        if (failedRequired.length > 0) {
-          Alert.alert(
-            tr("Registration saved — documents need attention"),
-            tr("Your account was created, but these required documents did not upload: {{documents}}. Please upload them again from Verification Documents.", { documents: failedRequired.join(", ") }),
-            [{ text: tr("Manage Documents"), onPress: () => router.replace("/(provider)/verification-documents" as any) }],
-          );
-          setLoading(false);
+
+        setShowSuccess(true);
+      } else {
+        if (ok.errorCode === "REGISTRATION_CREATED_SIGN_IN") {
+          Alert.alert(tr("Account created"), tr("Your account was created. Please sign in with your phone number instead of registering again."), [{ text: tr("Sign In"), onPress: () => router.replace({ pathname: "/auth/login", params: { role: "provider", phone: form.phone.trim() } } as any) }]);
           return;
         }
+        Alert.alert(tr("Registration Error"), tr(apiErrorToMessage(ok.error, "Could not create account. Please try again.")));
       }
-
-      setShowSuccess(true);
-    } else {
-      Alert.alert(tr("Registration Error"), tr(apiErrorToMessage(ok.error, "Could not create account. Please try again.")));
+    } finally {
+      setLoading(false);
+      release();
     }
-    setLoading(false);
   };
 
   return (
