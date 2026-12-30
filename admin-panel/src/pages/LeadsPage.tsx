@@ -297,11 +297,11 @@ export function LeadsPage() {
         <div className="p-4 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
           <span>{total} leads</span>
           <div className="flex items-center gap-2">
-            <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={loading || page === 1} className="p-1 rounded hover:bg-slate-100 disabled:opacity-30">
+            <button aria-label="Previous page" onClick={() => setPage(p => Math.max(1, p - 1))} disabled={loading || page === 1} className="p-1 rounded hover:bg-slate-100 disabled:opacity-30">
               <ChevronLeft size={16} />
             </button>
             <span>Page {page} of {totalPages}</span>
-            <button onClick={() => setPage(p => Math.min(totalPages, p + 1))} disabled={loading || page === totalPages} className="p-1 rounded hover:bg-slate-100 disabled:opacity-30">
+            <button aria-label="Next page" onClick={() => setPage(p => Math.min(totalPages, p + 1))} disabled={loading || page === totalPages} className="p-1 rounded hover:bg-slate-100 disabled:opacity-30">
               <ChevronRight size={16} />
             </button>
           </div>

@@ -46,3 +46,4 @@ jobs:
           done
           python3 admin-panel/test/admin-realtime-browser.py
           python3 admin-panel/test/queue-dead-letters-browser.py
+          python3 admin-panel/test/leads-browser.py
