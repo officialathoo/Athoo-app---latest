@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, formatDate, openAuthenticatedFile } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -91,6 +91,27 @@ export function ComplaintsPage() {
   const [resolutionNote, setResolutionNote] = useState("");
   const [showResolution, setShowResolution] = useState(false);
 
+  const selectedIdRef = useRef<string | null>(null);
+  const busyRef = useRef(false);
+  const pendingNote = useRef<{ key: string; id: string } | null>(null);
+  function openTicket(ticket: SupportTicket | null) {
+    selectedIdRef.current = ticket?.id ?? null;
+    setSelected(ticket);
+    setNewNote("");
+    setNoteInternal(false);
+    setShowResolution(false);
+    setResolutionNote("");
+  }
+  function startMutation(action: () => void) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    try { action(); } catch (error) { busyRef.current = false; throw error; }
+  }
+  const endMutation = () => { busyRef.current = false; };
+  function mergeTicket(ticket: SupportTicket | undefined) {
+    if (ticket) setSelected(current => current?.id === ticket.id ? { ...current, ...ticket } : current);
+  }
+
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 300);
     return () => window.clearTimeout(timer);
@@ -146,35 +167,38 @@ export function ComplaintsPage() {
       }),
     onSuccess: (result) => {
       qc.invalidateQueries({ queryKey: ["support-tickets"] });
-      if (result?.ticket) setSelected(result.ticket);
+      mergeTicket(result?.ticket);
       toast({ title: result?.ticket?.assignedTo ? "Ticket assigned" : "Ticket unassigned" });
     },
+    onSettled: endMutation,
     onError: (error: any) =>
       toast({ title: "Could not assign ticket", description: error.message, variant: "destructive" }),
   });
 
   const addNoteMut = useMutation({
-    mutationFn: ({ ticketId, note, isInternal }: { ticketId: string; note: string; isInternal: boolean }) =>
-      api(`/api/admin/support/${ticketId}/notes`, { method: "POST", body: JSON.stringify({ note, isInternal }) }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["ticket-notes", selected?.id] });
-      setNewNote("");
-      toast({ title: noteInternal ? "Internal note added" : "Reply sent" });
+    mutationFn: ({ ticketId, note, isInternal, clientRequestId }: { ticketId: string; note: string; isInternal: boolean; clientRequestId: string }) =>
+      api(`/api/admin/support/${ticketId}/notes`, { method: "POST", body: JSON.stringify({ note, isInternal, clientRequestId }) }),
+    onSuccess: (_, variables) => {
+      qc.invalidateQueries({ queryKey: ["ticket-notes", variables.ticketId] });
+      if (pendingNote.current?.id === variables.clientRequestId) pendingNote.current = null;
+      if (selectedIdRef.current === variables.ticketId) setNewNote("");
+      toast({ title: variables.isInternal ? "Internal note added" : "Reply sent" });
     },
+    onSettled: endMutation,
     onError: (error: any) => toast({ title: "Could not add note", description: error.message, variant: "destructive" }),
   });
 
   const updateStatusMut = useMutation({
     mutationFn: ({ ticketId, status, resolutionNote }: { ticketId: string; status: string; resolutionNote?: string }) =>
       api(`/api/admin/support/${ticketId}/status`, { method: "PATCH", body: JSON.stringify({ status, resolutionNote }) }),
-    onSuccess: (result: any) => {
+    onSuccess: (result: any, variables) => {
       qc.invalidateQueries({ queryKey: ["support-tickets"] });
       qc.invalidateQueries({ queryKey: ["sidebar-counts"] });
-      if (result?.ticket) setSelected(result.ticket);
-      setShowResolution(false);
-      setResolutionNote("");
+      mergeTicket(result?.ticket);
+      if (selectedIdRef.current === variables.ticketId) { setShowResolution(false); setResolutionNote(""); }
       toast({ title: "Ticket updated" });
     },
+    onSettled: endMutation,
     onError: (error: any) => toast({ title: "Could not update ticket", description: error.message, variant: "destructive" }),
   });
 
@@ -183,12 +207,23 @@ export function ComplaintsPage() {
       api(`/api/admin/support/${ticketId}/status`, { method: "PATCH", body: JSON.stringify({ priority }) }),
     onSuccess: (result: any) => {
       qc.invalidateQueries({ queryKey: ["support-tickets"] });
-      if (result?.ticket) setSelected(result.ticket);
+      mergeTicket(result?.ticket);
       toast({ title: "Priority updated" });
     },
+    onSettled: endMutation,
     onError: (error: any) => toast({ title: "Could not update priority", description: error.message, variant: "destructive" }),
   });
 
+  const mutationPending = assignMut.isPending || addNoteMut.isPending || updateStatusMut.isPending || updatePriorityMut.isPending;
+  function submitNote() {
+    if (!selected || newNote.trim().length < 2) return;
+    const payload = { ticketId: selected.id, note: newNote.trim(), isInternal: noteInternal };
+    startMutation(() => {
+      const key = JSON.stringify(payload);
+      if (pendingNote.current?.key !== key) pendingNote.current = { key, id: crypto.randomUUID() };
+      addNoteMut.mutate({ ...payload, clientRequestId: pendingNote.current.id });
+    });
+  }
   const tickets = data?.tickets || [];
   const notes = notesData?.notes || [];
   const filtered = tickets;
@@ -201,7 +236,7 @@ export function ComplaintsPage() {
     if (!focusId || focusOpened || tickets.length === 0) return;
     const focused = tickets.find((ticket) => ticket.id === focusId);
     if (focused) {
-      setSelected(focused);
+      openTicket(focused);
       setFocusOpened(true);
     }
   }, [focusId, focusOpened, tickets]);
@@ -213,11 +248,11 @@ export function ComplaintsPage() {
 
   function handleStatusChange(status: string) {
     if (!selected) return;
-    if (status === "resolved" && !resolutionNote.trim()) {
+    if (status === "resolved" && resolutionNote.trim().length < 10) {
       setShowResolution(true);
       return;
     }
-    updateStatusMut.mutate({ ticketId: selected.id, status, resolutionNote: resolutionNote || undefined });
+    startMutation(() => updateStatusMut.mutate({ ticketId: selected.id, status, resolutionNote: status === "resolved" || status === "closed" ? resolutionNote || undefined : undefined }));
   }
 
   return (
@@ -321,7 +356,7 @@ export function ComplaintsPage() {
               render: t => (
                 <button
                   className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-700 font-medium"
-                  onClick={() => { setSelected(t); setShowResolution(false); setResolutionNote(""); }}
+                  onClick={() => openTicket(t)}
                 >
                   Manage <ChevronRight size={12} />
                 </button>
@@ -379,7 +414,7 @@ export function ComplaintsPage() {
                   {selected.assignedToName && <span className="ml-2">· Assigned to {selected.assignedToName}</span>}
                 </p>
               </div>
-              <button onClick={() => { setSelected(null); setShowResolution(false); }} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 shrink-0">
+              <button onClick={() => openTicket(null)} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 shrink-0">
                 <X size={16} />
               </button>
             </div>
@@ -446,11 +481,11 @@ export function ComplaintsPage() {
                   </div>
                   <select
                     value={selected.assignedTo || ""}
-                    disabled={assigneesLoading || assignMut.isPending}
-                    onChange={(e) => assignMut.mutate({
+                    disabled={assigneesLoading || mutationPending}
+                    onChange={(e) => startMutation(() => assignMut.mutate({
                       ticketId: selected.id,
                       assignedTo: e.target.value || null,
-                    })}
+                    }))}
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-60"
                     aria-label="Assign complaint administrator"
                   >
@@ -472,8 +507,8 @@ export function ComplaintsPage() {
                     {["urgent", "high", "normal", "low"].map(p => (
                       <button
                         key={p}
-                        onClick={() => updatePriorityMut.mutate({ ticketId: selected.id, priority: p })}
-                        disabled={selected.priority === p || updatePriorityMut.isPending}
+                        onClick={() => startMutation(() => updatePriorityMut.mutate({ ticketId: selected.id, priority: p }))}
+                        disabled={selected.priority === p || mutationPending}
                         className={`text-xs px-2.5 py-1 rounded-full border font-medium capitalize transition-colors ${
                           selected.priority === p ? PRIORITY_COLORS[p] : "border-slate-200 text-slate-500 hover:bg-slate-50"
                         } disabled:cursor-not-allowed disabled:opacity-60`}
@@ -526,6 +561,8 @@ export function ComplaintsPage() {
                       rows={3}
                       placeholder="Add a note or reply to user..."
                       value={newNote}
+                      disabled={mutationPending}
+                      maxLength={4000}
                       onChange={e => setNewNote(e.target.value)}
                     />
                     <div className="flex items-center justify-between px-3 py-2 bg-slate-50 border-t border-slate-200">
@@ -533,14 +570,15 @@ export function ComplaintsPage() {
                         <input
                           type="checkbox"
                           checked={noteInternal}
+                          disabled={mutationPending}
                           onChange={e => setNoteInternal(e.target.checked)}
                           className="w-3.5 h-3.5 rounded border-slate-300"
                         />
                         Internal only (not visible to user)
                       </label>
                       <button
-                        onClick={() => { if (newNote.trim() && selected) addNoteMut.mutate({ ticketId: selected.id, note: newNote, isInternal: noteInternal }); }}
-                        disabled={!newNote.trim() || addNoteMut.isPending}
+                        onClick={submitNote}
+                        disabled={newNote.trim().length < 2 || mutationPending}
                         className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 text-white text-xs font-medium rounded-lg hover:bg-blue-700 disabled:opacity-50 transition-colors"
                       >
                         {addNoteMut.isPending ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
@@ -560,6 +598,8 @@ export function ComplaintsPage() {
                     rows={3}
                     placeholder="Describe how this ticket was resolved..."
                     value={resolutionNote}
+                    disabled={mutationPending}
+                    maxLength={4000}
                     onChange={e => setResolutionNote(e.target.value)}
                   />
                   <div className="flex gap-2">
@@ -567,8 +607,8 @@ export function ComplaintsPage() {
                       Cancel
                     </button>
                     <button
-                      onClick={() => updateStatusMut.mutate({ ticketId: selected.id, status: "resolved", resolutionNote })}
-                      disabled={!resolutionNote.trim() || updateStatusMut.isPending}
+                      onClick={() => startMutation(() => updateStatusMut.mutate({ ticketId: selected.id, status: "resolved", resolutionNote }))}
+                      disabled={resolutionNote.trim().length < 10 || mutationPending}
                       className="flex-1 py-2 text-sm font-medium bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 flex items-center justify-center gap-2"
                     >
                       {updateStatusMut.isPending && <Loader2 size={13} className="animate-spin" />}
@@ -583,7 +623,7 @@ export function ComplaintsPage() {
                 <div className="flex gap-2 flex-wrap border-t border-slate-100 pt-4">
                   {selected.status === "open" && (
                     <button
-                      disabled={updateStatusMut.isPending}
+                      disabled={mutationPending}
                       onClick={() => handleStatusChange("in_progress")}
                       className="flex-1 min-w-[120px] py-2 text-sm font-medium bg-amber-50 text-amber-700 border border-amber-200 rounded-xl hover:bg-amber-100 transition-colors"
                     >
@@ -592,7 +632,7 @@ export function ComplaintsPage() {
                   )}
                   {selected.status !== "resolved" && selected.status !== "closed" && (
                     <button
-                      disabled={updateStatusMut.isPending}
+                      disabled={mutationPending}
                       onClick={() => handleStatusChange("resolved")}
                       className="flex-1 min-w-[120px] py-2 text-sm font-medium bg-green-50 text-green-700 border border-green-200 rounded-xl hover:bg-green-100 transition-colors"
                     >
@@ -601,7 +641,7 @@ export function ComplaintsPage() {
                   )}
                   {selected.status !== "closed" && (
                     <button
-                      disabled={updateStatusMut.isPending}
+                      disabled={mutationPending}
                       onClick={() => handleStatusChange("closed")}
                       className="flex-1 min-w-[100px] py-2 text-sm font-medium bg-slate-100 text-slate-600 border border-slate-200 rounded-xl hover:bg-slate-200 transition-colors"
                     >

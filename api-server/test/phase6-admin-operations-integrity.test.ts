@@ -61,7 +61,9 @@ test("support creation validates ownership and persists media evidence", () => {
   const source = read("api-server/src/routes/support.ts");
   assert.match(source, /mediaUrls/);
   assert.match(source, /or\(eq\(bookingsTable\.customerId, userId\), eq\(bookingsTable\.providerId, userId\)\)/);
-  assert.match(source, /createAdminNotification/);
+  assert.match(source, /db\.transaction/);
+  assert.match(source, /persistAdminNotification\(tx,/);
+  assert.match(source, /publishAdminNotification\(result\.notification\)/);
   assert.match(source, /\/admin\/support\/\$\{ticket\.id\}/);
 });
 

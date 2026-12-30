@@ -1,4 +1,4 @@
-import { FinanceLedgerConflictError, recordFinanceLedgerEntry, type FinanceTx } from "../lib/financeLedger";
+import { FinanceLedgerConflictError, recordFinanceLedgerEntry } from "../lib/financeLedger";
 import { parseManualCommissionPayment } from "../domain/manualFinance";
 import { discardUpstreamBody } from "../lib/outboundHttp.ts";
 import { parseAdminReportRange } from "../domain/adminReportRange";
@@ -62,6 +62,10 @@ import {
   safeUserAllowlist,
 } from "../lib/admin";
 import { notifyUser, notifyUsers } from "../lib/notifications";
+import { persistAdminAction } from "../lib/adminAudit";
+import { parseSupportStatusPatch, parseSupportNote, parseSupportAssignee, supportRequestIdentity } from "../lib/supportValidation";
+import { queueSupportNotice } from "../lib/supportNoticeQueue";
+import { postgresFailure } from "../lib/emailClaimLock";
 import { createAdminNotification, adminNotificationVisibility } from "../lib/adminNotifications";
 import { sendEmail, renderVerificationEmail } from "../lib/email";
 import { ADMIN_ROLES, validateAdminPermissions, hasAdminPermission } from "../lib/adminPermissions";
@@ -2218,62 +2222,57 @@ router.get("/support", requirePermission("complaints.read"), async (req, res) =>
   }
 });
 
+function supportMutationBusy(error: unknown, res: Response): boolean {
+  if (!["55P03", "40P01"].includes(postgresFailure(error).code)) return false;
+  res.status(503).set("Retry-After", "2").json({ error: "Support ticket is busy. Try again.", code: "SUPPORT_BUSY" });
+  return true;
+}
+
 router.patch("/support/:id/status", requirePermission("complaints.write"), async (req: AuthRequest, res) => {
+  const input = parseSupportStatusPatch(req.body);
+  if (!input) return res.status(400).json({ error: "Select a valid status or priority. A clear resolution note of at least 10 characters is required (maximum 4,000)." });
   try {
     const ticketId = String(req.params.id);
-    const existing = await db.query.supportTicketsTable.findFirst({ where: eq(supportTicketsTable.id, ticketId) });
-    if (!existing) return res.status(404).json({ error: "Support ticket not found" });
-
-    const { status, adminNotes, resolutionNote, priority } = req.body as { status?: string; adminNotes?: string; resolutionNote?: string; priority?: string };
-    if (!status && priority === undefined && adminNotes === undefined) {
-      return res.status(400).json({ error: "A status, priority, or admin note update is required" });
-    }
-
-    const update: Record<string, any> = { updatedAt: new Date() };
-    if (status) {
-      const validStatuses = ["open", "in_progress", "resolved", "closed"];
-      if (!validStatuses.includes(status)) return res.status(400).json({ error: "Invalid status" });
-      const cleanResolution = String(resolutionNote || "").trim();
-      if (status === "resolved" && cleanResolution.length < 10) {
-        return res.status(400).json({ error: "A clear resolution note of at least 10 characters is required" });
+    const { status, priority, adminNotes, resolutionNote } = input;
+    const ticket = await db.transaction(async tx => {
+      await tx.execute(sql`SELECT set_config('lock_timeout', '5000', true)`);
+      const [existing] = await tx.select().from(supportTicketsTable).where(eq(supportTicketsTable.id, ticketId)).for("update");
+      if (!existing) return null;
+      const update: Partial<typeof supportTicketsTable.$inferInsert> = {};
+      const statusChanged = status !== undefined && status !== existing.status;
+      const priorityChanged = priority !== undefined && priority !== existing.priority;
+      const now = new Date();
+      if (statusChanged) {
+        update.status = status;
+        if (status === "resolved" || status === "closed") {
+          update.resolvedBy = req.user!.userId;
+          update.resolvedAt = now;
+        } else {
+          update.resolvedBy = null;
+          update.resolvedAt = null;
+          update.resolutionNote = null;
+        }
       }
-      update.status = status;
-      if (adminNotes !== undefined) update.adminNotes = String(adminNotes || "").trim() || null;
-      if (["resolved", "closed"].includes(status)) {
-        update.resolvedBy = req.user!.userId;
-        update.resolvedAt = new Date();
-        if (cleanResolution) update.resolutionNote = cleanResolution;
-      } else {
-        update.resolvedBy = null;
-        update.resolvedAt = null;
-        update.resolutionNote = null;
-      }
-    }
-    if (priority !== undefined) {
-      const validPriorities = ["urgent", "high", "normal", "low"];
-      if (!validPriorities.includes(priority)) return res.status(400).json({ error: "Invalid priority" });
-      update.priority = priority;
-    }
+      if ((status === "resolved" || status === "closed") && resolutionNote && resolutionNote !== existing.resolutionNote) update.resolutionNote = resolutionNote;
+      if (priorityChanged) update.priority = priority;
+      if (adminNotes !== undefined && (adminNotes || null) !== existing.adminNotes) update.adminNotes = adminNotes || null;
+      const fields = Object.keys(update);
+      if (!fields.length) return existing;
 
-    await db.update(supportTicketsTable).set(update).where(eq(supportTicketsTable.id, ticketId));
-    const ticket = await db.query.supportTicketsTable.findFirst({ where: eq(supportTicketsTable.id, ticketId) });
-    if (!ticket) return res.status(404).json({ error: "Support ticket not found" });
-
-    if (status || priority) {
-      await notifyUser({
-        userId: ticket.userId,
-        title: status ? "Support Ticket Updated" : "Support Ticket Priority Updated",
-        body: status
-          ? `Your support request "${ticket.subject}" is now ${String(status).replace(/_/g, " ")}.`
-          : `Priority for your support request "${ticket.subject}" was updated.`,
-        type: "system",
-        data: { ticketId: ticket.id, status: ticket.status, priority: ticket.priority, link: "/support" },
+      const [changed] = await tx.update(supportTicketsTable).set({ ...update, updatedAt: now })
+        .where(eq(supportTicketsTable.id, ticketId)).returning();
+      await persistAdminAction(tx, req, "support_ticket_updated", "support_ticket", ticketId, {
+        fields, ...(statusChanged ? { status } : {}), ...(priorityChanged ? { priority } : {}),
       });
-    }
-
-    await logAdminAction(req, "support_ticket_updated", "support_ticket", ticketId, { status, priority });
+      if (statusChanged || priorityChanged) {
+        await queueSupportNotice(tx, { id: generateId(), ticketId, kind: statusChanged ? "status" : "priority", status: changed.status, priority: changed.priority });
+      }
+      return changed;
+    });
+    if (!ticket) return res.status(404).json({ error: "Support ticket not found" });
     return res.json({ ticket });
   } catch (e) {
+    if (supportMutationBusy(e, res)) return;
     logger.error({ err: e }, "admin support status error");
     return res.status(500).json({ error: "Failed to update ticket status" });
   }
@@ -2286,11 +2285,13 @@ router.patch("/support/:id/status", requirePermission("complaints.write"), async
 router.get("/support/assignees", requirePermission("complaints.write"), async (_req, res) => {
   try {
     const admins = await db
-      .select()
+      .select({ id: usersTable.id, name: usersTable.name, role: usersTable.role, adminRole: usersTable.adminRole, adminPermissions: usersTable.adminPermissions })
       .from(usersTable)
       .where(and(
         eq(usersTable.role, "admin"),
         eq(usersTable.isDeactivated, false),
+        eq(usersTable.isBlocked, false),
+        eq(usersTable.accountStatus, "active"),
       ))
       .orderBy(usersTable.name);
 
@@ -2325,85 +2326,64 @@ router.get("/support/:id/notes", requirePermission("complaints.read"), async (re
 });
 
 router.post("/support/:id/notes", requirePermission("complaints.write"), async (req: AuthRequest, res) => {
+  const input = parseSupportNote(req.body);
+  if (!input) return res.status(400).json({ error: "Enter a note of 2–4,000 characters and a valid visibility choice." });
   try {
     const ticketId = String(req.params.id);
-    const ticket = await db.query.supportTicketsTable.findFirst({ where: eq(supportTicketsTable.id, ticketId) });
-    if (!ticket) return res.status(404).json({ error: "Support ticket not found" });
-
-    const { note, isInternal } = req.body as { note?: string; isInternal?: boolean };
-    const cleanNote = String(note || "").trim();
-    if (cleanNote.length < 2) return res.status(400).json({ error: "Note is required" });
-    if (cleanNote.length > 4000) return res.status(400).json({ error: "Note cannot exceed 4,000 characters" });
-
-    const admin = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
-    const internal = isInternal !== false;
-    const newNote = {
-      id: generateId(),
-      ticketId,
-      adminId: req.user!.userId,
-      adminName: admin?.name || "Admin",
-      note: cleanNote,
-      isInternal: internal,
-    };
-    await db.insert(ticketNotesTable).values(newNote);
-
-    if (!internal) {
-      await notifyUser({
-        userId: ticket.userId,
-        title: "Support Team Replied",
-        body: `New reply on your support request: "${ticket.subject}"`,
-        type: "system",
-        data: { ticketId: ticket.id, link: "/support" },
-      });
-    }
-
-    await logAdminAction(req, "ticket_note_added", "support_ticket", ticketId, { note: cleanNote.slice(0, 100), isInternal: internal });
-    return res.status(201).json({ note: newNote });
+    const adminId = req.user!.userId;
+    const { note, isInternal, clientRequestId } = input;
+    const result = await db.transaction(async tx => {
+      await tx.execute(sql`SELECT set_config('lock_timeout', '5000', true)`);
+      const [ticket] = await tx.select({ id: supportTicketsTable.id }).from(supportTicketsTable).where(eq(supportTicketsTable.id, ticketId)).for("update");
+      if (!ticket) return { status: 404, body: { error: "Support ticket not found" } } as const;
+      const admin = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, adminId), columns: { name: true } });
+      const newNote = { id: supportRequestIdentity("support-note:" + ticketId, adminId, clientRequestId),
+        ticketId, adminId, adminName: admin?.name || "Admin", note, isInternal };
+      const [created] = await tx.insert(ticketNotesTable).values(newNote).onConflictDoNothing({ target: ticketNotesTable.id }).returning();
+      if (!created) {
+        const existing = await tx.query.ticketNotesTable.findFirst({ where: and(eq(ticketNotesTable.id, newNote.id), eq(ticketNotesTable.ticketId, ticketId), eq(ticketNotesTable.adminId, adminId)) });
+        if (!existing || existing.note !== note || existing.isInternal !== isInternal) return { status: 409, body: { error: "A note was already submitted with different details. Refresh the thread.", code: "IDEMPOTENCY_CONFLICT" } } as const;
+        return { status: 200, body: { note: existing, duplicate: true } } as const;
+      }
+      await persistAdminAction(tx, req, "ticket_note_added", "support_ticket", ticketId, { noteId: created.id, isInternal });
+      if (!isInternal) await queueSupportNotice(tx, { id: generateId(), ticketId, kind: "reply", noteId: created.id });
+      return { status: 201, body: { note: created } } as const;
+    });
+    return res.status(result.status).json(result.body);
   } catch (e) {
+    if (supportMutationBusy(e, res)) return;
+    logger.error({ err: e }, "support note create error");
     return res.status(500).json({ error: "Failed to add ticket note" });
   }
 });
 
 router.patch("/support/:id/assign", requirePermission("complaints.write"), async (req: AuthRequest, res) => {
+  const input = parseSupportAssignee(req.body);
+  if (!input) return res.status(400).json({ error: "Select a valid administrator or explicitly unassign the ticket." });
   try {
     const ticketId = String(req.params.id);
-    const ticket = await db.query.supportTicketsTable.findFirst({ where: eq(supportTicketsTable.id, ticketId) });
-    if (!ticket) return res.status(404).json({ error: "Support ticket not found" });
-
-    const { assignedTo } = req.body as { assignedTo?: string | null };
-    const targetAdminId = assignedTo ? String(assignedTo) : null;
-    let targetAdminName: string | null = null;
-
-    if (targetAdminId) {
-      const target = await db.query.usersTable.findFirst({
-        where: and(
-          eq(usersTable.id, targetAdminId),
-          eq(usersTable.role, "admin"),
-          eq(usersTable.isDeactivated, false),
-        ),
-      });
-      if (!target) return res.status(400).json({ error: "Assigned administrator is not active" });
-      if (!hasAdminPermission(target as any, "complaints.write")) {
-        return res.status(400).json({ error: "Assigned administrator does not have complaint write access" });
+    const targetAdminId = input.assignedTo;
+    const result = await db.transaction(async tx => {
+      await tx.execute(sql`SELECT set_config('lock_timeout', '5000', true)`);
+      const [ticket] = await tx.select().from(supportTicketsTable).where(eq(supportTicketsTable.id, ticketId)).for("update");
+      if (!ticket) return { status: 404, body: { error: "Support ticket not found" } } as const;
+      let targetAdminName: string | null = null;
+      if (targetAdminId) {
+        const [target] = await tx.select({ id: usersTable.id, name: usersTable.name, role: usersTable.role, adminRole: usersTable.adminRole, adminPermissions: usersTable.adminPermissions })
+          .from(usersTable).where(and(eq(usersTable.id, targetAdminId), eq(usersTable.role, "admin"), eq(usersTable.isDeactivated, false), eq(usersTable.isBlocked, false), eq(usersTable.accountStatus, "active"))).for("share");
+        if (!target) return { status: 400, body: { error: "Assigned administrator is not active" } } as const;
+        if (!hasAdminPermission(target as any, "complaints.write")) return { status: 400, body: { error: "Assigned administrator does not have complaint write access" } } as const;
+        targetAdminName = target.name;
       }
-      targetAdminName = target.name;
-    }
-
-    await db.update(supportTicketsTable)
-      .set({ assignedTo: targetAdminId, updatedAt: new Date() })
-      .where(eq(supportTicketsTable.id, ticketId));
-
-    const updated = await db.query.supportTicketsTable.findFirst({ where: eq(supportTicketsTable.id, ticketId) });
-    await logAdminAction(req, "support_ticket_assigned", "support_ticket", ticketId, {
-      assignedTo: targetAdminId,
-      assignedToName: targetAdminName,
-      subject: ticket.subject,
+      if (ticket.assignedTo === targetAdminId) return { status: 200, body: { ticket: { ...ticket, assignedToName: targetAdminName } } } as const;
+      const [updated] = await tx.update(supportTicketsTable).set({ assignedTo: targetAdminId, updatedAt: new Date() })
+        .where(eq(supportTicketsTable.id, ticketId)).returning();
+      await persistAdminAction(tx, req, "support_ticket_assigned", "support_ticket", ticketId, { assignedTo: targetAdminId });
+      return { status: 200, body: { ticket: { ...updated, assignedToName: targetAdminName } } } as const;
     });
-
-    return res.json({
-      ticket: updated ? { ...updated, assignedToName: targetAdminName } : updated,
-    });
+    return res.status(result.status).json(result.body);
   } catch (e) {
+    if (supportMutationBusy(e, res)) return;
     logger.error({ err: e }, "support ticket assignment error");
     return res.status(500).json({ error: "Failed to assign ticket" });
   }
@@ -2548,23 +2528,6 @@ router.patch("/negotiations/:id/close", requirePermission("operations.write"), a
 
 // ─── Audit Log ─────────────────────────────────────────────────────────────
 
-async function persistAdminAction(
-  executor: Pick<FinanceTx, "query" | "insert">,
-  req: AuthRequest,
-  action: string,
-  target?: string,
-  targetId?: string,
-  details?: Record<string, unknown>,
-) {
-  const admin = await executor.query.usersTable.findFirst({
-    where: eq(usersTable.id, req.user!.userId), columns: { name: true, adminRole: true },
-  });
-  await executor.insert(auditLogTable).values({
-    id: generateId(), adminId: req.user!.userId, adminName: admin?.name || "Admin",
-    adminRole: admin?.adminRole || req.user!.adminRole, action, target, targetId,
-    details: details || null, ip: req.ip || req.socket?.remoteAddress || null,
-  });
-}
 async function logAdminAction(req: AuthRequest, action: string, target?: string, targetId?: string, details?: Record<string, unknown>) {
   try { await persistAdminAction(db, req, action, target, targetId, details); }
   catch { /* Existing non-financial audit policy retained. */ }
