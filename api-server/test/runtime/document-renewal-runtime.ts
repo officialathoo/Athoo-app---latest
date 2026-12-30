@@ -135,7 +135,7 @@ test("renewal permissions, bounded filters, transactional review and safe log co
     assert.equal((await current())?.documentComplianceStatus,"active");
     // Old unverified pending requests remain readable/rejectable, never approvable.
     const legacyId=prefix+"legacy";
-    await db.insert(renewals).values({id:legacyId,providerId:other.id,documentType:"cnic_front",url:path(other.id,"unverified"),status:"pending"});
+    await db.insert(renewals).values({id:legacyId,providerId:other.id,documentType:"cnic_front",url:path(other.id,"unverified"),expiresAt:new Date(future+"T12:00:00Z"),status:"pending"});
     assert.equal((await review(legacyId)).status,409);
     assert.equal((await review(legacyId,admin,{status:"rejected",rejectionNote:"Please resubmit a verified document"})).status,200);
     // Cancellation competes with approval; exactly one can win, no repeat audit.
