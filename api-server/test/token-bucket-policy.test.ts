@@ -18,8 +18,8 @@ test("outage budget permits only bounded bursts and refills deterministically", 
 });
 
 test("fallback excludes authenticated reads and all non-allowlisted paths", () => {
-  for (const path of ["/categories", "/marketing/banners", "/marketing/announcements"]) assert.equal(isPublicFallbackRead("GET", path, undefined, undefined), true);
-  for (const [method, path, token, cookie] of [["POST", "/categories"], ["GET", "/categories", "Bearer test"], ["GET", "/categories", undefined, "session=test"], ["GET", "/auth/login"], ["GET", "/payments"], ["GET", "/categories/private"]]) assert.equal(isPublicFallbackRead(method!, path!, token, cookie), false);
+  for (const path of ["/categories", "/marketing/banners", "/marketing/announcements", "/compatibility"]) assert.equal(isPublicFallbackRead("GET", path, undefined, undefined), true);
+  for (const [method, path, token, cookie] of [["POST", "/categories"], ["GET", "/categories", "Bearer test"], ["GET", "/categories", undefined, "session=test"], ["GET", "/auth/login"], ["GET", "/payments"], ["GET", "/categories/private"], ["POST", "/compatibility"], ["GET", "/compatibility", "Bearer test"], ["GET", "/compatibility/private"]]) assert.equal(isPublicFallbackRead(method!, path!, token, cookie), false);
 });
 
 test("quota keys separate namespaces and scopes without exposing identities", () => {

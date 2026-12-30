@@ -57,7 +57,7 @@ export function createLocalTokenBuckets(capacity: number, windowMs: number, maxK
   };
 }
 
-const PUBLIC_OUTAGE_PATHS = new Set(["/categories", "/marketing/banners", "/marketing/announcements"]);
+const PUBLIC_OUTAGE_PATHS = new Set(["/categories", "/marketing/banners", "/marketing/announcements", "/compatibility"]);
 export function isPublicFallbackRead(method: string, path: string, authorization: unknown, cookie: unknown): boolean {
   return method === "GET" && !authorization && !cookie && PUBLIC_OUTAGE_PATHS.has(path.replace(/\/$/, ""));
 }

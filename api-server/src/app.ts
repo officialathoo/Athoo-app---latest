@@ -24,6 +24,7 @@ import { getStorageConfigurationStatus } from "./lib/storageProvider";
 import { getUploadScannerStatus } from "./lib/uploadScanner";
 import { getReleaseIdentity } from "./lib/releaseIdentity";
 import { getCallConfigurationStatus } from "./lib/callConfiguration";
+import { buildCompatibilityResponse, canonicalVersionedRead } from "./domain/apiCompatibility";
 
 const app: Express = express();
 // Disable weak ETag 304s on dynamic mobile/admin API data; Athoo uses realtime events and explicit client caching instead.
@@ -38,6 +39,17 @@ if (trustProxyRaw === "false") trustProxy = false;
 else if (trustProxyRaw === "true") trustProxy = 1;
 else if (/^\d+$/.test(trustProxyRaw)) trustProxy = Number(trustProxyRaw);
 app.set("trust proxy", trustProxy);
+
+// Canonicalize only exact, explicitly certified read aliases before every
+// path-sensitive middleware. One global quota/cache/auth path for both forms.
+app.use((req, res, next) => {
+  const canonical = canonicalVersionedRead(req.method, req.url);
+  if (canonical !== null) {
+    req.url = canonical;
+    res.setHeader("X-Athoo-API-Version", "1");
+  }
+  next();
+});
 
 app.use(requestTrace);
 
@@ -114,7 +126,7 @@ app.use(
       return callback(new Error("CORS origin denied"));
     },
     credentials: true,
-    exposedHeaders: ["X-Request-Id", "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "RateLimit-Reset"],
+    exposedHeaders: ["X-Request-Id", "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "RateLimit-Reset", "X-Athoo-API-Version"],
   }),
 );
 // Gzip/deflate compression for all responses (skip already-compressed payloads).
@@ -564,6 +576,23 @@ app.use(
     message: { error: "Too many registration attempts. Please try again in 15 minutes." },
   }),
 );
+
+// Compatibility discovery is intentionally independent of the database and
+// maintenance toggle. Global admission, HTTPS, CORS and request tracing have
+// already run. No version metadata may relax authentication or authorization.
+app.get("/api/compatibility", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const body = buildCompatibilityResponse(req.query);
+  if (!body) return res.status(400).json({ error: "Provide a valid native platform and release version.", code: "INVALID_CLIENT_VERSION" });
+  return res.json(body);
+});
+
+// Never accidentally expose writes or an unreviewed version namespace.
+app.use((req, res, next) => {
+  if (!/^\/api\/v[0-9]+(?:\/|$)/i.test(req.path)) return next();
+  res.set("Cache-Control", "no-store");
+  res.status(404).json({ error: "This versioned API route is not available.", code: "API_VERSION_ROUTE_UNAVAILABLE" });
+});
 
 // Maintenance mode — cached for 60 s to avoid a DB round-trip on every request.
 // Admin routes (/api/admin/*) and health checks are always allowed through.
