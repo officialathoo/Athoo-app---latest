@@ -13,6 +13,7 @@ import { useCategories } from "@/context/CategoriesContext";
 import { Provider } from "@/data/services";
 import { api, realtime } from "@/services/api";
 import { apiErrorToMessage } from "@/lib/apiError";
+import { createOperationGate } from "@/services/operationGate";
 
 type ProviderRateRequest = {
   id: string;
@@ -47,13 +48,14 @@ export default function EditProfileScreen() {
   const [approvalLoading, setApprovalLoading] = useState(true);
   const [approvalError, setApprovalError] = useState("");
   const approvalRequestInFlightRef = useRef(false);
+  const saveGate = useMemo(() => createOperationGate(), []);
   const ratePending = Boolean(pendingRateRequest);
   const approvalUnavailable = approvalLoading || Boolean(approvalError);
 
   const loadApprovalStatus = useCallback(async (
-    mode: "initial" | "refresh" | "event" = "initial"
+    mode: "initial" | "refresh" | "event" | "recovery" = "initial"
   ) => {
-    if (approvalRequestInFlightRef.current) return;
+    if (approvalRequestInFlightRef.current || (mode === "event" && saveGate.isActive())) return;
 
     approvalRequestInFlightRef.current = true;
     if (mode !== "event") {
@@ -66,18 +68,16 @@ export default function EditProfileScreen() {
         api.getMyServiceRequests(),
         api.getMyRateRequests(),
       ]);
-      setPendingServiceIds(
-        (services.requests || [])
-          .filter((item: any) => item.status === "pending")
-          .map((item: any) => item.serviceCategoryId)
-          .filter(Boolean)
-      );
+      const pendingIds: string[] = (services.requests || [])
+        .filter((item: any) => item.status === "pending").map((item: any) => item.serviceCategoryId).filter(Boolean);
+      setPendingServiceIds(pendingIds);
+      setNewServices(current => current.filter(id => !pendingIds.includes(id)));
       const rateRequests = ((rates.requests || []) as ProviderRateRequest[]);
       const pending = rateRequests.find((item) => item.status === "pending") || null;
       setPendingRateRequest(pending);
       setLatestRateRequest(rateRequests[0] || null);
       if (pending) setRequestedRate(String(pending.requestedRate));
-      else setRequestedRate(provider?.ratePerHour ? String(provider.ratePerHour) : "");
+      else if (mode !== "recovery") setRequestedRate(provider?.ratePerHour ? String(provider.ratePerHour) : "");
       setApprovalError("");
     } catch (error) {
       if (mode !== "event") {
@@ -94,7 +94,7 @@ export default function EditProfileScreen() {
         setApprovalLoading(false);
       }
     }
-  }, [provider?.ratePerHour]);
+  }, [provider?.ratePerHour, saveGate]);
 
   useEffect(() => {
     void loadApprovalStatus("initial");
@@ -117,6 +117,7 @@ export default function EditProfileScreen() {
   );
 
   const handleSave = async () => {
+    if (approvalUnavailable || approvalRequestInFlightRef.current || saveGate.isActive()) return;
     if (bio.trim().length > 500) return Alert.alert("Bio too long", "Bio must be 500 characters or fewer.");
     if (experience.trim().length > 120) return Alert.alert("Experience too long", "Experience must be 120 characters or fewer.");
     if (location.trim().length > 160) return Alert.alert("Location too long", "Location must be 160 characters or fewer.");
@@ -125,6 +126,8 @@ export default function EditProfileScreen() {
       return Alert.alert("Invalid rate", "Hourly rate must be a whole number from Rs. 100 to Rs. 50,000.");
     }
 
+    const releaseSave = saveGate.acquire();
+    if (!releaseSave) return;
     setSaving(true);
     try {
       const direct: Record<string, unknown> = {};
@@ -138,7 +141,11 @@ export default function EditProfileScreen() {
 
       for (const categoryId of newServices) {
         const category = categories.find((item) => item.id === categoryId);
-        if (category) await api.requestServiceAdd({ serviceCategoryId: category.id, serviceName: category.name, note: "Requested from provider profile" });
+        if (category) {
+          await api.requestServiceAdd({ serviceCategoryId: category.id, serviceName: category.name, note: "Requested from provider profile" });
+          setPendingServiceIds(current => Array.from(new Set([...current, category.id])));
+          setNewServices(current => current.filter(id => id !== category.id));
+        }
       }
 
       const shouldRequestRate = !ratePending && rate !== null && rate !== (provider?.ratePerHour ?? null);
@@ -158,8 +165,12 @@ export default function EditProfileScreen() {
         [{ text: "OK", onPress: () => router.back() }],
       );
     } catch (error: any) {
+      // A previous step may already have committed. Reconcile pending approvals
+      // before a retry, preserving the draft rate when none was submitted.
+      await loadApprovalStatus("recovery");
       Alert.alert("Could not save", apiErrorToMessage(error, "Please review your changes and try again."));
     } finally {
+      releaseSave();
       setSaving(false);
     }
   };
