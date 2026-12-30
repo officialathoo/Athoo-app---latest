@@ -48,3 +48,44 @@ export async function fetchTextWithinDeadline(
 export function readRetryDelayMs(random = Math.random): number {
   return Math.round(1200 * (0.8 + 0.4 * random()));
 }
+
+/** Callers may cancel while waiting for shared device/session work. Do not
+ * cancel the shared refresh itself; only release this caller and its listener. */
+export function throwIfRequestCancelled(signal?: AbortSignal | null): void {
+  if (signal?.aborted) throw new Error("Request cancelled");
+}
+
+export async function waitForRequest<T>(work: Promise<T>, signal?: AbortSignal | null): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) {
+    void work.catch(() => undefined);
+    throw new Error("Request cancelled");
+  }
+  let reject: (reason: Error) => void = () => {};
+  const cancelled = new Promise<never>((_, fail) => { reject = fail; });
+  const abort = () => reject(new Error("Request cancelled"));
+  signal.addEventListener("abort", abort, { once: true });
+  if (signal.aborted) abort();
+  try {
+    const result = await Promise.race([work, cancelled]);
+    throwIfRequestCancelled(signal);
+    return result;
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+/** Cancel a scheduled GET retry immediately on navigation/session cleanup. */
+export function abortableRetryDelay(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(new Error("Request cancelled")); return; }
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    };
+    const abort = () => { cleanup(); reject(new Error("Request cancelled")); };
+    const timer = setTimeout(() => { cleanup(); resolve(); }, ms);
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+  });
+}

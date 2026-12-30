@@ -185,13 +185,14 @@ function AccountChatProvider({ children }: { children: React.ReactNode }) {
   // Tell the server which conversation is on screen so it can suppress native
   // push banners/sounds for messages the user is actively reading.
   useEffect(() => {
-    realtime.setViewingChat(activeChatId);
+    realtime.setViewingChat(appStateRef.current === "active" ? activeChatId : null);
     return () => realtime.setViewingChat(null);
   }, [activeChatId]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (nextState) => {
       appStateRef.current = nextState;
+      realtime.setViewingChat(nextState === "active" && user ? activeChatId : null);
       if (nextState !== "active" || !user) return;
       const now = Date.now();
       if (now - lastChatsLoadedAtRef.current >= 60_000) void loadChats();
@@ -230,7 +231,6 @@ function AccountChatProvider({ children }: { children: React.ReactNode }) {
       };
 
       if (existing) {
-        setActiveChatId(existing.id);
         void loadMessages(existing.id);
 
         // Reconcile booking/service/profile metadata in the background without
@@ -276,9 +276,8 @@ function AccountChatProvider({ children }: { children: React.ReactNode }) {
         return [chat, ...withoutDuplicatePair];
       });
 
-      // Enter the room after chat creation. Message history loads in parallel
-      // inside the room instead of blocking navigation for another round trip.
-      setActiveChatId(chat.id);
+      // Prefetch history without pretending the room is already visible.
+      // The actual focused conversation owns the active-room signal.
       void loadMessages(chat.id);
       return chat;
     },
@@ -449,20 +448,20 @@ function AccountChatProvider({ children }: { children: React.ReactNode }) {
         if (oldest !== undefined) seen.delete(oldest);
       }
 
+      const viewing = appStateRef.current === "active" && activeChatId === chatId;
+      const received = incoming.senderId !== user.id && viewing
+        ? { ...incoming, isRead: true, deliveryStatus: "read" }
+        : incoming;
+      if (incoming.senderId !== user.id && viewing) api.markChatRead(chatId).catch(() => undefined);
+
       setMessages((prev) => {
         const existing = prev[chatId] || [];
         if (existing.some((m) => m.id === incoming.id)) return prev;
         const filtered = existing.filter(
           (m) => !(m as any)._optimistic || m.senderId !== incoming.senderId || !incoming.clientMessageId || m.clientMessageId !== incoming.clientMessageId
         );
-        return { ...prev, [chatId]: [...filtered, incoming] };
+        return { ...prev, [chatId]: [...filtered, received] };
       });
-
-      if (incoming.senderId !== user.id && activeChatId === chatId) {
-        api.markChatRead(chatId).catch(() => undefined);
-        incoming.isRead = true;
-        incoming.deliveryStatus = "read";
-      }
 
       setChats((prev) => {
         const known = prev.some((chat) => chat.id === chatId);
@@ -474,7 +473,7 @@ function AccountChatProvider({ children }: { children: React.ReactNode }) {
           ? {
               ...chat,
               ...(chat.lastMessageAt && Date.parse(chat.lastMessageAt) > Date.parse(incoming.createdAt) ? {} : { lastMessage: incoming.text, lastMessageAt: incoming.createdAt }),
-              unreadCount: incoming.senderId !== user.id && activeChatId !== chatId
+              unreadCount: incoming.senderId !== user.id && !viewing
                 ? (chat.unreadCount || 0) + 1
                 : chat.unreadCount || 0,
             }

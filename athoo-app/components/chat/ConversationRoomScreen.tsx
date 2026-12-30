@@ -9,11 +9,12 @@ import { useTheme } from "@/context/ThemeContext";
 import type { AthooTheme } from "@/design/theme";
 import { redesign } from "@/design/redesign";
 import { PrivateImage } from "@/services/storage";
-import { router, useLocalSearchParams } from "expo-router";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -149,6 +150,8 @@ export function ConversationRoomScreen({
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [calling, setCalling] = useState(false);
+  const [roomVisible, setRoomVisible] = useState(false);
+  const roomVisibleRef = useRef(false);
   const flatRef = useRef<FlatList<Message>>(null);
 
   const activeChat = chats.find(
@@ -218,20 +221,29 @@ export function ConversationRoomScreen({
     .toUpperCase()
     .slice(0, 2);
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     if (!chatId) return;
 
     setActiveChatId(chatId);
+    const updateVisibility = (state: string) => {
+      const visible = state === "active";
+      roomVisibleRef.current = visible;
+      setRoomVisible(visible);
+      if (visible && user?.id) void markAsRead(chatId, user.id);
+    };
+    updateVisibility(AppState.currentState);
+    const subscription = AppState.addEventListener("change", updateVisibility);
 
-    if (user) {
-      void markAsRead(chatId, user.id);
-    }
-
-    return () => setActiveChatId(null);
-  }, [chatId, user?.id]);
+    return () => {
+      subscription.remove();
+      roomVisibleRef.current = false;
+      setRoomVisible(false);
+      setActiveChatId(null);
+    };
+  }, [chatId, user?.id, markAsRead, setActiveChatId]));
 
   useEffect(() => {
-    if (!chatId) return;
+    if (!chatId || !roomVisible || AppState.currentState !== "active" || !roomVisibleRef.current) return;
 
     notifications
       .filter(
@@ -243,7 +255,7 @@ export function ConversationRoomScreen({
       .forEach((notification) =>
         markRead(notification.id),
       );
-  }, [chatId, markRead, notifications]);
+  }, [chatId, markRead, notifications, roomVisible]);
 
   const handleSend = async () => {
     if (

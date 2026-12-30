@@ -1,4 +1,4 @@
-name: ATHOO existing Android provider approval integrity OTA
+name: ATHOO existing Android realtime and notification lifecycle OTA
 
 on:
   push:
@@ -26,11 +26,11 @@ jobs:
       APP_VERSION: "2.2.0"
       EXPO_PUBLIC_RELEASE_VERSION: "2.2.0"
       EXPO_PUBLIC_RELEASE_COMMIT_SHA: ${{ github.sha }}
-      EXPECTED_API_COMMIT: 2df1adefe569e449038eb4b3baf6fe8b97c9173a
-      PREVIOUS_OTA_SOURCE_COMMIT: 329caeca91109f3ef063b057ed24735c4b37ce07
-      AUDITED_MOBILE_COMMIT: 2df1adefe569e449038eb4b3baf6fe8b97c9173a
-      PREVIOUS_UPDATE_ID: 01a2c53d-db49-765a-b343-6f83df6a936a
-      PREVIOUS_UPDATE_GROUP: 82cdd890-50e5-40b4-a910-e54d17dbc5cd
+      EXPECTED_API_COMMIT: e07274975ccad1ba43ee7057841aa21584498f89
+      PREVIOUS_OTA_SOURCE_COMMIT: 0bfb0813a25a3998ed3278a36c2834df694d43db
+      AUDITED_MOBILE_COMMIT: e07274975ccad1ba43ee7057841aa21584498f89
+      PREVIOUS_UPDATE_ID: 01a2c54b-64a0-72c2-9398-d856cb64b950
+      PREVIOUS_UPDATE_GROUP: e9b25989-32bf-4e5a-b3b9-415e24ca9a2b
       EXPO_PUBLIC_API_BASE_URL: https://athoo-api.onrender.com
       API_BASE_URL: https://athoo-api.onrender.com
       EXPO_NO_TELEMETRY: "1"
@@ -53,7 +53,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD^)" = "$PREVIOUS_OTA_SOURCE_COMMIT"
-          diff -u <(printf '%s\n' '.github/workflows/android-redesign-production-ota.yml' 'athoo-app/app/(provider)/edit-profile.tsx') <(git diff --name-only "$PREVIOUS_OTA_SOURCE_COMMIT" HEAD)
+          diff -u <(printf '%s\n' '.github/workflows/android-redesign-production-ota.yml' 'api-server/test/mobile-realtime-lifecycle.test.ts' 'api-server/test/phase24-2-communication-reliability.test.ts' 'api-server/test/phase7-session-biometric-governance.test.ts' 'athoo-app/components/chat/ConversationRoomScreen.tsx' 'athoo-app/context/AuthContext.tsx' 'athoo-app/context/ChatContext.tsx' 'athoo-app/hooks/useNavigationGuard.ts' 'athoo-app/services/api.ts' 'athoo-app/services/navigationThrottle.ts' 'athoo-app/services/realtimeLifecycle.ts' 'athoo-app/services/requestDeadline.ts') <(git diff --name-only "$PREVIOUS_OTA_SOURCE_COMMIT" HEAD)
           grep -q 'allowsEditing: false' 'athoo-app/app/(provider)/verification-documents.tsx'
           grep -q 'allowsEditing: false' 'athoo-app/app/auth/provider-register.tsx'
           git diff --exit-code "$AUDITED_MOBILE_COMMIT" HEAD -- athoo-app
@@ -156,13 +156,31 @@ jobs:
           }
           console.log('Verified rollback target:', JSON.stringify({ updateId: row.id, group: row.group, runtimeVersion: row.runtimeVersion, sourceCommit: row.gitCommitHash }));
           JS
+      - name: Export and inspect Android bundle before publication
+        working-directory: athoo-app
+        run: |
+          set -euo pipefail
+          pnpm exec expo export --platform android --output-dir "$RUNNER_TEMP/athoo-android-prepublish" --clear
+          python3 <<'PY'
+          import os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"]) / "athoo-android-prepublish" / "_expo/static/js/android"
+          bundles = [file for file in root.glob("*") if file.suffix in (".hbc", ".js") and file.is_file()]
+          if len(bundles) != 1:
+              raise SystemExit("Expected exactly one standalone Android launch bundle")
+          raw = bundles[0].read_bytes()
+          markers = ("https://athoo-api.onrender.com", "chat:view-end", "getTicket", "openSocket", "onUnauthorized", "Request cancelled")
+          if not all(m.encode("utf-8") in raw or m.encode("utf-16le") in raw for m in markers):
+              raise SystemExit("Expected production realtime lifecycle markers missing before publication")
+          print("Android standalone export verified:", bundles[0].name, len(raw), "bytes")
+          PY
       - name: Publish Android OTA to the existing production channel
         working-directory: athoo-app
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EAS_TOKEN || secrets.EXPO_ACCESS_TOKEN }}
         run: |
           id_file="$RUNNER_TEMP/athoo-published-update.json"
-          npx --yes eas-cli@21.8.0 update --channel production --platform android --environment production --message "ATHOO provider approval integrity ${EXPO_PUBLIC_RELEASE_COMMIT_SHA::7}" --non-interactive --json > "$id_file"
+          npx --yes eas-cli@21.8.0 update --channel production --platform android --environment production --message "ATHOO realtime lifecycle ${EXPO_PUBLIC_RELEASE_COMMIT_SHA::7}" --non-interactive --json > "$id_file"
           node -e 'const updates = require(process.argv[1]); if (!Array.isArray(updates) || updates.length!==1 || updates[0].platform!=="android" || updates[0].runtimeVersion!=="2.2.0" || !updates[0].id) throw new Error("Unexpected EAS publish result."); console.log("Published Android production update:", JSON.stringify({id:updates[0].id,group:updates[0].group,runtimeVersion:updates[0].runtimeVersion}));' "$id_file"
       - name: Verify the Android update and launch bundle
         run: |
@@ -225,7 +243,8 @@ jobs:
                                  "Google Maps Directions", "https://www.google.com/maps/dir/?api=1&destination=",
                                  "Request timed out", "Request cancelled",
                                  "This request was already submitted with different details. Refresh your history before submitting another request.",
-                                 "You keep your Premium benefits until the current period ends.", "View details", "login-email-verification", "If the email is eligible, a verification code will arrive.", "If these details are eligible, a verification code will arrive.", "REGISTRATION_CREATED_SIGN_IN", "Your account was created. Please sign in with your phone number instead of registering again.", "Loading pending service and rate requests...", "Could not load your pending service and rate requests. Retry before saving changes.", "Profile details were saved. Service and rate changes were sent to Athoo for approval.")
+                                 "You keep your Premium benefits until the current period ends.", "View details", "login-email-verification", "If the email is eligible, a verification code will arrive.", "If these details are eligible, a verification code will arrive.", "REGISTRATION_CREATED_SIGN_IN", "Your account was created. Please sign in with your phone number instead of registering again.", "Loading pending service and rate requests...", "Could not load your pending service and rate requests. Retry before saving changes.", "Profile details were saved. Service and rate changes were sent to Athoo for approval.",
+                                 "chat:view-end", "getTicket", "openSocket", "onUnauthorized")
                   if (not all(marker in bundle for marker in markers)
                       or not all(marker.encode("utf-8") in bundle or marker.encode("utf-16le") in bundle for marker in new_markers)
                       or b"athoo-android-verification.onrender.com" in bundle):

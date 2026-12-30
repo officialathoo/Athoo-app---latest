@@ -4,8 +4,10 @@ import { readRepo } from "./helpers/repo.ts";
 
 test("replaced mobile sessions react to auth:error before websocket close", () => {
   const api = readRepo("athoo-app/services/api.ts");
-  assert.match(api, /parsed\.type === "auth:error"[\s\S]*?_unauthorizedHandler\?\.\(\)/);
-  assert.match(api, /reason\.includes\("session"\)/);
+  const lifecycle = readRepo("athoo-app/services/realtimeLifecycle.ts");
+  assert.match(lifecycle, /parsed\.type === "auth:error"[\s\S]*?disconnected\(wave, ws, true\)/);
+  assert.match(lifecycle, /reason\.includes\("session"\)/);
+  assert.match(api, /onUnauthorized: \(\) => _unauthorizedHandler\?\.\(\)/);
 });
 
 test("broadcast delivery is bounded instead of unbounded Promise.all fanout", () => {
