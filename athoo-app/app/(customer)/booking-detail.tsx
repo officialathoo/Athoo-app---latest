@@ -32,6 +32,7 @@ import { api, realtime, getToken } from "@/services/api";
 import { PrivateImage } from "@/services/storage";
 import { shareBookingInvoice } from "@/utils/bookingInvoicePdf";
 import { buildRepeatBookingParams } from "@/utils/repeatBooking";
+import { createOperationGate, createPayloadRetryIdentity } from "@/services/operationGate";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { getFastForegroundLocation } from "@/services/location";
 import { openExternalMap, openExternalDirections } from "@/services/externalMaps";
@@ -143,6 +144,8 @@ export default function BookingDetailScreen() {
   const [reportCategory, setReportCategory] = useState("");
   const [reportDescription, setReportDescription] = useState("");
   const [submittingReport, setSubmittingReport] = useState(false);
+  const reportGate = useRef(createOperationGate()).current;
+  const reportRetry = useRef(createPayloadRetryIdentity()).current;
   const [isMarkingPaid, setIsMarkingPaid] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [showRateThanks, setShowRateThanks] = useState(false);
@@ -443,15 +446,20 @@ export default function BookingDetailScreen() {
       showToast("Please select a category and describe the issue.");
       return;
     }
+    const release = reportGate.acquire();
+    if (!release) return;
     setSubmittingReport(true);
     try {
-      await api.reportIssue({
+      const payload = {
         bookingId: booking.id,
         reportedId: booking.providerId,
         reportedName: providerName,
         category: reportCategory,
-        description: reportDescription,
-      });
+        description: reportDescription.trim(),
+      };
+      const clientRequestId = reportRetry.get(JSON.stringify(payload), () => `report-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+      await api.reportIssue({ ...payload, clientRequestId });
+      reportRetry.clear();
       setShowReportModal(false);
       setReportCategory("");
       setReportDescription("");
@@ -459,6 +467,7 @@ export default function BookingDetailScreen() {
     } catch (error) {
       showToast(apiErrorToMessage(error, "Failed to submit report. Please try again."));
     } finally {
+      release();
       setSubmittingReport(false);
     }
   };
@@ -1022,7 +1031,7 @@ export default function BookingDetailScreen() {
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Report an Issue</Text>
-              <Pressable onPress={() => setShowReportModal(false)}>
+              <Pressable disabled={submittingReport} onPress={() => setShowReportModal(false)}>
                 <Icon name="x" size={20} color={theme.colors.textSecondary} />
               </Pressable>
             </View>
@@ -1031,6 +1040,7 @@ export default function BookingDetailScreen() {
               <Pressable
                 key={cat}
                 style={[styles.catOption, reportCategory === cat && styles.catOptionSelected]}
+                disabled={submittingReport}
                 onPress={() => setReportCategory(cat)}
               >
                 <Text style={[styles.catOptionText, reportCategory === cat && styles.catOptionTextSelected]}>{cat}</Text>
@@ -1043,6 +1053,7 @@ export default function BookingDetailScreen() {
               placeholderTextColor={theme.colors.textMuted}
               value={reportDescription}
               maxLength={4000}
+              editable={!submittingReport}
               onChangeText={setReportDescription}
               multiline
               numberOfLines={4}

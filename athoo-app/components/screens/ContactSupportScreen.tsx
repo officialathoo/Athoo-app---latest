@@ -1,5 +1,5 @@
 import * as ImagePicker from "expo-image-picker";
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -20,6 +20,7 @@ import { useTheme } from "@/context/ThemeContext";
 import { redesign } from "@/design/redesign";
 import { radius } from "@/design/tokens";
 import { api } from "@/services/api";
+import { createOperationGate, createPayloadRetryIdentity } from "@/services/operationGate";
 import { uploadPickedImage, type UploadProgress } from "@/services/storage";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { pickImageWithSourceChoice } from "@/utils/mediaPicker";
@@ -70,8 +71,12 @@ export function ContactSupportScreen({ role }: { role: Role }) {
   const [media, setMedia] = useState<ImagePicker.ImagePickerAsset[]>([]);
   const [uploadProgress, setUploadProgress] = useState<Record<string, UploadProgress>>({});
 
+  const submitGate = useRef(createOperationGate()).current;
+  const retryIdentity = useRef(createPayloadRetryIdentity()).current;
+  const uploaded = useRef<{ key: string; paths: string[] }>({ key: "", paths: [] });
+
   async function pickMedia() {
-    if (media.length >= 5 || loading) return;
+    if (media.length >= 5 || submitGate.isActive()) return;
     const result = await pickImageWithSourceChoice(
       {
         mediaTypes: ["images", "videos"] as any,
@@ -89,7 +94,7 @@ export function ContactSupportScreen({ role }: { role: Role }) {
         cancel: tr("Cancel"),
       },
     );
-    if (!result || result.canceled) return;
+    if (!result || result.canceled || submitGate.isActive()) return;
     setMedia((current) => {
       const seen = new Set(current.map((item) => item.uri));
       const next = [...current];
@@ -109,11 +114,16 @@ export function ContactSupportScreen({ role }: { role: Role }) {
       setError(tr("Please describe your issue in at least 20 characters."));
       return;
     }
+    const release = submitGate.acquire();
+    if (!release) return;
     setError("");
     setLoading(true);
     try {
-      const mediaUrls: string[] = [];
+      const key = JSON.stringify(media.map(a => [a.uri, a.fileName, a.fileSize, a.mimeType]));
+      if (uploaded.current.key !== key) uploaded.current = { key, paths: [] };
+      const mediaUrls = uploaded.current.paths;
       for (const [index, asset] of media.entries()) {
+        if (mediaUrls[index]) continue;
         const mime = mediaMime(asset);
         const ext = mediaExtension(mime);
         const filename = `support-${Date.now()}-${index + 1}.${ext}`;
@@ -122,11 +132,16 @@ export function ContactSupportScreen({ role }: { role: Role }) {
         }, "private");
         mediaUrls.push(objectPath);
       }
-      await api.submitComplaint({ subject, message: trimmed, mediaUrls });
+      const payload = { subject, message: trimmed, mediaUrls };
+      const clientRequestId = retryIdentity.get(JSON.stringify(payload), () => `support-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+      await api.submitComplaint({ ...payload, clientRequestId });
+      retryIdentity.clear();
+      uploaded.current = { key: "", paths: [] };
       setSuccess(true);
     } catch (caught) {
       setError(tr(apiErrorToMessage(caught, "We couldn't submit your request. Please try again.")));
     } finally {
+      release();
       setLoading(false);
     }
   }
@@ -196,6 +211,7 @@ export function ContactSupportScreen({ role }: { role: Role }) {
                     accessibilityRole="radio"
                     accessibilityState={{ checked: selected }}
                     accessibilityLabel={tr(item)}
+                    disabled={loading}
                     onPress={() => setSubject(item)}
                     style={({ pressed }) => [
                       styles.chip,
@@ -249,6 +265,7 @@ export function ContactSupportScreen({ role }: { role: Role }) {
                     accessibilityRole="button"
                     accessibilityLabel={tr("Remove attachment")}
                     hitSlop={8}
+                    disabled={loading}
                     onPress={() => setMedia((current) => current.filter((item) => item.uri !== asset.uri))}
                     style={styles.remove}
                   >

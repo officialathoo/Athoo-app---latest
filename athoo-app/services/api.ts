@@ -1251,7 +1251,7 @@ export const api = {
 
 
   // Support
-  createSupportTicket(payload: { subject: string; message: string; bookingId?: string | null; priority?: string; mediaUrls?: string[] }) {
+  createSupportTicket(payload: { subject: string; message: string; bookingId?: string | null; priority?: string; mediaUrls?: string[]; clientRequestId?: string }) {
     return request<{ ticket: any }>("/api/support", {
       method: "POST",
       auth: true,
@@ -1259,7 +1259,7 @@ export const api = {
     });
   },
 
-  submitComplaint(payload: { subject?: string; title?: string; message?: string; description?: string; bookingId?: string | null; priority?: string; mediaUrls?: string[] }) {
+  submitComplaint(payload: { subject?: string; title?: string; message?: string; description?: string; bookingId?: string | null; priority?: string; mediaUrls?: string[]; clientRequestId?: string }) {
     return request<{ ticket: any }>("/api/support", {
       method: "POST",
       auth: true,
@@ -1269,6 +1269,7 @@ export const api = {
         bookingId: payload.bookingId || null,
         priority: payload.priority || "normal",
         mediaUrls: payload.mediaUrls || [],
+        clientRequestId: payload.clientRequestId,
       },
     });
   },
@@ -1862,6 +1863,7 @@ export const api = {
     bookingId?: string;
     reportedId?: string;
     reportedName?: string;
+    clientRequestId?: string;
     category: string;
     description: string;
   }) {
