@@ -32,6 +32,7 @@ import { recordUserActivity } from "../lib/inactivityLifecycle";
 import { recordUserEvent } from "../lib/userAudit";
 import { dateOnly, validateDocumentValidity } from "../lib/documentValidity";
 import { publicUserId } from "../lib/publicIds";
+import { lockEmailClaim, postgresFailure } from "../lib/emailClaimLock";
 
 const router = Router();
 
@@ -536,8 +537,17 @@ router.post("/email/verify-otp", async (req, res) => {
   }
 });
 
+class RegistrationRejected extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
+}
+const registrationConflict = () => new RegistrationRejected(409, "REGISTRATION_DETAILS_CONFLICT",
+  "These registration details could not be accepted. Check your information, sign in if you already have an account, or contact Athoo Support.");
+
 router.post("/register", async (req, res) => {
   try {
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+      return res.status(400).json({ error: "Registration details must be an object", code: "INVALID_REGISTRATION" });
+    }
     const {
       name,
       phone,
@@ -678,46 +688,6 @@ router.post("/register", async (req, res) => {
         res.status(400).json({ error: error instanceof Error ? error.message : "Valid CNIC and police verification dates are required" });
         return;
       }
-      const duplicateCnic = await db.query.usersTable.findFirst({ where: eq(usersTable.cnicNumber, normalizedCnic) });
-      if (duplicateCnic) {
-        res.status(409).json({ error: "A provider account already exists with this CNIC" });
-        return;
-      }
-    }
-
-    const existingByPhone = await db.query.usersTable.findFirst({
-      where: eq(usersTable.phone, normalizedPhone),
-    });
-
-    if (existingByPhone) {
-      res.status(400).json({ error: "Account already exists with this phone number" });
-      return;
-    }
-
-    if (normalizedEmail) {
-      const existingByEmail = await db.query.usersTable.findFirst({
-        where: normalizedEmailCondition(normalizedEmail),
-      });
-
-      if (existingByEmail) {
-        res.status(400).json({ error: "Account already exists with this email address" });
-        return;
-      }
-    }
-
-    // Check admin blacklist — block phone and email if listed
-    const phoneBlacklisted = await db.query.adminBlacklistTable.findFirst({
-      where: and(eq(adminBlacklistTable.isActive, true), eq(adminBlacklistTable.value, normalizedPhone)),
-    });
-    const emailBlacklisted = normalizedEmail
-      ? await db.query.adminBlacklistTable.findFirst({
-          where: and(eq(adminBlacklistTable.isActive, true), eq(adminBlacklistTable.value, normalizedEmail)),
-        })
-      : null;
-
-    if (phoneBlacklisted || emailBlacklisted) {
-      res.status(403).json({ error: "Registration is not permitted for this account. Please contact support." });
-      return;
     }
 
     let hashedPassword: string | null = null;
@@ -733,17 +703,6 @@ router.post("/register", async (req, res) => {
 
     // Generate a unique short referral code (e.g. ATH-X4K9J2)
     const referralCode = `ATH-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
-
-    // Handle referredBy — if a referral code was provided, look up the referrer
-    let referredByUserId: string | null = null;
-    if (providedReferralCode) {
-      const referrer = await db.query.usersTable.findFirst({ where: eq(usersTable.referralCode, providedReferralCode.toUpperCase()) });
-      if (referrer) {
-        referredByUserId = referrer.id;
-        // Increment referrer's count (non-fatal)
-        db.update(usersTable).set({ referralCount: (referrer.referralCount || 0) + 1 }).where(eq(usersTable.id, referrer.id)).catch(() => {});
-      }
-    }
 
     // Check providerAutoApprove platform setting
     let autoApproved = false;
@@ -785,7 +744,7 @@ router.post("/register", async (req, res) => {
       totalJobs: 0,
       isDeactivated: false,
       referralCode,
-      referredBy: referredByUserId,
+      referredBy: null as string | null,
       referralCount: 0,
       termsAcceptedAt: new Date(),
       privacyAcceptedAt: new Date(),
@@ -794,8 +753,46 @@ router.post("/register", async (req, res) => {
     };
 
     const adminNotice = await db.transaction(async tx => {
+      // Acquire the email claim lock before reading or inserting. The verified
+      // phone and provider identity remain protected by actual unique indexes.
+      if (normalizedEmail) await lockEmailClaim(tx, normalizedEmail);
+      else await tx.execute(sql`SELECT set_config('lock_timeout', '5000', true)`);
+      if (normalizedCnic) {
+        const duplicateCnic = await tx.query.usersTable.findFirst({ where: eq(usersTable.cnicNumber, normalizedCnic), columns: { id: true } });
+        if (duplicateCnic) throw registrationConflict();
+      }
+      const existingByPhone = await tx.query.usersTable.findFirst({
+        where: eq(usersTable.phone, normalizedPhone), columns: { id: true },
+      });
+      if (existingByPhone) throw registrationConflict();
+      if (normalizedEmail) {
+        const existingByEmail = await tx.query.usersTable.findFirst({
+          where: normalizedEmailCondition(normalizedEmail), columns: { id: true },
+        });
+        if (existingByEmail) throw registrationConflict();
+      }
+      const blocked = await tx.query.adminBlacklistTable.findFirst({
+        where: and(eq(adminBlacklistTable.isActive, true), or(
+          eq(adminBlacklistTable.value, normalizedPhone),
+          normalizedEmail ? eq(adminBlacklistTable.value, normalizedEmail) : undefined,
+        )), columns: { id: true },
+      });
+      if (blocked) throw new RegistrationRejected(403, "REGISTRATION_BLOCKED",
+        "Registration is not permitted. Please contact Athoo Support.");
+      if (providedReferralCode) {
+        const referrer = await tx.query.usersTable.findFirst({
+          where: eq(usersTable.referralCode, providedReferralCode.toUpperCase()), columns: { id: true },
+        });
+        newUser.referredBy = referrer?.id ?? null;
+      }
       await tx.insert(usersTable).values(newUser);
       await tx.insert(emailPreferencesTable).values({ userId: newUser.id }).onConflictDoNothing({ target: emailPreferencesTable.userId });
+      if (newUser.referredBy) {
+        // Count only committed, successful registrations; atomic increment
+        // prevents lost updates when distinct referrals arrive concurrently.
+        await tx.update(usersTable).set({ referralCount: sql`coalesce(${usersTable.referralCount}, 0) + 1` })
+          .where(eq(usersTable.id, newUser.referredBy));
+      }
       return normalizedRole === "provider" && !autoApproved
         ? persistAdminNotification(tx, { title: "New provider verification", message: "A provider registered and requires verification.", type: "verification", link: `/admin/verification/${newUser.id}` }, `provider-registration:${newUser.id}`) : undefined;
     });
@@ -816,7 +813,16 @@ router.post("/register", async (req, res) => {
       });
     }
 
-    const session = await issueSession(newUser, req);
+    let session: Awaited<ReturnType<typeof issueSession>>;
+    try {
+      session = await issueSession(newUser, req);
+    } catch (error) {
+      logger.warn({ err: error, userId: newUser.id }, "registration session creation failed after account commit");
+      return res.status(503).json({
+        error: "Your account was created. Please sign in with your phone number instead of registering again.",
+        code: "REGISTRATION_CREATED_SIGN_IN",
+      });
+    }
     const token = session.token;
 
     return res.json({
@@ -834,6 +840,16 @@ router.post("/register", async (req, res) => {
       ...(emailVerification?.code ? { emailVerificationCode: emailVerification.code } : {}),
     });
   } catch (e) {
+    if (e instanceof RegistrationRejected) return res.status(e.status).json({ error: e.message, code: e.code });
+    const { code, constraint } = postgresFailure(e);
+    if (code === "23505" && ["users_phone_key", "users_cnic_number_uidx", "users_verified_email_lower_uidx"].includes(constraint)) {
+      const conflict = registrationConflict();
+      return res.status(conflict.status).json({ error: conflict.message, code: conflict.code });
+    }
+    if (code === "55P03" || code === "40P01") {
+      res.setHeader("Retry-After", "3");
+      return res.status(503).json({ error: "Registration is temporarily busy. Please try again shortly.", code: "REGISTRATION_BUSY" });
+    }
     logger.error({ err: e }, "register error");
     return res.status(500).json({ error: "Failed to register" });
   }

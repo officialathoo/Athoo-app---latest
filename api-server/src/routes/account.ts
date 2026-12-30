@@ -2,6 +2,7 @@ import { toSelfUser } from "../lib/selfUser";
 import { parsePlainText } from "../lib/contentSecurity";
 import { UPLOADED_IMAGE_TYPES } from "../lib/uploadContentPolicy";
 import { revokeAllUserSessions } from "../lib/session";
+import { lockEmailClaim, postgresFailure } from "../lib/emailClaimLock";
 import { normalizeEmailAddress, queuePasswordChangedEmail, sendEmailChallenge, verifyEmailChallenge } from "../lib/emailAuth";
 import { queueEmail } from "../lib/emailDelivery";
 import { notifyUser } from "../lib/notifications";
@@ -556,11 +557,35 @@ router.post("/email/verify", async (req: AuthRequest, res) => {
     }
     const oldEmail = normalizeEmailAddress(user.email);
     try {
-      await db.update(usersTable).set({ email: normalizedEmail, emailVerified: true, updatedAt: new Date() })
-        .where(eq(usersTable.id, user.id));
-    } catch (error: any) {
-      if (String(error?.code || "") === "23505") {
+      const outcome = await db.transaction(async tx => {
+        await lockEmailClaim(tx, normalizedEmail);
+        // Recheck after proof and under the same lock that serializes public
+        // registration. A stale code cannot overwrite a concurrent change.
+        const [current] = await tx.select({
+          id: usersTable.id, email: usersTable.email, role: usersTable.role,
+          emailVerified: usersTable.emailVerified,
+        }).from(usersTable).where(eq(usersTable.id, user.id)).for("update");
+        if (!current || current.role !== user.role || normalizeEmailAddress(current.email) !== oldEmail
+          || current.emailVerified !== user.emailVerified) return "stale";
+        const claimed = await tx.query.usersTable.findFirst({
+          where: and(sql`lower(trim(${usersTable.email})) = ${normalizedEmail}`, ne(usersTable.id, user.id)),
+          columns: { id: true },
+        });
+        if (claimed) return "claimed";
+        await tx.update(usersTable).set({ email: normalizedEmail, emailVerified: true, updatedAt: new Date() })
+          .where(eq(usersTable.id, user.id));
+        return "updated";
+      });
+      if (outcome === "claimed") return res.status(409).json({ error: "Email address already in use", code: "EMAIL_IN_USE" });
+      if (outcome === "stale") return res.status(409).json({ error: "Your email details changed. Request a new verification code.", code: "EMAIL_CHANGE_CONFLICT" });
+    } catch (error: unknown) {
+      const { code, constraint } = postgresFailure(error);
+      if (code === "23505" && constraint === "users_verified_email_lower_uidx") {
         return res.status(409).json({ error: "Email address already verified on another account", code: "EMAIL_IN_USE" });
+      }
+      if (code === "55P03" || code === "40P01") {
+        res.setHeader("Retry-After", "3");
+        return res.status(503).json({ error: "Email change is temporarily busy. Request a new verification code and try again.", code: "EMAIL_CHANGE_BUSY" });
       }
       throw error;
     }

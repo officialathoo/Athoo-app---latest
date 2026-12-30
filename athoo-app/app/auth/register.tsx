@@ -25,6 +25,7 @@ import type { AthooTheme } from "@/design/theme";
 import { redesign } from "@/design/redesign";
 import { LegalAcceptanceCheckbox, LEGAL_VERSION } from "@/components/ui/LegalAcceptanceCheckbox";
 import { apiErrorToMessage } from "@/lib/apiError";
+import { createOperationGate } from "@/services/operationGate";
 
 type AppRole = "customer" | "provider";
 
@@ -57,6 +58,7 @@ export default function RegisterScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [legalAccepted, setLegalAccepted] = useState(false);
   const [loading, setLoading] = useState(false);
+  const registrationGate = useMemo(() => createOperationGate(), []);
 
   useEffect(() => {
     if (step !== "otp") return;
@@ -125,17 +127,27 @@ export default function RegisterScreen() {
       Alert.alert(tr("Required"), tr("Please accept the Terms of Service and Privacy Policy to continue."));
       return;
     }
+    const release = registrationGate.acquire();
+    if (!release) return;
     setLoading(true);
-    const ok = await register({ name: name.trim(), phone: phone.trim(), email: email.trim() || undefined, role: selectedRole, password, termsAccepted: true, privacyAccepted: true, legalVersion: LEGAL_VERSION, registrationToken });
-    setLoading(false);
-    if (!ok.success) {
-      Alert.alert(tr("Error"), tr(apiErrorToMessage(ok.error, "Could not create account. Please try again.")));
-      return;
+    try {
+      const ok = await register({ name: name.trim(), phone: phone.trim(), email: email.trim() || undefined, role: selectedRole, password, termsAccepted: true, privacyAccepted: true, legalVersion: LEGAL_VERSION, registrationToken });
+      if (!ok.success) {
+        if (ok.errorCode === "REGISTRATION_CREATED_SIGN_IN") {
+          Alert.alert(tr("Account created"), tr("Your account was created. Please sign in with your phone number instead of registering again."), [{ text: tr("Sign In"), onPress: () => router.replace({ pathname: "/auth/login", params: { role: selectedRole, phone: phone.trim() } } as any) }]);
+          return;
+        }
+        Alert.alert(tr("Error"), tr(apiErrorToMessage(ok.error, "Could not create account. Please try again.")));
+        return;
+      }
+      const registeredRole: AppRole = ok.user?.role === "provider" ? "provider" : "customer";
+      await promptBiometricSetup(phone.trim(), registeredRole);
+      const dest = registeredRole === "provider" ? "/(provider)/(tabs)/dashboard" : "/(customer)/(tabs)/home";
+      router.replace(dest as any);
+    } finally {
+      setLoading(false);
+      release();
     }
-    const registeredRole: AppRole = ok.user?.role === "provider" ? "provider" : "customer";
-    await promptBiometricSetup(phone.trim(), registeredRole);
-    const dest = registeredRole === "provider" ? "/(provider)/(tabs)/dashboard" : "/(customer)/(tabs)/home";
-    router.replace(dest as any);
   };
 
   return (

@@ -108,6 +108,7 @@ interface AuthContextType {
     success: boolean;
     user?: User | null;
     error?: string;
+    errorCode?: string;
     emailVerificationRequired?: boolean;
     emailVerificationSent?: boolean;
     emailVerificationExpiresInSeconds?: number;
@@ -620,7 +621,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await setRefreshToken(res.refreshToken || null, true);
       const savedToken = await getToken();
       if (!savedToken) return { success: false, error: "Token was not saved on device" };
-      const me = await api.getMe();
+      // A transient profile refresh must not turn a committed registration
+      // with valid tokens and a server-projected user into a reported failure.
+      const me = await api.getMe().catch((error: unknown) => {
+        const status = (error as { status?: number } | null)?.status;
+        if (status === 401 || status === 403) throw error;
+        return null;
+      });
       const rawUser = (me?.user as any) || (res.user as any) || null;
       if (!rawUser) return { success: false, error: "User profile could not be loaded" };
       const hydrated = await attachSavedProviders(sanitizeUser({ ...rawUser, savedProviders: [] }));
@@ -637,7 +644,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         emailVerificationCode: res.emailVerificationCode,
       };
     } catch (e: unknown) {
-      return { success: false, error: apiErrorToMessage(e, "Registration could not be completed. Please try again.") };
+      return { success: false, error: apiErrorToMessage(e, "Registration could not be completed. Please try again."), errorCode: typeof (e as { code?: unknown } | null)?.code === "string" ? (e as { code: string }).code : undefined };
     }
   }, [attachSavedProviders]);
 

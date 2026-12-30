@@ -56,7 +56,7 @@ jobs:
       - name: Low-volume, read-only production baseline
         env:
           BASELINE_API: https://athoo-api.onrender.com
-          EXPECTED_LIVE_COMMIT: 17f3f7162191ecd20a8929faecf338cf90a1fb2a
+          EXPECTED_LIVE_COMMIT: 1ec9cacc84415abd06961a1231911627fd0fb6da
         run: |
           node --input-type=module <<'JS'
           const origin = process.env.BASELINE_API;
@@ -147,7 +147,7 @@ jobs:
         working-directory: api-server
         run: |
           set -euo pipefail
-          for fixture in queue-lease-runtime session-join-runtime saved-address-concurrency-runtime financial-integrity-runtime admin-live-repair-runtime admin-analytics-runtime auth-privacy-runtime object-authorization-runtime upload-pause-runtime; do
+          for fixture in queue-lease-runtime session-join-runtime saved-address-concurrency-runtime financial-integrity-runtime admin-live-repair-runtime admin-analytics-runtime auth-privacy-runtime object-authorization-runtime upload-pause-runtime registration-integrity-runtime; do
             output=$(mktemp --suffix=.cjs "$PWD/.phase-runtime-XXXXXX")
             trap 'rm -f "$output"' EXIT
             # The admin router includes invoice QR code loading via createRequire(import.meta.url).
