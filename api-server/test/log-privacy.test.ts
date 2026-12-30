@@ -29,3 +29,16 @@ test("log metadata excludes synthetic PII, credentials, raw SQL and provider res
   assert.doesNotMatch(line, /PRIVATE_CANARY|stack|test@example|450912/);
   assert.match(line, /60ccc350-dcb9-456a-8d12-d12e9982a678/);
 });
+
+test("log fields reject unstructured credentials and redact common separated identifiers", () => {
+  const canary = "Synthetic-Credential-Private-Canary";
+  assert.deepEqual(safeLogFields({
+    userId: canary, documentId: canary, uploadRef: "aabbccddeeff",
+    requestId: "60ccc350-dcb9-456a-8d12-d12e9982a678",
+    headers: { authorization: canary }, err: { name: "Error", message: canary, cause: { detail: canary } },
+  }), { uploadRef: "aabbccddeeff", requestId: "60ccc350-dcb9-456a-8d12-d12e9982a678", err: { type: "Error" } });
+  for (const msg of [
+    "CNIC 12345-6789012-3", "phone +92 (300) 123-4567", "client 192.0.2.12",
+    "Bearer SyntheticCredential", "jwt eyJabc.def.ghi", "otp: 123456",
+  ]) assert.deepEqual(safeLogArguments([msg]), ["redacted log event"]);
+});

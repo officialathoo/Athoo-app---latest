@@ -6,7 +6,7 @@ import express, { type Express, type Request, type Response, type NextFunction }
 import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
-import pinoHttp from "pino-http";
+import type {} from "pino-http"; // Express req.log / res.log type augmentation
 import { rateLimit, rateLimitPublicFallback, RateLimitStoreUnavailable, getRateLimitStoreStatus } from "./lib/rateLimits";
 import router from "./routes";
 import { logger } from "./lib/logger";
@@ -62,21 +62,13 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-app.use(
-  pinoHttp({
-    logger,
-    autoLogging: false,
-    genReqId: req => req.id,
-    serializers: {
-      req(req) {
-        return { id: req.id, method: req.method };
-      },
-      res(res) {
-        return { statusCode: res.statusCode };
-      },
-    },
-  }),
-);
+// Reuse the application sink, not request-derived child bindings (which Pino
+// serializes outside the logMethod hook). requestTrace supplies correlation.
+app.use((req, res, next) => {
+  req.log = logger;
+  res.log = logger;
+  next();
+});
 
 // Production API traffic must arrive over HTTPS. Reverse proxies such as Render
 // communicate the original scheme through X-Forwarded-Proto. Health probes and

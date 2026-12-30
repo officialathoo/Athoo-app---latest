@@ -20,10 +20,11 @@ export async function isCleanOwnedUploadObjectPath(
   userId: string,
   allowedScopes: UploadScope[] = ["private", "shared"],
   allowedContentTypes?: readonly string[],
+  executor: Pick<typeof db, "query"> = db,
 ): Promise<boolean> {
   const normalized = normalizeStoredObjectPath(value);
   if (!isOwnedUploadObjectPath(normalized, userId, allowedScopes)) return false;
-  const record = await db.query.uploadSecurityRecordsTable.findFirst({
+  const record = await executor.query.uploadSecurityRecordsTable.findFirst({
     where: and(
       eq(uploadSecurityRecordsTable.objectPath, normalized),
       eq(uploadSecurityRecordsTable.ownerId, userId),

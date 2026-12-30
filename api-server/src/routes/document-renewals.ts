@@ -17,45 +17,60 @@ import {
 import {
   EXPIRING_DOCUMENT_TYPES,
   loadProviderCompliance,
-  persistProviderCompliance,
+  applyProviderCompliance,
+  publishProviderCompliance,
+  type ComplianceTransaction,
   type ExpiringDocumentType,
 } from "../lib/documentCompliance";
-import { createAdminNotification } from "../lib/adminNotifications";
+import { persistAdminNotification, publishAdminNotification } from "../lib/adminNotifications";
 import { validateDocumentValidity } from "../lib/documentValidity";
 import { cleanupReplacedOwnedMedia } from "../lib/mediaLifecycle";
 import { logger } from "../lib/logger";
 import { notifyUser } from "../lib/notifications";
 import { isOwnedUploadObjectPath, normalizeStoredObjectPath } from "../lib/storageSecurity";
+import { isCleanOwnedUploadObjectPath } from "../lib/verifiedUploads";
+import { postgresFailure } from "../lib/emailClaimLock";
+import { renewalFields, renewalQuery, renewalReview } from "../domain/documentRenewalInput";
 
 const providerRouter = Router();
 const adminRouter = Router();
 
-function postgresErrorCode(error: unknown): string | null {
-  if (!error || typeof error !== "object") return null;
-  const code = (error as { code?: unknown }).code;
-  return typeof code === "string" ? code : null;
+class RenewalError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+function respondRenewalError(res: Response, error: unknown) {
+  if (error instanceof RenewalError) return res.status(error.status).json({ error: error.message });
+  const { code, constraint } = postgresFailure(error);
+  if (code === "23505" && constraint === "provider_document_updates_one_pending_uidx") {
+    return res.status(409).json({ error: "A replacement for this document is already waiting for review" });
+  }
+  if (code === "55P03" || code === "40P01") return res.status(503).set("Retry-After", "2").json({ error: "Document renewal is busy. Please try again shortly.", code: "RENEWAL_BUSY" });
+  return null;
 }
 
 providerRouter.use(requireAuth);
 adminRouter.use(requireAuth, requireAdmin);
 
-async function writeAudit(req: AuthRequest, action: string, targetId: string, details: Record<string, unknown>) {
-  try {
-    const admin = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
-    await db.insert(auditLogTable).values({
-      id: crypto.randomUUID(),
-      adminId: req.user!.userId,
-      adminName: admin?.name || "Admin",
-      adminRole: admin?.adminRole || req.user!.adminRole,
-      action,
-      target: "provider_document_update_request",
-      targetId,
-      details,
-      ip: req.ip || req.socket?.remoteAddress || null,
-    });
-  } catch {
-    // Audit persistence must not hide the primary review result.
-  }
+async function lockProvider(tx: ComplianceTransaction, providerId: string, missingStatus = 403) {
+  await tx.execute(sql`SELECT set_config('lock_timeout', '5000', true)`);
+  const [provider] = await tx.select().from(usersTable).where(eq(usersTable.id, providerId)).for("update");
+  if (!provider || provider.role !== "provider") throw new RenewalError(missingStatus, missingStatus === 404 ? "Provider not found" : "Provider account required");
+  return provider;
+}
+
+async function writeAudit(tx: ComplianceTransaction, req: AuthRequest, action: string, targetId: string, details: Record<string, unknown>) {
+  const admin = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
+  await tx.insert(auditLogTable).values({
+    id: crypto.randomUUID(),
+    adminId: req.user!.userId,
+    adminName: admin?.name || "Admin",
+    adminRole: admin?.adminRole || req.user!.adminRole,
+    action,
+    target: "provider_document_update_request",
+    targetId,
+    details,
+    ip: req.ip || req.socket?.remoteAddress || null,
+  });
 }
 
 providerRouter.get("/", async (req: AuthRequest, res: Response) => {
@@ -79,77 +94,62 @@ providerRouter.get("/", async (req: AuthRequest, res: Response) => {
 
 providerRouter.post("/", async (req: AuthRequest, res: Response) => {
   try {
-    const provider = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
-    if (!provider || provider.role !== "provider") return res.status(403).json({ error: "Provider account required" });
-
-    const documentType = String(req.body?.documentType || "").trim() as ExpiringDocumentType;
+    const fields = renewalFields(req.body);
+    if (!fields) return res.status(400).json({ error: "Invalid document renewal details" });
+    const documentType = fields.documentType as ExpiringDocumentType;
     if (!EXPIRING_DOCUMENT_TYPES.includes(documentType)) return res.status(400).json({ error: "Only CNIC and police verification documents can be renewed here" });
-    const url = normalizeStoredObjectPath(req.body?.url);
-    if (!url || !isOwnedUploadObjectPath(url, provider.id, ["private"])) return res.status(400).json({ error: "The replacement must use your private upload path" });
-
+    const url = normalizeStoredObjectPath(fields.url);
     let validity: ReturnType<typeof validateDocumentValidity>;
     try {
-      validity = validateDocumentValidity({
-        documentType,
-        issuedAt: req.body?.issuedAt,
-        expiresAt: req.body?.expiresAt,
-        expiryNotApplicable: req.body?.expiryNotApplicable,
-      });
+      validity = validateDocumentValidity({ documentType, issuedAt: fields.issuedAt, expiresAt: fields.expiresAt, expiryNotApplicable: fields.expiryNotApplicable });
     } catch (error) {
       return res.status(400).json({ error: error instanceof Error ? error.message : "Invalid document validity" });
     }
 
-    const existingPending = await db.query.providerDocumentUpdateRequestsTable.findFirst({
-      where: and(
-        eq(providerDocumentUpdateRequestsTable.providerId, provider.id),
-        eq(providerDocumentUpdateRequestsTable.documentType, documentType),
-        eq(providerDocumentUpdateRequestsTable.status, "pending"),
-      ),
-    });
-    if (existingPending) return res.status(409).json({ error: "A replacement for this document is already waiting for review", request: existingPending });
-
-    const [request] = await db.insert(providerDocumentUpdateRequestsTable).values({
-      id: crypto.randomUUID(),
-      providerId: provider.id,
-      documentType,
-      label: String(req.body?.label || "").trim().slice(0, 120) || null,
-      url,
-      issuedAt: validity.issuedAt,
-      expiresAt: validity.expiresAt,
-      expiryNotApplicable: validity.expiryNotApplicable,
-      status: "pending",
-    }).returning();
-
-    if (provider.documentComplianceStatus !== "suspended") {
-      await db.update(usersTable).set({
-        documentComplianceStatus: "renewal_pending",
-        documentComplianceReason: "Your replacement documents are waiting for Athoo review.",
-        updatedAt: new Date(),
-      }).where(eq(usersTable.id, provider.id));
-    }
-
-    await Promise.allSettled([
-      createAdminNotification({
+    const { request, provider, notice, duplicate } = await db.transaction(async tx => {
+      const provider = await lockProvider(tx, req.user!.userId);
+      if (!url || !isOwnedUploadObjectPath(url, provider.id, ["private"]) ||
+          !(await isCleanOwnedUploadObjectPath(url, provider.id, ["private"], undefined, tx))) {
+        throw new RenewalError(400, "The replacement must use your private upload path and pass security scanning before use");
+      }
+      const existingPending = await tx.query.providerDocumentUpdateRequestsTable.findFirst({
+        where: and(eq(providerDocumentUpdateRequestsTable.providerId, provider.id),
+          eq(providerDocumentUpdateRequestsTable.documentType, documentType), eq(providerDocumentUpdateRequestsTable.status, "pending")),
+      });
+      // Keep the existing duplicate-response contract for clients.
+      if (existingPending) return { request: existingPending, provider, notice: undefined, duplicate: true as const };
+      const [request] = await tx.insert(providerDocumentUpdateRequestsTable).values({
+        id: crypto.randomUUID(), providerId: provider.id, documentType, label: fields.label,
+        url, issuedAt: validity.issuedAt, expiresAt: validity.expiresAt,
+        expiryNotApplicable: validity.expiryNotApplicable, status: "pending",
+      }).returning();
+      if (provider.documentComplianceStatus !== "suspended") {
+        await tx.update(usersTable).set({
+          documentComplianceStatus: "renewal_pending",
+          documentComplianceReason: "Your replacement documents are waiting for Athoo review.",
+          updatedAt: new Date(),
+        }).where(eq(usersTable.id, provider.id));
+      }
+      const notice = await persistAdminNotification(tx, {
         title: "New document renewal request",
         message: `${provider.name} submitted an updated ${documentType === "police" ? "police verification certificate" : "CNIC image"}.`,
-        type: "verification",
-        link: `/admin/document-renewals?focus=${request.id}`,
-      }),
-      notifyUser({
-        userId: provider.id,
-        title: "Document submitted for review",
-        body: `Your updated ${documentType === "police" ? "police verification" : "CNIC"} document was received.`,
-        type: "system",
-        link: "/provider/verification-documents",
-        data: { source: "document_renewal", requestId: request.id, documentType },
-      }),
-    ]);
+        type: "verification", link: `/admin/document-renewals?focus=${request.id}`,
+      });
+      return { request, provider, notice, duplicate: false as const };
+    });
+    if (duplicate) return res.status(409).json({ error: "A replacement for this document is already waiting for review", request });
+    publishAdminNotification(notice);
+    await notifyUser({
+      userId: provider.id,
+      title: "Document submitted for review",
+      body: `Your updated ${documentType === "police" ? "police verification" : "CNIC"} document was received.`,
+      type: "system", link: "/provider/verification-documents",
+      data: { source: "document_renewal", requestId: request.id, documentType },
+    }).catch(error => logger.warn({ err: error, userId: provider.id }, "document renewal submission notification failed"));
 
     return res.status(201).json({ request });
   } catch (error) {
-    if (postgresErrorCode(error) === "23505") {
-      return res.status(409).json({ error: "A replacement for this document is already waiting for review" });
-    }
+    if (respondRenewalError(res, error)) return;
     logger.error({ err: error, userId: req.user?.userId }, "provider document renewal submission failed");
     return res.status(500).json({ error: "Failed to submit document renewal request" });
   }
@@ -157,19 +157,22 @@ providerRouter.post("/", async (req: AuthRequest, res: Response) => {
 
 providerRouter.delete("/:id", async (req: AuthRequest, res: Response) => {
   try {
-    const [cancelled] = await db.update(providerDocumentUpdateRequestsTable).set({
-      status: "cancelled",
-      updatedAt: new Date(),
-    }).where(and(
-      eq(providerDocumentUpdateRequestsTable.id, req.params.id),
-      eq(providerDocumentUpdateRequestsTable.providerId, req.user!.userId),
-      eq(providerDocumentUpdateRequestsTable.status, "pending"),
-    )).returning();
-    if (!cancelled) return res.status(404).json({ error: "Pending renewal request not found" });
-    const loaded = await loadProviderCompliance(req.user!.userId);
-    if (loaded) await persistProviderCompliance(loaded.provider, loaded.summary);
+    const { cancelled, transition } = await db.transaction(async tx => {
+      await lockProvider(tx, req.user!.userId);
+      const [cancelled] = await tx.update(providerDocumentUpdateRequestsTable).set({
+        status: "cancelled", updatedAt: new Date(),
+      }).where(and(
+        eq(providerDocumentUpdateRequestsTable.id, req.params.id),
+        eq(providerDocumentUpdateRequestsTable.providerId, req.user!.userId),
+        eq(providerDocumentUpdateRequestsTable.status, "pending"),
+      )).returning();
+      if (!cancelled) throw new RenewalError(404, "Pending renewal request not found");
+      return { cancelled, transition: await applyProviderCompliance(tx, req.user!.userId) };
+    });
+    await publishProviderCompliance(transition).catch(error => logger.warn({ err: error, userId: req.user!.userId }, "document compliance notification failed"));
     return res.json({ request: cancelled });
   } catch (error) {
+    if (respondRenewalError(res, error)) return;
     logger.error({ err: error, userId: req.user?.userId }, "provider document renewal cancellation failed");
     return res.status(500).json({ error: "Failed to cancel document renewal request" });
   }
@@ -177,14 +180,9 @@ providerRouter.delete("/:id", async (req: AuthRequest, res: Response) => {
 
 adminRouter.get("/", requirePermission("verification.read"), async (req: AuthRequest, res: Response) => {
   try {
-    const status = String(req.query.status || "pending").trim();
-    const validStatuses = ["pending", "approved", "rejected", "cancelled", "all"];
-    if (!validStatuses.includes(status)) return res.status(400).json({ error: "Invalid status filter" });
-
-    const page = Math.max(1, Number(req.query.page) || 1);
-    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
-    const offset = (page - 1) * limit;
-    const providerId = typeof req.query.provider === "string" ? req.query.provider.trim() : "";
+    const query = renewalQuery(req.query);
+    if (!query) return res.status(400).json({ error: "Invalid renewal filters or pagination" });
+    const { status, page, limit, offset, providerId } = query;
 
     const conditions = [];
     if (status !== "all") conditions.push(eq(providerDocumentUpdateRequestsTable.status, status));
@@ -192,8 +190,8 @@ adminRouter.get("/", requirePermission("verification.read"), async (req: AuthReq
     const whereClause = conditions.length ? and(...conditions) : undefined;
     const providerScope = providerId ? eq(providerDocumentUpdateRequestsTable.providerId, providerId) : undefined;
 
-    const [rows,total,statsRows] = await Promise.all([
-      db.select({
+    const { rows, total, statsRows } = await db.transaction(async tx => {
+      const rows = await tx.select({
         request: providerDocumentUpdateRequestsTable,
         providerName: usersTable.name,
         providerPhone: usersTable.phone,
@@ -203,17 +201,18 @@ adminRouter.get("/", requirePermission("verification.read"), async (req: AuthReq
       }).from(providerDocumentUpdateRequestsTable)
         .innerJoin(usersTable, eq(usersTable.id, providerDocumentUpdateRequestsTable.providerId))
         .where(whereClause)
-        .orderBy(desc(providerDocumentUpdateRequestsTable.createdAt))
+        .orderBy(desc(providerDocumentUpdateRequestsTable.createdAt), desc(providerDocumentUpdateRequestsTable.id))
         .limit(limit)
-        .offset(offset),
-      db.$count(providerDocumentUpdateRequestsTable, whereClause),
-      db.select({
+        .offset(offset);
+      const total = await tx.$count(providerDocumentUpdateRequestsTable, whereClause);
+      const statsRows = await tx.select({
         pending: sql<number>`count(*) filter (where ${providerDocumentUpdateRequestsTable.status} = 'pending')::int`,
         approved: sql<number>`count(*) filter (where ${providerDocumentUpdateRequestsTable.status} = 'approved')::int`,
         rejected: sql<number>`count(*) filter (where ${providerDocumentUpdateRequestsTable.status} = 'rejected')::int`,
         cancelled: sql<number>`count(*) filter (where ${providerDocumentUpdateRequestsTable.status} = 'cancelled')::int`,
-      }).from(providerDocumentUpdateRequestsTable).where(providerScope),
-    ]);
+      }).from(providerDocumentUpdateRequestsTable).where(providerScope);
+      return { rows, total, statsRows };
+    }, { isolationLevel: "repeatable read", accessMode: "read only" });
 
     const stats=statsRows[0]||{pending:0,approved:0,rejected:0,cancelled:0};
     return res.json({
@@ -231,6 +230,17 @@ adminRouter.get("/", requirePermission("verification.read"), async (req: AuthReq
   } catch (error) {
     logger.error({ err: error }, "admin document renewal list failed");
     return res.status(500).json({ error: "Failed to load document renewal requests" });
+  }
+});
+
+adminRouter.get("/counts", requirePermission("verification.read"), async (_req, res) => {
+  try {
+    const [pending] = await db.select({ count: sql<number>`count(*)::int` })
+      .from(providerDocumentUpdateRequestsTable)
+      .where(eq(providerDocumentUpdateRequestsTable.status, "pending"));
+    return res.json({ pending: Number(pending?.count || 0) });
+  } catch {
+    return res.status(500).json({ error: "Failed to load renewal counts" });
   }
 });
 
@@ -253,37 +263,32 @@ adminRouter.get("/:id", requirePermission("verification.read"), async (req, res)
       documentComplianceStatus: row.providerComplianceStatus, documentSuspendedAt: row.providerSuspendedAt,
     } } });
   } catch (error) {
-    logger.error({ err: error, requestId: req.params.id }, "admin document renewal detail failed");
+    logger.error({ err: error, documentId: req.params.id }, "admin document renewal detail failed");
     return res.status(500).json({ error: "Failed to load document renewal request" });
-  }
-});
-
-adminRouter.get("/counts", requirePermission("verification.read"), async (_req, res) => {
-  try {
-    const [pending] = await db.select({ count: sql<number>`count(*)::int` })
-      .from(providerDocumentUpdateRequestsTable)
-      .where(eq(providerDocumentUpdateRequestsTable.status, "pending"));
-    return res.json({ pending: Number(pending?.count || 0) });
-  } catch {
-    return res.status(500).json({ error: "Failed to load renewal counts" });
   }
 });
 
 adminRouter.patch("/:id", requirePermission("verification.write"), async (req: AuthRequest, res: Response) => {
   try {
-    const decision = String(req.body?.status || "").trim();
-    const note = String(req.body?.rejectionNote || "").trim();
-    if (!['approved', 'rejected'].includes(decision)) return res.status(400).json({ error: "status must be approved or rejected" });
-    if (decision === "rejected" && note.length < 3) return res.status(400).json({ error: "A clear rejection reason is required" });
+    const review = renewalReview(req.body);
+    if (!review) return res.status(400).json({ error: "Status must be approved or rejected; rejection requires a clear reason of 3–4,000 characters." });
+    const { decision, note } = review;
 
-    const request = await db.query.providerDocumentUpdateRequestsTable.findFirst({ where: eq(providerDocumentUpdateRequestsTable.id, req.params.id) });
-    if (!request) return res.status(404).json({ error: "Renewal request not found" });
-    if (request.status !== "pending") return res.status(409).json({ error: `This request is already ${request.status}` });
-    const provider = await db.query.usersTable.findFirst({ where: eq(usersTable.id, request.providerId) });
-    if (!provider || provider.role !== "provider") return res.status(404).json({ error: "Provider not found" });
-
-    let previousUrl: string | null = null;
-    await db.transaction(async (tx) => {
+    const target = await db.query.providerDocumentUpdateRequestsTable.findFirst({
+      where: eq(providerDocumentUpdateRequestsTable.id, req.params.id), columns: { providerId: true },
+    });
+    if (!target) return res.status(404).json({ error: "Renewal request not found" });
+    const { request, provider, previousUrl, transition } = await db.transaction(async tx => {
+      const provider = await lockProvider(tx, target.providerId, 404);
+      const request = await tx.query.providerDocumentUpdateRequestsTable.findFirst({ where: and(
+        eq(providerDocumentUpdateRequestsTable.id, req.params.id), eq(providerDocumentUpdateRequestsTable.providerId, provider.id),
+      ) });
+      if (!request) throw new RenewalError(404, "Renewal request not found");
+      if (request.status !== "pending") throw new RenewalError(409, `This request is already ${request.status}`);
+      if (decision === "approved" && !(await isCleanOwnedUploadObjectPath(request.url, provider.id, ["private"], undefined, tx))) {
+        throw new RenewalError(409, "This replacement has not passed upload security checks. Reject it or ask the provider to submit a verified replacement.");
+      }
+      let previousUrl: string | null = null;
       const [reviewed] = await tx.update(providerDocumentUpdateRequestsTable).set({
         status: decision,
         rejectionNote: decision === "rejected" ? note : null,
@@ -293,8 +298,8 @@ adminRouter.patch("/:id", requirePermission("verification.write"), async (req: A
       }).where(and(
         eq(providerDocumentUpdateRequestsTable.id, request.id),
         eq(providerDocumentUpdateRequestsTable.status, "pending"),
-      )).returning({ id: providerDocumentUpdateRequestsTable.id });
-      if (!reviewed) throw new Error("RENEWAL_ALREADY_REVIEWED");
+      )).returning();
+      if (!reviewed) throw new RenewalError(409, "This request was reviewed by another administrator");
 
       if (decision === "approved") {
         const current = await tx.query.providerDocumentsTable.findFirst({ where: and(
@@ -335,14 +340,19 @@ adminRouter.patch("/:id", requirePermission("verification.write"), async (req: A
           }).where(eq(usersTable.id, provider.id));
         }
       }
+      const transition = await applyProviderCompliance(tx, provider.id);
+      await writeAudit(tx, req, `provider_document_renewal_${decision}`, request.id, {
+        providerId: provider.id, providerName: provider.name,
+        documentType: request.documentType, rejectionNote: decision === "rejected" ? note : null,
+      });
+      return { request: reviewed, provider, previousUrl, transition };
     });
 
     if (decision === "approved" && previousUrl && previousUrl !== request.url) {
       cleanupReplacedOwnedMedia(previousUrl, request.url, provider.id);
     }
 
-    const loaded = await loadProviderCompliance(provider.id);
-    if (loaded) await persistProviderCompliance(loaded.provider, loaded.summary);
+    await publishProviderCompliance(transition).catch(error => logger.warn({ err: error, userId: provider.id }, "document compliance notification failed"));
 
     await notifyUser({
       userId: provider.id,
@@ -363,18 +373,10 @@ adminRouter.patch("/:id", requirePermission("verification.write"), async (req: A
         },
       },
     }).catch(() => undefined);
-    await writeAudit(req, `provider_document_renewal_${decision}`, request.id, {
-      providerId: provider.id,
-      providerName: provider.name,
-      documentType: request.documentType,
-      rejectionNote: decision === "rejected" ? note : null,
-    });
-
-    const updated = await db.query.providerDocumentUpdateRequestsTable.findFirst({ where: eq(providerDocumentUpdateRequestsTable.id, request.id) });
-    return res.json({ request: updated });
+    return res.json({ request });
   } catch (error) {
-    if (error instanceof Error && error.message === "RENEWAL_ALREADY_REVIEWED") return res.status(409).json({ error: "This request was reviewed by another administrator" });
-    logger.error({ err: error, requestId: req.params.id }, "admin document renewal review failed");
+    if (respondRenewalError(res, error)) return;
+    logger.error({ err: error, documentId: req.params.id }, "admin document renewal review failed");
     return res.status(500).json({ error: "Failed to review document renewal request" });
   }
 });

@@ -113,7 +113,9 @@ test("provider and admin renewal workflows are secure, routed, counted, and deep
   assert.match(route, /providerRouter\.use\(requireAuth\)/);
   assert.doesNotMatch(route, /providerRouter\.use\(requireAuthAllowDeactivated\)/);
   assert.match(route, /isOwnedUploadObjectPath\(url, provider\.id, \["private"\]\)/);
-  assert.match(route, /postgresErrorCode\(error\) === "23505"/);
+  assert.match(route, /code === "23505" && constraint === "provider_document_updates_one_pending_uidx"/);
+  assert.match(route, /isCleanOwnedUploadObjectPath\(url, provider\.id, \["private"\]/);
+  assert.ok(route.indexOf('adminRouter.get("/counts"') < route.indexOf('adminRouter.get("/:id"'));
   assert.match(route, /requirePermission\("verification\.write"\)/);
   assert.match(route, /cleanupReplacedOwnedMedia/);
   const me = readRepo("api-server/src/routes/me.ts");

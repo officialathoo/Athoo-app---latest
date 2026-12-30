@@ -7,7 +7,7 @@ import {
   type ProviderDocumentUpdateRequest,
   type User,
 } from "@workspace/db/schema";
-import { and, asc, eq, gt, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { createAdminNotification } from "./adminNotifications";
 import { emitToUser } from "./eventBus";
 import { logger } from "./logger";
@@ -209,17 +209,18 @@ export function buildProviderComplianceSummary(
   };
 }
 
-export async function loadProviderCompliance(providerId: string, now = new Date()) {
-  const provider = await db.query.usersTable.findFirst({ where: eq(usersTable.id, providerId) });
+type ComplianceReader = Pick<typeof db, "query" | "select">;
+export type ComplianceTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+export async function loadProviderCompliance(providerId: string, now = new Date(), executor: ComplianceReader = db) {
+  const provider = await executor.query.usersTable.findFirst({ where: eq(usersTable.id, providerId) });
   if (!provider || provider.role !== "provider") return null;
-  const [documents, requests] = await Promise.all([
-    db.select().from(providerDocumentsTable).where(eq(providerDocumentsTable.providerId, providerId)),
-    db.select().from(providerDocumentUpdateRequestsTable).where(eq(providerDocumentUpdateRequestsTable.providerId, providerId)),
-  ]);
+  const documents = await executor.select().from(providerDocumentsTable).where(eq(providerDocumentsTable.providerId, providerId));
+  const requests = await executor.select().from(providerDocumentUpdateRequestsTable).where(and(eq(providerDocumentUpdateRequestsTable.providerId, providerId), eq(providerDocumentUpdateRequestsTable.status, "pending")));
   return { provider, documents, requests, summary: buildProviderComplianceSummary(provider, documents, requests, now) };
 }
 
-export async function persistProviderCompliance(provider: User, summary: ProviderComplianceSummary, now = new Date()): Promise<void> {
+function planProviderCompliance(provider: User, summary: ProviderComplianceSummary, now: Date) {
   const wasSuspended = Boolean(provider.documentSuspendedAt) || provider.documentComplianceStatus === "suspended";
   const shouldSuspend = summary.status === "suspended";
   const canRestore = !summary.expiredTypes.length && !summary.missingExpiryMetadata.length && !summary.pendingTypes.length;
@@ -235,7 +236,7 @@ export async function persistProviderCompliance(provider: User, summary: Provide
     provider.verificationStatus !== "in_process"
   );
 
-  if (!complianceChanged && !suspensionStateDrift && !shouldRestore) return;
+  if (!complianceChanged && !suspensionStateDrift && !shouldRestore) return null;
 
   const patch: Record<string, unknown> = {
     documentComplianceStatus: summary.status,
@@ -260,8 +261,35 @@ export async function persistProviderCompliance(provider: User, summary: Provide
     patch.isAvailable = false;
   }
 
-  await db.update(usersTable).set(patch).where(eq(usersTable.id, provider.id));
+  return { provider, summary, now, patch, shouldSuspend, wasSuspended, shouldRestore };
+}
 
+type ComplianceTransition = NonNullable<ReturnType<typeof planProviderCompliance>>;
+
+// Caller holds the provider row lock before modifying renewal/document state.
+export async function applyProviderCompliance(tx: ComplianceTransaction, providerId: string, now = new Date()) {
+  const loaded = await loadProviderCompliance(providerId, now, tx);
+  if (!loaded) return null;
+  const plan = planProviderCompliance(loaded.provider, loaded.summary, now);
+  if (plan) await tx.update(usersTable).set(plan.patch).where(eq(usersTable.id, providerId));
+  return plan;
+}
+
+// The expiry sweep uses its batch snapshot only to detect changes. Re-read
+// under the same provider lock as renewal writes before persisting a decision.
+export async function persistProviderCompliance(provider: User, summary: ProviderComplianceSummary, now = new Date()): Promise<void> {
+  if (!planProviderCompliance(provider, summary, now)) return;
+  const transition = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT set_config('lock_timeout', '5000', true)`);
+    const [locked] = await tx.select({ id: usersTable.id }).from(usersTable).where(eq(usersTable.id, provider.id)).for("update");
+    return locked ? applyProviderCompliance(tx, provider.id, new Date()) : null;
+  });
+  await publishProviderCompliance(transition);
+}
+
+export async function publishProviderCompliance(transition: ComplianceTransition | null): Promise<void> {
+  if (!transition) return;
+  const { provider, summary, now, shouldSuspend, wasSuspended, shouldRestore } = transition;
   if (shouldSuspend && !wasSuspended) {
     emitToUser(provider.id, "provider:availability", { isAvailable: false, reason: "document_expiry" });
     await Promise.allSettled([

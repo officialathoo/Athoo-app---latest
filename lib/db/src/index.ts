@@ -23,7 +23,8 @@ function parsePosInt(envVar: string | undefined, fallback: number): number {
         level: 40,
         time: Date.now(),
         name: "pg-pool",
-        msg: `invalid pool env value "${envVar}", falling back to ${fallback}`,
+        msg: "invalid pool configuration; using fallback",
+        fallback,
       }) + "\n",
     );
     return fallback;
