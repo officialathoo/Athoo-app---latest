@@ -96,7 +96,7 @@ test("logout is idempotent and clears cached private state without competing red
   assert.match(authContext, /logoutPromiseRef/);
   assert.match(authContext, /queryClient\.clear\(\)/);
   assert.match(authContext, /notificationService\.resetSyncedToken\(\)/);
-  assert.match(authContext, /disableBiometric\(\)/);
+  assert.match(authContext, /clearToken\(scope, disableQuickLogin \? disableBiometric : undefined\)/);
   assert.doesNotMatch(authContext, /router\.replace/);
   assert.match(rootLayout, /function SessionRouteGuard/);
   assert.doesNotMatch(customerLayout, /router\.replace/);

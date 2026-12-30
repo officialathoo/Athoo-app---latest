@@ -24,11 +24,11 @@ test("only explicit refresh rejection invalidates a persisted session", () => {
 test("startup and biometric unlock can restore from the encrypted refresh credential", () => {
   const context = read("athoo-app/context/AuthContext.tsx");
   const api = read("athoo-app/services/api.ts");
-  assert.match(context, /getRefreshToken\(\)/);
-  assert.match(context, /restoreAccessToken\(\)/);
+  assert.match(context, /getRefreshToken\(scope\)/);
+  assert.match(context, /restoreAccessToken\(scope\)/);
   assert.match(context, /restored\.status === "unavailable"/);
-  assert.match(context, /SESSION_USER_CACHE_KEY/);
-  assert.match(context, /await setSecureItem\(SESSION_USER_CACHE_KEY, JSON\.stringify\(hydrated\)\)/);
+  assert.match(context, /readSessionProfile\(scope\)/);
+  assert.match(context, /await writeSessionProfile\(scope, JSON\.stringify\(hydrated\)\)/);
   assert.match(api, /code: "SESSION_REFRESH_UNAVAILABLE"/);
   assert.doesNotMatch(api, /catch \{\s*return null;\s*\}/);
 });
@@ -38,5 +38,5 @@ test("login remains remembered by default without weakening explicit sign-out", 
   const context = read("athoo-app/context/AuthContext.tsx");
   assert.match(login, /useState\(true\)/);
   assert.match(context, /clearLocalSession\(true\)/);
-  assert.match(context, /clearToken\(\)/);
+  assert.match(context, /clearToken\(scope,/);
 });

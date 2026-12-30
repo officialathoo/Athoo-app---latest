@@ -23,6 +23,11 @@ export interface SearchRequest {
   bias?: { lat: number; lng: number };
 }
 
+export interface GeoLandmark {
+  name: string;
+  distanceMeters: number;
+}
+
 export interface ReverseRequest {
   lat: number;
   lng: number;
@@ -46,5 +51,6 @@ export interface MapOperationProvider {
   readonly id: string;
   search?(request: SearchRequest): Promise<GeoResult[]>;
   reverse?(request: ReverseRequest): Promise<string | null>;
+  nearbyLandmark?(request: ReverseRequest): Promise<GeoLandmark | null>;
   directions?(request: DirectionsRequest): Promise<DirectionsResult | null>;
 }

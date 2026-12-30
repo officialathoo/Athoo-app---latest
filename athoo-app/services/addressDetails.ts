@@ -24,6 +24,8 @@ export type ResolvedAddress = {
   postcode?: string;
 };
 
+export type NearbyLandmark = { name: string; distanceMeters: number };
+
 const coordinatesOnly = /^[-+]?\d+(?:\.\d+)?,\s*[-+]?\d+(?:\.\d+)?$/;
 const streetPattern = /\b(?:street|st|road|rd|avenue|ave|lane|gali|gully|highway|boulevard|marg|shaheed|street\s*no)\b/i;
 const localityPattern = /\b(?:sector|block|phase|town|colony|mohalla|housing|village|markaz|chowk|baza[ar]+)\b/i;
@@ -81,13 +83,13 @@ export function chooseDetailedAddress(
   const name = clean(g.name);
   const district = clean(g.district);
   const subregion = clean(g.subregion);
-  const area = [district, subregion, name, street].find(part => part && key(part) !== key(city) && key(part) !== key(province)) || district || subregion || name || street;
+  const area = [district, subregion, localityPattern.test(name) ? name : "", street].find(part => part && key(part) !== key(city) && key(part) !== key(province)) || district || subregion || street;
   const countryCode = /^[A-Za-z]{2}$/.test(clean(g.isoCountryCode)) ? clean(g.isoCountryCode).toUpperCase() : undefined;
   const postcode = clean(g.postalCode);
   const numberAlreadyIncluded = number && (key(street) === key(number) || key(street).startsWith(key(number) + " "));
   const streetLine = street ? (number && !numberAlreadyIncluded ? number + " " + street : street) : number;
-  const distinctName = name && ![streetLine, street, number, district, subregion, city, province, postcode].some(part => part && key(part) === key(name)) ? name : "";
-  const structured = uniqueParts([streetLine, distinctName, district, subregion, city, province, postcode]).join(", ");
+  const distinctName = name && !/^[A-Z0-9]{2,8}\+[A-Z0-9]{2,8}(?:\s|$)/i.test(name) && !coordinatesOnly.test(name) && /\p{L}{3}/u.test(name) && ![streetLine, street, number, district, subregion, city, province, postcode].some(part => part && key(part) === key(name)) ? name : "";
+  const structured = uniqueParts([distinctName, streetLine, district, subregion, city, province, postcode]).join(", ");
   const formatted = clean(g.formattedAddress);
   const structuredScore = street && number ? 4 : street || distinctName ? 3 : Math.max(area && key(area) !== key(city) ? 2 : 0, textualPrecision(structured));
   const formattedScore = textualPrecision(formatted);
@@ -101,7 +103,10 @@ export function chooseDetailedAddress(
   const best = serverScore > chosenDevice.score || (serverScore === chosenDevice.score && (!chosenDevice.label || (serverScore <= 2 && server.length > chosenDevice.label.length && key(server).includes(key(chosenDevice.label)))))
     ? { label: server, score: serverScore }
     : chosenDevice;
-  const label = best.score > 0 && best.label ? best.label : `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+  let label = best.score > 0 && best.label ? best.label : `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+  // Do not discard a genuine named place just because the server supplied a
+  // more precise street number. Reject plus codes, coordinate/number labels.
+  if (distinctName && !key(label).includes(key(distinctName))) label = `${distinctName}, ${label}`;
   return { label, hasStreetDetail: best.score >= 3, city: city || undefined, area: area || undefined, province: province || undefined, countryCode, postcode: postcode || undefined };
 }
 
@@ -114,4 +119,11 @@ export function validCoordinatePair(latitude: unknown, longitude: unknown): bool
   if (!numeric(latitude) || !numeric(longitude)) return false;
   const lat = Number(latitude), lng = Number(longitude);
   return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+}
+
+export function describeNearbyLandmark(address: ResolvedAddress, landmark: NearbyLandmark | null | undefined): ResolvedAddress {
+  const name = clean(landmark?.name);
+  if (!name || name.length < 3 || !Number.isFinite(landmark?.distanceMeters) || landmark!.distanceMeters < 0 || landmark!.distanceMeters > 150 || key(address.label).includes(key(name))) return address;
+  if (isCoordinateAddress(address.label)) return address;
+  return { ...address, label: `Near ${name}, ${address.label}` };
 }

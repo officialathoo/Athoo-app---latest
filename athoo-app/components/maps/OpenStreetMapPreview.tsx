@@ -31,7 +31,7 @@ type Coordinate = { latitude: number; longitude: number };
 
 export type OpenMapMarker = Coordinate & {
   id?: string;
-  kind?: "selected" | "provider" | "customer" | "job";
+  kind?: "selected" | "provider" | "customer" | "job" | "live";
   label?: string;
 };
 
@@ -341,7 +341,11 @@ export function OpenStreetMapPreview({
               collapsable={false}
               style={[styles.markerWrap, { left, top, width, height, zIndex: priority }]}
             >
-              <LocationPin color={markerColor(marker.kind, theme)} width={width} height={height} />
+              {marker.kind === "live" ? (
+                <View style={{ width, height, borderRadius: width / 2, backgroundColor: theme.colors.primary + "30", alignItems: "center", justifyContent: "center" }}>
+                  <View style={{ width: 15, height: 15, borderRadius: 8, backgroundColor: theme.colors.primary, borderWidth: 2, borderColor: "#FFFFFF" }} />
+                </View>
+              ) : <LocationPin color={markerColor(marker.kind, theme)} width={width} height={height} />}
             </View>
           );
         })}

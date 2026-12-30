@@ -10,7 +10,7 @@ const json = (relativePath: string) => JSON.parse(read(relativePath));
 test("foreground activation authoritatively validates replaced sessions", () => {
   const auth = read("athoo-app/context/AuthContext.tsx");
   assert.match(auth, /AppState\.addEventListener\("change"/);
-  assert.match(auth, /const sessionValid = await refreshUser\(\);[\s\S]*if \(!sessionValid\) return;[\s\S]*const token = await getToken\(\);[\s\S]*if \(!token\) return;/);
+  assert.match(auth, /const sessionValid = await refreshUser\(\);\s+if \(!sessionValid \|\| !isSessionCurrent\(sessionUser\.scope\)\) return;\s+const token = await getToken\(sessionUser\.scope\);\s+if \(!isSessionCurrent\(sessionUser\.scope\)\) return;/);
   assert.match(auth, /setUnauthorizedHandler\(\(\) => \{ void expireSession\(\); \}\)/);
   assert.match(auth, /refreshUser: \(\) => Promise<boolean>/);
   assert.match(auth, /Returning false also prevents this foreground cycle/);

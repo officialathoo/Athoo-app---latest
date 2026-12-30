@@ -1,6 +1,6 @@
 import { discardUpstreamBody, MAP_JSON_MAX_BYTES, readBoundedUpstreamJson } from "../../lib/outboundHttp.ts";
-import type { DirectionsResult, GeoResult, MapOperationProvider, SearchRequest } from "../types.ts";
-import { baseUrl, envBool, fetchWithTimeout, precisionFromText, validCoordinate } from "../utils.ts";
+import type { DirectionsResult, GeoLandmark, GeoResult, MapOperationProvider, SearchRequest } from "../types.ts";
+import { baseUrl, envBool, fetchWithTimeout, haversineKm, precisionFromText, validCoordinate } from "../utils.ts";
 
 interface TomTomAddress {
   freeformAddress?: string;
@@ -75,13 +75,15 @@ function buildAddressLabel(address: TomTomAddress): string {
     .join(", ");
 }
 
-function toResult(result: TomTomSearchResult): GeoResult | null {
-  const lat = Number(result.position?.lat);
-  const lng = Number(result.position?.lon);
+export function toResult(result: TomTomSearchResult): GeoResult | null {
+  const lat = result.position?.lat ?? NaN;
+  const lng = result.position?.lon ?? NaN;
   if (!validCoordinate(lat, lng)) return null;
   const address = result.address || {};
-  const label = buildAddressLabel(address);
-  const primary = String(result.poi?.name || [address.streetNumber, address.streetName].filter(Boolean).join(" ") || address.municipalitySubdivision || address.municipality || "").trim();
+  const addressLabel = buildAddressLabel(address);
+  const placeName = typeof result.poi?.name === "string" ? result.poi.name.trim().slice(0, 160) : "";
+  const label = placeName && !addressLabel.toLocaleLowerCase().includes(placeName.toLocaleLowerCase()) ? [placeName, addressLabel].filter(Boolean).join(", ") : addressLabel;
+  const primary = String(placeName || [address.streetNumber, address.streetName].filter(Boolean).join(" ") || address.municipalitySubdivision || address.municipality || "").trim();
   if (label.length < 3 || primary.length < 1) return null;
   const secondary = [
     address.municipalitySubdivision,
@@ -148,6 +150,32 @@ async function reverse({ lat, lng }: { lat: number; lng: number }): Promise<stri
   return label.length > 3 ? label : null;
 }
 
+
+// Nearby POIs are descriptive landmarks, not a replacement for GPS or the
+// reverse-geocoded street address. Only trust provider coordinates within the
+// requested radius, and label the result as nearby rather than an exact place.
+export function closestLandmark(results: TomTomSearchResult[], lat: number, lng: number): GeoLandmark | null {
+  if (!validCoordinate(lat, lng)) return null;
+  return results.slice(0, 10).map(result => {
+    const name = typeof result.poi?.name === "string" ? result.poi.name.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 160) : "";
+    const position = result.position;
+    if (!name || name.length < 3 || !position || typeof position.lat !== "number" || typeof position.lon !== "number" || !validCoordinate(position.lat, position.lon)) return null;
+    const distanceMeters = Math.round(haversineKm(lat, lng, position.lat, position.lon) * 1000);
+    return distanceMeters <= 150 ? { name, distanceMeters } : null;
+  }).filter((result): result is GeoLandmark => result !== null).sort((a, b) => a.distanceMeters - b.distanceMeters)[0] || null;
+}
+
+async function nearbyLandmark({ lat, lng }: { lat: number; lng: number }): Promise<GeoLandmark | null> {
+  const key = apiKey();
+  if (!key || !validCoordinate(lat, lng)) return null;
+  const url = new URL(`${baseUrl("TOMTOM_BASE_URL", "https://api.tomtom.com")}/search/2/nearbySearch/.json`);
+  for (const [param, value] of Object.entries({ key, lat: String(lat), lon: String(lng), radius: "150", limit: "10", language: language(), countrySet: countrySet() })) url.searchParams.set(param, value);
+  const response = await fetchWithTimeout(url.toString(), { headers: { Accept: "application/json" } }, 3000);
+  if (!response.ok) { await discardUpstreamBody(response); return null; }
+  const data = await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES) as TomTomSearchResponse;
+  return closestLandmark(Array.isArray(data.results) ? data.results : [], lat, lng);
+}
+
 async function directions(request: {
   originLat: number;
   originLng: number;
@@ -183,4 +211,4 @@ async function directions(request: {
   };
 }
 
-export const tomtomProvider: MapOperationProvider = { id: "tomtom", search, reverse, directions };
+export const tomtomProvider: MapOperationProvider = { id: "tomtom", search, reverse, nearbyLandmark, directions };

@@ -3,7 +3,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { useQueryClient } from "@tanstack/react-query";
-import { api, setToken, setRefreshToken, clearToken, getToken, getRefreshToken, restoreAccessToken, realtime, setUnauthorizedHandler } from "@/services/api";
+import { api, replaceSessionCredentials, clearToken, getToken, getRefreshToken, restoreAccessToken, realtime, setUnauthorizedHandler, getSessionGeneration, isSessionCurrent, assertSessionCurrent, replaceRoleAccess, rememberCurrentCredentials, readSessionProfile, writeSessionProfile, clearSessionProfile, withSessionStorage } from "@/services/api";
 import { notificationService } from "@/services/NotificationService";
 import {
   authenticateWithBiometric,
@@ -14,10 +14,10 @@ import {
   isBiometricAvailable,
   isBiometricEnabled,
 } from "@/services/biometric";
+import { fetchTextWithinDeadline } from "@/services/requestDeadline";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { resolveSignInProfile } from "@/lib/signInProfile";
 import { getDeviceId } from "@/services/deviceIdentity";
-import { getSecureItem, removeSecureItem, setSecureItem } from "@/services/secureSessionStorage";
 import { getFastForegroundLocation } from "@/services/location";
 import { runtimeConfig } from "@/config/runtime";
 
@@ -130,7 +130,6 @@ const AuthContext = createContext<AuthContextType | null>(null);
 
 const SAVED_KEY = "athoo_saved_providers";
 const REMEMBER_KEY = "athoo_remember_me";
-const SESSION_USER_CACHE_KEY = "athoo_session_user_cache";
 const BIOMETRIC_RELOCK_MS = Math.max(60, Number(process.env.EXPO_PUBLIC_BIOMETRIC_RELOCK_SECONDS || 300)) * 1000;
 const QUICK_FOREGROUND_RESUME_MS = 15_000;
 const FOREGROUND_PROFILE_REFRESH_COOLDOWN_MS = 60_000;
@@ -169,19 +168,31 @@ function isTransientNetworkError(error: unknown): boolean {
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
+  const [sessionUser, setSessionUser] = useState<{ scope: number; user: User | null }>(() => ({ scope: getSessionGeneration(), user: null }));
+  const user = isSessionCurrent(sessionUser.scope) ? sessionUser.user : null;
+  const setScopedUser = useCallback((scope: number, next: React.SetStateAction<User | null>) => {
+    if (!isSessionCurrent(scope)) return;
+    setSessionUser(previous => {
+      if (!isSessionCurrent(scope)) return previous;
+      const old = previous.scope === scope ? previous.user : null;
+      const value = typeof next === "function" ? next(old) : next;
+      return previous.scope === scope && previous.user === value ? previous : { scope, user: value };
+    });
+  }, []);
   const [isLoading, setIsLoading] = useState(true);
   const [requiresBiometric, setRequiresBiometric] = useState(false);
   const queryClient = useQueryClient();
-  const sessionClearPromiseRef = useRef<Promise<void> | null>(null);
+  const sessionClearPromiseRef = useRef<{ scope: number; promise: Promise<string | null> } | null>(null);
   const logoutPromiseRef = useRef<Promise<void> | null>(null);
+  const credentialSubmissionRef = useRef(false);
   const backgroundedAtRef = useRef<number | null>(null);
   const lastProviderLocationSyncAtRef = useRef(0);
-  const providerLocationSyncPromiseRef = useRef<Promise<void> | null>(null);
-  const foregroundSyncInFlightRef = useRef(false);
+  const providerLocationSyncPromiseRef = useRef<{ scope: number; promise: Promise<void> } | null>(null);
+  const foregroundSyncInFlightRef = useRef<number | null>(null);
   const lastForegroundProfileRefreshAtRef = useRef(0);
 
-  const attachSavedProviders = useCallback(async (u: User | null) => {
+  const attachSavedProviders = useCallback(async (u: User | null, scope = getSessionGeneration()) => {
+    assertSessionCurrent(scope);
     if (!u) return null;
     if (u.commissionRestricted) return u;
     const storageKey = `${SAVED_KEY}_${u.id}`;
@@ -194,11 +205,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       cachedIds = [];
     }
 
+    assertSessionCurrent(scope);
     void api.getSavedProviders()
       .then(async (response) => {
         const serverIds = Array.isArray(response?.ids) ? response.ids.map(String) : [];
+        if (!isSessionCurrent(scope)) return;
         await AsyncStorage.setItem(storageKey, JSON.stringify(serverIds)).catch(() => undefined);
-        setUser((current) => {
+        setScopedUser(scope, (current) => {
           if (!current || current.id !== u.id) return current;
           const previous = Array.isArray(current.savedProviders) ? current.savedProviders : [];
           if (
@@ -211,78 +224,95 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       .catch(() => undefined);
 
     return { ...u, savedProviders: cachedIds };
-  }, []);
+  }, [setScopedUser]);
 
   const loadUser = useCallback(async () => {
+    let scope = getSessionGeneration();
     try {
-      let token = await getToken();
-      const refreshToken = token ? null : await getRefreshToken();
+      let token = await getToken(scope);
+      const refreshToken = token ? null : await getRefreshToken(scope);
+      assertSessionCurrent(scope);
       if (!token && !refreshToken) {
-        await removeSecureItem(SESSION_USER_CACHE_KEY).catch(() => undefined);
-        setUser(null);
+        await clearSessionProfile(scope).catch(() => undefined);
+        assertSessionCurrent(scope);
+        setScopedUser(scope, null);
         setRequiresBiometric(false);
         return;
       }
 
       const remember = (await AsyncStorage.getItem(REMEMBER_KEY)) === "true";
       const biometricEnabled = await isBiometricEnabled();
+      assertSessionCurrent(scope);
       if (remember && biometricEnabled) {
         const available = await isBiometricAvailable();
+        assertSessionCurrent(scope);
         if (available) {
           // A remembered session stays encrypted on the device, but the app UI
           // remains locked until Face ID / Touch ID / Fingerprint succeeds.
-          setUser(null);
+          setScopedUser(scope, null);
           setRequiresBiometric(true);
           return;
         }
-        await disableBiometric();
+        await withSessionStorage(scope, disableBiometric);
+        assertSessionCurrent(scope);
       }
 
       if (!token) {
-        const restored = await restoreAccessToken();
+        const restored = await restoreAccessToken(scope);
+        assertSessionCurrent(scope);
         if (restored.status === "renewed" && restored.token) {
           token = restored.token;
         } else if (restored.status === "unavailable") {
-          const cachedRaw = await getSecureItem(SESSION_USER_CACHE_KEY);
+          const cachedRaw = await readSessionProfile(scope);
           const cached = cachedRaw ? sanitizeUser(JSON.parse(cachedRaw)) : null;
-          if (cached?.id && cached?.phone) setUser(cached);
+          if (cached?.id && cached?.phone) setScopedUser(scope, cached);
           setRequiresBiometric(false);
           return;
         } else {
-          await clearToken();
-          await removeSecureItem(SESSION_USER_CACHE_KEY).catch(() => undefined);
-          await disableBiometric();
-          setUser(null);
+          const clearing = clearToken(scope, disableBiometric);
+          scope = getSessionGeneration();
+          await clearing;
+          assertSessionCurrent(scope);
+          setScopedUser(scope, null);
           setRequiresBiometric(false);
           return;
         }
       }
 
+      assertSessionCurrent(scope);
       const res = await api.getMe();
+      assertSessionCurrent(scope);
       const rawUser = (res?.user as any) || null;
       if (!rawUser) {
-        await clearToken();
-        setUser(null);
+        const clearing = clearToken(scope, disableBiometric);
+        scope = getSessionGeneration();
+        await clearing;
+        assertSessionCurrent(scope);
+        setScopedUser(scope, null);
         setRequiresBiometric(false);
         return;
       }
-      const hydrated = await attachSavedProviders(sanitizeUser(rawUser));
-      setUser(hydrated);
+      const hydrated = await attachSavedProviders(sanitizeUser(rawUser), scope);
+      assertSessionCurrent(scope);
+      setScopedUser(scope, hydrated);
       setRequiresBiometric(false);
     } catch (error) {
+      if (!isSessionCurrent(scope)) return;
       // Temporary network failures must never destroy a valid remembered
       // session. Explicit server rejection is handled by the unauthorized
       // callback, which performs one idempotent local session clear.
       if (isUnauthorizedError(error)) {
-        await clearToken();
-        await disableBiometric();
-        setUser(null);
+        const clearing = clearToken(scope, disableBiometric);
+        scope = getSessionGeneration();
+        await clearing;
+        if (!isSessionCurrent(scope)) return;
+        setScopedUser(scope, null);
         setRequiresBiometric(false);
       } else if (isTransientNetworkError(error)) {
         try {
-          const cachedRaw = await getSecureItem(SESSION_USER_CACHE_KEY);
+          const cachedRaw = await readSessionProfile(scope);
           const cached = cachedRaw ? sanitizeUser(JSON.parse(cachedRaw)) : null;
-          if (cached?.id && cached?.phone) setUser(cached);
+          if (cached?.id && cached?.phone) setScopedUser(scope, cached);
         } catch {
           // The offline banner remains visible; a later foreground activation
           // retries the authoritative server profile.
@@ -293,14 +323,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsLoading(false);
     }
-  }, [attachSavedProviders]);
+  }, [attachSavedProviders, setScopedUser]);
 
   useEffect(() => { loadUser(); }, [loadUser]);
 
   useEffect(() => {
     if (!user || requiresBiometric) return;
-    void setSecureItem(SESSION_USER_CACHE_KEY, JSON.stringify(user)).catch(() => undefined);
-  }, [requiresBiometric, user]);
+    void writeSessionProfile(sessionUser.scope, JSON.stringify(user)).catch(() => undefined);
+  }, [requiresBiometric, user, sessionUser.scope]);
 
   useEffect(() => {
     let mounted = true;
@@ -309,24 +339,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         realtime.stop();
         return;
       }
-      const token = await getToken();
-      if (!mounted || !token) return;
+      const token = await getToken(sessionUser.scope);
+      if (!mounted || !token || !isSessionCurrent(sessionUser.scope)) return;
       realtime.start();
       void notificationService.syncPushToken(api.baseUrl, token);
     })();
     return () => { mounted = false; realtime.stop(); };
-  }, [requiresBiometric, user?.id, user?.commissionRestricted]);
+  }, [requiresBiometric, user?.id, user?.commissionRestricted, sessionUser.scope]);
 
   const refreshUser = useCallback(async (): Promise<boolean> => {
+    const scope = sessionUser.scope;
+    if (!isSessionCurrent(scope)) return false;
     // Returning false also prevents this foreground cycle from treating a dead
     // session as live: callers must bail out before any token-gated work runs.
     try {
       const res = await api.getMe();
+      assertSessionCurrent(scope);
       const rawUser = (res?.user as any) || null;
       if (!rawUser) return false;
       const sanitized = sanitizeUser(rawUser);
 
-      setUser((current) => {
+      setScopedUser(scope, (current) => {
         const next: User = {
           ...sanitized,
           savedProviders: current?.id === sanitized.id
@@ -343,11 +376,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       return false;
     }
-  }, []);
+  }, [setScopedUser, sessionUser.scope]);
 
   const syncProviderLocation = useCallback(async (force = false) => {
     if (!user?.id || user.role !== "provider" || user.commissionRestricted || requiresBiometric) return;
-    if (providerLocationSyncPromiseRef.current) return providerLocationSyncPromiseRef.current;
+    const scope = sessionUser.scope;
+    if (!isSessionCurrent(scope)) return;
+    if (providerLocationSyncPromiseRef.current?.scope === scope) return providerLocationSyncPromiseRef.current.promise;
     const now = Date.now();
     if (!force && now - lastProviderLocationSyncAtRef.current < runtimeConfig.location.providerForegroundSyncIntervalMs) return;
 
@@ -363,16 +398,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         preferFresh: force,
         requireFresh: true,
       });
-      if (result.permission !== "granted" || !result.location) return;
+      if (!isSessionCurrent(scope) || result.permission !== "granted" || !result.location) return;
 
       const response = await api.updateProviderLocation({
         latitude: result.location.latitude,
         longitude: result.location.longitude,
         accuracy: result.location.accuracy,
       });
+      if (!isSessionCurrent(scope)) return;
       lastProviderLocationSyncAtRef.current = Date.now();
       if (response.user) {
-        setUser((current) => current?.id === response.user.id
+        setScopedUser(scope, (current) => current?.id === response.user.id
           ? { ...current, ...sanitizeUser(response.user), savedProviders: current.savedProviders }
           : current);
       }
@@ -381,12 +417,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         appLogger.warn("location", "Provider foreground location sync failed", error);
       }
     }).finally(() => {
-      providerLocationSyncPromiseRef.current = null;
+      if (providerLocationSyncPromiseRef.current?.scope === scope) providerLocationSyncPromiseRef.current = null;
     });
 
-    providerLocationSyncPromiseRef.current = task;
+    providerLocationSyncPromiseRef.current = { scope, promise: task };
     return task;
-  }, [requiresBiometric, user?.id, user?.role]);
+  }, [requiresBiometric, user?.id, user?.role, user?.commissionRestricted, sessionUser.scope, setScopedUser]);
 
   useEffect(() => {
     if (user?.role === "provider" && user.isAvailable !== false && !requiresBiometric) {
@@ -407,13 +443,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const timer = setInterval(() => {
       if (AppState.currentState !== "active") return;
       void (async () => {
-        const token = await getToken();
-        if (!token) return;
+        const token = await getToken(sessionUser.scope);
+        if (!token || !isSessionCurrent(sessionUser.scope)) return;
         void notificationService.syncPushToken(api.baseUrl, token, { force: true });
       })();
     }, runtimeConfig.notifications.pushTokenSyncIntervalMs);
     return () => clearInterval(timer);
-  }, [requiresBiometric, user?.id]);
+  }, [requiresBiometric, user?.id, sessionUser.scope]);
 
   useEffect(() => {
     if (!user) return;
@@ -429,40 +465,43 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const now = Date.now();
 
       void (async () => {
+        if (!isSessionCurrent(sessionUser.scope)) return;
         if (
           backgroundedAt &&
           now - backgroundedAt >= BIOMETRIC_RELOCK_MS &&
           await isBiometricEnabled() &&
           await isBiometricAvailable()
         ) {
-          setRequiresBiometric(true);
+          if (isSessionCurrent(sessionUser.scope)) setRequiresBiometric(true);
           return;
         }
 
+        if (!isSessionCurrent(sessionUser.scope)) return;
         if (backgroundedAt && now - backgroundedAt < QUICK_FOREGROUND_RESUME_MS) return;
         if (
-          foregroundSyncInFlightRef.current ||
+          foregroundSyncInFlightRef.current === sessionUser.scope ||
           now - lastForegroundProfileRefreshAtRef.current <
             FOREGROUND_PROFILE_REFRESH_COOLDOWN_MS
         ) return;
 
-        foregroundSyncInFlightRef.current = true;
+        foregroundSyncInFlightRef.current = sessionUser.scope;
         lastForegroundProfileRefreshAtRef.current = now;
         try {
           const sessionValid = await refreshUser();
-          if (!sessionValid) return;
-          const token = await getToken();
+          if (!sessionValid || !isSessionCurrent(sessionUser.scope)) return;
+          const token = await getToken(sessionUser.scope);
+          if (!isSessionCurrent(sessionUser.scope)) return;
           if (token) void notificationService.syncPushToken(api.baseUrl, token, { force: true });
           if (user.role === "provider" && user.isAvailable !== false) {
             void syncProviderLocation(false);
           }
         } finally {
-          foregroundSyncInFlightRef.current = false;
+          if (foregroundSyncInFlightRef.current === sessionUser.scope) foregroundSyncInFlightRef.current = null;
         }
       })();
     });
     return () => subscription.remove();
-  }, [refreshUser, syncProviderLocation, user?.id, user?.isAvailable, user?.role]);
+  }, [refreshUser, syncProviderLocation, user?.id, user?.isAvailable, user?.role, sessionUser.scope]);
 
   const sendOtp = useCallback(async (
     phone: string,
@@ -485,6 +524,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const installSession = useCallback(async (scope: number, token: string, refreshToken: string | null, remember: boolean) => {
+    assertSessionCurrent(scope);
+    const installing = replaceSessionCredentials(scope, token, refreshToken, remember);
+    const next = getSessionGeneration();
+    realtime.stop();
+    notificationService.resetSyncedToken();
+    queryClient.clear();
+    lastForegroundProfileRefreshAtRef.current = 0;
+    lastProviderLocationSyncAtRef.current = 0;
+    backgroundedAtRef.current = null;
+    setScopedUser(next, null);
+    setRequiresBiometric(false);
+    return installing;
+  }, [queryClient, setScopedUser]);
+
   const verifyOtpAndLogin = useCallback(async (
     phone: string,
     code: string,
@@ -492,7 +546,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     purpose: "login" | "registration",
     role: AppUserRole,
   ) => {
+    if (credentialSubmissionRef.current) return { success: false, isNewUser: false, error: "A sign-in or registration is already in progress. Please wait." };
+    credentialSubmissionRef.current = true;
+    let scope = getSessionGeneration();
     try {
+      await logoutPromiseRef.current;
+      assertSessionCurrent(scope);
       const res = await api.verifyOtp(phone.trim(), code.trim(), purpose, role);
       if (!res.success) return { success: false, isNewUser: false, error: "Invalid OTP" };
       if (purpose === "registration") {
@@ -502,21 +561,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { success: true, isNewUser: true, user: null, registrationToken: res.registrationToken };
       }
       if (!res.token) return { success: false, isNewUser: false, error: "Login token not received from server" };
-      await setToken(res.token, remember);
-      await setRefreshToken(res.refreshToken || null, remember);
-      const savedToken = await getToken();
+      scope = await installSession(scope, res.token, res.refreshToken || null, remember);
+      const savedToken = await getToken(scope);
+      assertSessionCurrent(scope);
       if (!savedToken) return { success: false, isNewUser: false, error: "Token was not saved on device" };
       const rawUser = await resolveSignInProfile(res.user, role, api.getMe);
       if (!rawUser) return { success: false, isNewUser: false, error: "User profile could not be loaded" };
-      const hydrated = await attachSavedProviders(sanitizeUser(rawUser));
-      await setSecureItem(SESSION_USER_CACHE_KEY, JSON.stringify(hydrated)).catch(() => undefined);
-      setUser(hydrated);
+      const hydrated = await attachSavedProviders(sanitizeUser(rawUser), scope);
+      await writeSessionProfile(scope, JSON.stringify(hydrated)).catch(() => undefined);
+      assertSessionCurrent(scope);
+      setScopedUser(scope, hydrated);
       setRequiresBiometric(false);
       return { success: true, isNewUser: false, user: hydrated };
     } catch (e: unknown) {
       return { success: false, isNewUser: false, error: apiErrorToMessage(e, "Verification failed. Please request a new code and try again.") };
+    } finally {
+      credentialSubmissionRef.current = false;
     }
-  }, [attachSavedProviders]);
+  }, [attachSavedProviders, installSession, setScopedUser]);
 
   const sendEmailOtp = useCallback(async (email: string, role: AppUserRole) => {
     try {
@@ -550,47 +612,68 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const verifyEmailOtpAndLogin = useCallback(async (email: string, code: string, remember: boolean, role: AppUserRole) => {
+    if (credentialSubmissionRef.current) return { success: false, error: "A sign-in or registration is already in progress. Please wait." };
+    credentialSubmissionRef.current = true;
+    let scope = getSessionGeneration();
     try {
+      await logoutPromiseRef.current;
+      assertSessionCurrent(scope);
       const res = await api.verifyEmailOtp(email.trim().toLowerCase(), code.trim(), role);
       if (!res.token) return { success: false, error: "Login token not received from server" };
-      await setToken(res.token, remember);
-      await setRefreshToken(res.refreshToken || null, remember);
-      const savedToken = await getToken();
+      scope = await installSession(scope, res.token, res.refreshToken || null, remember);
+      const savedToken = await getToken(scope);
+      assertSessionCurrent(scope);
       if (!savedToken) return { success: false, error: "Token was not saved on device" };
       const rawUser = await resolveSignInProfile(res.user, role, api.getMe);
       if (!rawUser) return { success: false, error: "User profile could not be loaded" };
-      const hydrated = await attachSavedProviders(sanitizeUser(rawUser));
-      await setSecureItem(SESSION_USER_CACHE_KEY, JSON.stringify(hydrated)).catch(() => undefined);
-      setUser(hydrated);
+      const hydrated = await attachSavedProviders(sanitizeUser(rawUser), scope);
+      await writeSessionProfile(scope, JSON.stringify(hydrated)).catch(() => undefined);
+      assertSessionCurrent(scope);
+      setScopedUser(scope, hydrated);
       setRequiresBiometric(false);
       return { success: true, user: hydrated };
     } catch (error: unknown) {
       return { success: false, error: apiErrorToMessage(error, "Email verification failed. Request a new code and try again.") };
+    } finally {
+      credentialSubmissionRef.current = false;
     }
-  }, [attachSavedProviders]);
+  }, [attachSavedProviders, installSession, setScopedUser]);
 
   const loginWithPassword = useCallback(async (identifier: string, password: string, role: AppUserRole, remember = true) => {
+    if (credentialSubmissionRef.current) return { success: false, error: "A sign-in or registration is already in progress. Please wait." };
+    credentialSubmissionRef.current = true;
+    let scope = getSessionGeneration();
     try {
+      await logoutPromiseRef.current;
+      assertSessionCurrent(scope);
       const res = await api.loginWithPassword({ identifier: identifier.trim(), password, role });
       if (!res.token) return { success: false, error: "Login token not received from server" };
-      await setToken(res.token, remember);
-      await setRefreshToken(res.refreshToken || null, remember);
-      const savedToken = await getToken();
+      scope = await installSession(scope, res.token, res.refreshToken || null, remember);
+      const savedToken = await getToken(scope);
+      assertSessionCurrent(scope);
       if (!savedToken) return { success: false, error: "Token was not saved on device" };
       const rawUser = await resolveSignInProfile(res.user, role, api.getMe);
       if (!rawUser) return { success: false, error: "User profile could not be loaded" };
-      const hydrated = await attachSavedProviders(sanitizeUser(rawUser));
-      await setSecureItem(SESSION_USER_CACHE_KEY, JSON.stringify(hydrated)).catch(() => undefined);
-      setUser(hydrated);
+      const hydrated = await attachSavedProviders(sanitizeUser(rawUser), scope);
+      await writeSessionProfile(scope, JSON.stringify(hydrated)).catch(() => undefined);
+      assertSessionCurrent(scope);
+      setScopedUser(scope, hydrated);
       setRequiresBiometric(false);
       return { success: true, user: hydrated };
     } catch (e: unknown) {
       return { success: false, error: apiErrorToMessage(e, "Login failed. Please check your details and try again.") };
+    } finally {
+      credentialSubmissionRef.current = false;
     }
-  }, [attachSavedProviders]);
+  }, [attachSavedProviders, installSession, setScopedUser]);
 
   const register = useCallback(async (data: RegisterData) => {
+    if (credentialSubmissionRef.current) return { success: false, error: "A sign-in or registration is already in progress. Please wait." };
+    credentialSubmissionRef.current = true;
+    let scope = getSessionGeneration();
     try {
+      await logoutPromiseRef.current;
+      assertSessionCurrent(scope);
       const res = await api.register({
         name: data.name,
         phone: data.phone.trim(),
@@ -613,9 +696,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         registrationToken: data.registrationToken,
       });
       if (!res.token) return { success: false, error: "Registration token not received from server" };
-      await setToken(res.token, true);
-      await setRefreshToken(res.refreshToken || null, true);
-      const savedToken = await getToken();
+      scope = await installSession(scope, res.token, res.refreshToken || null, true);
+      const savedToken = await getToken(scope);
+      assertSessionCurrent(scope);
       if (!savedToken) return { success: false, error: "Token was not saved on device" };
       // A transient profile refresh must not turn a committed registration
       // with valid tokens and a server-projected user into a reported failure.
@@ -626,9 +709,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
       const rawUser = (me?.user as any) || (res.user as any) || null;
       if (!rawUser) return { success: false, error: "User profile could not be loaded" };
-      const hydrated = await attachSavedProviders(sanitizeUser({ ...rawUser, savedProviders: [] }));
-      await setSecureItem(SESSION_USER_CACHE_KEY, JSON.stringify(hydrated)).catch(() => undefined);
-      setUser(hydrated);
+      const hydrated = await attachSavedProviders(sanitizeUser({ ...rawUser, savedProviders: [] }), scope);
+      await writeSessionProfile(scope, JSON.stringify(hydrated)).catch(() => undefined);
+      assertSessionCurrent(scope);
+      setScopedUser(scope, hydrated);
       setRequiresBiometric(false);
       return {
         success: true,
@@ -641,8 +725,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
     } catch (e: unknown) {
       return { success: false, error: apiErrorToMessage(e, "Registration could not be completed. Please try again."), errorCode: typeof (e as { code?: unknown } | null)?.code === "string" ? (e as { code: string }).code : undefined };
+    } finally {
+      credentialSubmissionRef.current = false;
     }
-  }, [attachSavedProviders]);
+  }, [attachSavedProviders, installSession, setScopedUser]);
 
   useEffect(() => {
     if (user?.id) {
@@ -650,70 +736,61 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user?.id]);
 
-  const clearLocalSession = useCallback((disableQuickLogin = true): Promise<void> => {
-    if (sessionClearPromiseRef.current) return sessionClearPromiseRef.current;
+  const clearLocalSession = useCallback((disableQuickLogin = true, scope = getSessionGeneration()): Promise<string | null> => {
+    if (!isSessionCurrent(scope)) return Promise.resolve(null);
+    if (sessionClearPromiseRef.current?.scope === scope) return sessionClearPromiseRef.current.promise;
 
-    const task = (async () => {
-      realtime.stop();
-      notificationService.resetSyncedToken();
-      queryClient.clear();
-      setUser(null);
-      setRequiresBiometric(false);
-      await Promise.all([
-        clearToken().catch(() => undefined),
-        removeSecureItem(SESSION_USER_CACHE_KEY).catch(() => undefined),
-        disableQuickLogin ? disableBiometric().catch(() => undefined) : Promise.resolve(),
-      ]);
-    })().finally(() => {
-      sessionClearPromiseRef.current = null;
+    // Invalidate the owner before any device or native storage await.
+    const cleared = clearToken(scope, disableQuickLogin ? disableBiometric : undefined);
+    const clearedScope = getSessionGeneration();
+    realtime.stop();
+    notificationService.resetSyncedToken();
+    queryClient.clear();
+    setScopedUser(clearedScope, null);
+    setRequiresBiometric(false);
+    const task = cleared.catch(() => null).finally(() => {
+      if (sessionClearPromiseRef.current?.scope === clearedScope) sessionClearPromiseRef.current = null;
     });
-    sessionClearPromiseRef.current = task;
+    sessionClearPromiseRef.current = { scope: clearedScope, promise: task };
     return task;
-  }, [queryClient]);
+  }, [queryClient, setScopedUser]);
 
   const expireSession = useCallback(async () => {
     await clearLocalSession(true);
   }, [clearLocalSession]);
 
   const logout = useCallback((): Promise<void> => {
+    const scope = sessionUser.scope;
+    if (!isSessionCurrent(scope)) return Promise.resolve();
     if (logoutPromiseRef.current) return logoutPromiseRef.current;
 
     const task = (async () => {
+      // Capture the old credential during the ordered clear, rather than
+      // waiting for device lookup before invalidating the current session.
       const [token, deviceId] = await Promise.all([
-        getToken().catch(() => null),
+        clearLocalSession(true, scope),
         getDeviceId().catch(() => ""),
       ]);
 
-      // Local state is cleared exactly once. Route protection in the root
-      // navigator owns the transition to Welcome, avoiding competing redirects
-      // from the profile screen, role layout, and unauthorized callbacks.
-      await clearLocalSession(true);
-
       if (!token) return;
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4000);
       const baseUrl = String(api.baseUrl || "").replace(/\/$/, "");
-      if (!baseUrl) {
-        clearTimeout(timeout);
-        return;
-      }
+      if (!baseUrl) return;
 
-      await fetch(`${baseUrl}/api/auth/logout`, {
+      await fetchTextWithinDeadline(`${baseUrl}/api/auth/logout`, {
         method: "POST",
         headers: {
           Accept: "application/json",
           Authorization: `Bearer ${token}`,
           ...(deviceId ? { "X-Athoo-Device-Id": deviceId } : {}),
         },
-        signal: controller.signal,
-      }).catch(() => undefined).finally(() => clearTimeout(timeout));
+      }, 4000).catch(() => undefined);
     })().finally(() => {
       logoutPromiseRef.current = null;
     });
 
     logoutPromiseRef.current = task;
     return task;
-  }, [clearLocalSession]);
+  }, [clearLocalSession, sessionUser.scope]);
 
   useEffect(() => {
     setUnauthorizedHandler(() => { void expireSession(); });
@@ -722,109 +799,124 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const updateUser = useCallback(async (data: Partial<User>) => {
     if (!user) return;
+    const scope = sessionUser.scope;
+    assertSessionCurrent(scope);
     try {
       const { savedProviders, id, role, phone, joinedAt, ...apiData } = data;
       if (Object.keys(apiData).length > 0) {
         const res = await api.updateMe(apiData as Parameters<typeof api.updateMe>[0]);
         const updated = { ...user, ...sanitizeUser(res.user as any), savedProviders: user.savedProviders };
         if (data.savedProviders !== undefined) updated.savedProviders = data.savedProviders;
-        setUser(updated);
+        setScopedUser(scope, updated);
       } else if (data.savedProviders !== undefined) {
-        setUser({ ...user, savedProviders: data.savedProviders });
+        setScopedUser(scope, { ...user, savedProviders: data.savedProviders });
       }
     } catch (err) {
+      if (!isSessionCurrent(scope)) throw err;
       const { profileImage, profileColor, ...localSafeData } = data;
-      if (Object.keys(localSafeData).length > 0) setUser({ ...user, ...localSafeData });
+      if (Object.keys(localSafeData).length > 0) setScopedUser(scope, { ...user, ...localSafeData });
       if (profileImage !== undefined || profileColor !== undefined) throw err;
     }
-  }, [user]);
+  }, [user, setScopedUser, sessionUser.scope]);
 
   const toggleSaved = useCallback(async (providerId: string) => {
     if (!user || !providerId) return;
+    const scope = sessionUser.scope;
+    assertSessionCurrent(scope);
     const saved = Array.isArray(user.savedProviders) ? user.savedProviders : [];
     const exists = saved.includes(providerId);
     const newSaved = exists ? saved.filter((id) => id !== providerId) : [...saved, providerId];
     const storageKey = `${SAVED_KEY}_${user.id}`;
 
-    setUser((current) => current ? { ...current, savedProviders: newSaved } : current);
+    setScopedUser(scope, (current) => current ? { ...current, savedProviders: newSaved } : current);
     await AsyncStorage.setItem(storageKey, JSON.stringify(newSaved));
 
     try {
+      assertSessionCurrent(scope);
       if (exists) await api.removeSavedProvider(providerId);
       else await api.saveProvider(providerId);
     } catch (error) {
-      setUser((current) => current ? { ...current, savedProviders: saved } : current);
-      await AsyncStorage.setItem(storageKey, JSON.stringify(saved));
+      setScopedUser(scope, (current) => current ? { ...current, savedProviders: saved } : current);
+      if (isSessionCurrent(scope)) await AsyncStorage.setItem(storageKey, JSON.stringify(saved));
       throw error;
     }
-  }, [user]);
+  }, [user, setScopedUser, sessionUser.scope]);
 
   const switchRole = useCallback(async (targetRole?: AppUserRole) => {
     if (!user) return;
+    const scope = sessionUser.scope;
+    assertSessionCurrent(scope);
     const res = await api.switchRole(targetRole);
     if (!res?.token || !res?.user) throw new Error("Invalid response from server");
-    const remember = (await AsyncStorage.getItem(REMEMBER_KEY)) === "true";
-    await setToken(res.token, remember);
-    const updatedUser = await attachSavedProviders(sanitizeUser(res.user as any));
-    setUser(updatedUser);
+    await replaceRoleAccess(scope, res.token);
+    const updatedUser = await attachSavedProviders(sanitizeUser(res.user as any), scope);
+    assertSessionCurrent(scope);
+    setScopedUser(scope, updatedUser);
     setRequiresBiometric(false);
-    if (await isBiometricEnabled() && updatedUser?.phone) {
-      await enableBiometric(updatedUser.phone, updatedUser.role);
+    if (await isBiometricEnabled() && isSessionCurrent(scope) && updatedUser?.phone) {
+      await withSessionStorage(scope, () => enableBiometric(updatedUser.phone, updatedUser.role));
     }
     // The root session route guard owns role transitions, preventing duplicate
     // navigation and startup/login flicker.
-  }, [user, attachSavedProviders]);
+  }, [user, attachSavedProviders, setScopedUser, sessionUser.scope]);
 
   const completeBiometricLogin = useCallback(async () => {
+    const scope = getSessionGeneration();
     try {
       if (!(await isBiometricEnabled())) {
         return { success: false, error: "Device authentication login is not enabled" };
       }
       const available = await isBiometricAvailable();
       if (!available) {
-        await disableBiometric();
+        await withSessionStorage(scope, disableBiometric);
         return { success: false, error: "No supported Face ID, Touch ID, fingerprint, face unlock, or iris method is enrolled on this device. Please sign in with your Athoo password or OTP." };
       }
       const result = await authenticateWithBiometric("Sign in to Athoo");
       if (!result.success) return { success: false, error: result.error || "Authentication cancelled or failed" };
 
-      let token = await getToken();
+      assertSessionCurrent(scope);
+      let token = await getToken(scope);
+      assertSessionCurrent(scope);
       if (!token) {
-        const restored = await restoreAccessToken();
+        const restored = await restoreAccessToken(scope);
         if (restored.status === "renewed" && restored.token) {
           token = restored.token;
         } else if (restored.status === "unavailable") {
           return { success: false, error: "Your session is saved, but Athoo cannot reconnect yet. Please try again." };
         } else {
-          await clearLocalSession(true);
+          await clearLocalSession(true, scope);
           return { success: false, error: "Session expired. Please login again." };
         }
       }
+      assertSessionCurrent(scope);
       const res = await api.getMe();
+      assertSessionCurrent(scope);
       const rawUser = (res?.user as any) || null;
       if (!rawUser) {
-        await clearLocalSession(true);
+        await clearLocalSession(true, scope);
         return { success: false, error: "Session expired. Please login again." };
       }
       if (rawUser.biometricEnabled !== true) {
-        await disableBiometric();
+        await withSessionStorage(scope, disableBiometric);
         setRequiresBiometric(false);
         return { success: false, error: "Device authentication must be enabled again from Athoo Security settings." };
       }
-      const hydrated = await attachSavedProviders(sanitizeUser(rawUser));
-      setUser(hydrated);
+      const hydrated = await attachSavedProviders(sanitizeUser(rawUser), scope);
+      assertSessionCurrent(scope);
+      setScopedUser(scope, hydrated);
       setRequiresBiometric(false);
       return { success: true, user: hydrated };
     } catch (error: unknown) {
-      if (isUnauthorizedError(error)) {
-        await clearLocalSession(true);
+      if (isSessionCurrent(scope) && isUnauthorizedError(error)) {
+        await clearLocalSession(true, scope);
         return { success: false, error: "Session expired. Please login again." };
       }
       return { success: false, error: apiErrorToMessage(error, "Device authentication failed. Please try again or use password/OTP.") };
     }
-  }, [attachSavedProviders, clearLocalSession]);
+  }, [attachSavedProviders, clearLocalSession, setScopedUser]);
 
   const promptBiometricSetup = useCallback(async (phone: string, role?: AppUserRole) => {
+    const scope = getSessionGeneration();
     try {
       // Biometric login is enabled only from the explicit Security setting,
       // where password and device biometric verification are both completed.
@@ -835,7 +927,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         getBiometricRole(),
       ]);
       if (savedPhone !== phone || savedRole !== normalizedRole) {
-        await disableBiometric();
+        await withSessionStorage(scope, disableBiometric);
       }
     } catch {}
   }, []);
@@ -845,11 +937,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return { success: false, error: "A signed-in account is required." };
     }
 
+    const scope = sessionUser.scope;
     try {
+      assertSessionCurrent(scope);
       if (!enabled) {
         const response = await api.setBiometricPreference({ enabled: false });
-        await disableBiometric();
-        setUser((current) => current ? {
+        assertSessionCurrent(scope);
+        await withSessionStorage(scope, disableBiometric);
+        assertSessionCurrent(scope);
+        setScopedUser(scope, (current) => current ? {
           ...current,
           ...sanitizeUser(response.user as any),
           savedProviders: current.savedProviders,
@@ -867,24 +963,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { success: false, error: verification.error || "Device authentication failed." };
       }
 
+      assertSessionCurrent(scope);
       const response = await api.setBiometricPreference({
         enabled: true,
         password: String(password || ""),
       });
 
-      const [token, refreshToken] = await Promise.all([
-        getToken(),
-        getRefreshToken(),
-      ]);
-      if (!token || !refreshToken) {
-        await api.setBiometricPreference({ enabled: false }).catch(() => undefined);
-        return { success: false, error: "Your session cannot be remembered securely. Sign in again and retry." };
-      }
-
+      assertSessionCurrent(scope);
       try {
-        await setToken(token, true);
-        await setRefreshToken(refreshToken, true);
-        await enableBiometric(user.phone, user.role);
+        if (!await rememberCurrentCredentials(scope)) {
+          throw new Error("Your session cannot be remembered securely. Sign in again and retry.");
+        }
+        assertSessionCurrent(scope);
+        await withSessionStorage(scope, () => enableBiometric(user.phone, user.role));
 
         const [localEnabled, savedPhone, savedRole] = await Promise.all([
           isBiometricEnabled(),
@@ -902,12 +993,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           throw new Error("Athoo could not securely save the biometric login setting on this device.");
         }
       } catch (storageError) {
-        await api.setBiometricPreference({ enabled: false }).catch(() => undefined);
-        await disableBiometric().catch(() => undefined);
+        if (isSessionCurrent(scope)) {
+          await api.setBiometricPreference({ enabled: false }).catch(() => undefined);
+          if (isSessionCurrent(scope)) await withSessionStorage(scope, disableBiometric).catch(() => undefined);
+        }
         throw storageError;
       }
 
-      setUser((current) => current ? {
+      assertSessionCurrent(scope);
+      setScopedUser(scope, (current) => current ? {
         ...current,
         ...sanitizeUser(response.user as any),
         savedProviders: current.savedProviders,
@@ -922,25 +1016,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           : "Device authentication could not be disabled. Please try again."),
       };
     }
-  }, [user?.id, user?.phone, user?.role]);
+  }, [user?.id, user?.phone, user?.role, setScopedUser, sessionUser.scope]);
 
 
   const acceptCurrentLegal = useCallback(async () => {
+    const scope = sessionUser.scope;
     try {
+      assertSessionCurrent(scope);
       const res = await api.acceptCurrentLegal();
+      assertSessionCurrent(scope);
       const rawUser = res?.user ?? null;
       if (rawUser) {
-        const hydrated = await attachSavedProviders(sanitizeUser(rawUser));
-        setUser(hydrated);
+        const hydrated = await attachSavedProviders(sanitizeUser(rawUser), scope);
+        assertSessionCurrent(scope);
+        setScopedUser(scope, hydrated);
       } else if (user) {
-        setUser({ ...user, legalVersion: res?.legalVersion ?? user.legalVersion });
+        setScopedUser(scope, { ...user, legalVersion: res?.legalVersion ?? user.legalVersion });
       }
       return { success: true };
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : "Failed to accept the latest Terms";
       return { success: false, error: msg };
     }
-  }, [attachSavedProviders, user]);
+  }, [attachSavedProviders, user, setScopedUser, sessionUser.scope]);
 
   return <AuthContext.Provider value={{ user, isLoading, requiresBiometric, sendOtp, verifyOtpAndLogin, sendEmailOtp, verifyEmailOtpAndLogin, loginWithPassword, register, logout, updateUser, toggleSaved, completeBiometricLogin, promptBiometricSetup, configureBiometricLogin, switchRole, refreshUser, acceptCurrentLegal }}>{children}</AuthContext.Provider>;
 }

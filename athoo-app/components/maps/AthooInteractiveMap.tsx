@@ -8,6 +8,7 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
+import { showSelectedPin } from "@/services/mapPinLayout";
 import { LocationPin } from "./LocationPin";
 import { Icon } from "@/components/ui/Icon";
 import { OpenStreetMapPreview, type OpenMapMarker } from "@/components/maps/OpenStreetMapPreview";
@@ -31,6 +32,7 @@ type Props = {
   focusCoordinate?: AthooMapCoordinate | null;
   selectedCoordinate?: AthooMapCoordinate | null;
   userCoordinate?: AthooMapCoordinate | null;
+  selectedIsCurrentLocation?: boolean;
   providerMarkers?: AthooInteractiveMarker[];
   routePolyline?: AthooMapCoordinate[];
   selectedProviderId?: string | null;
@@ -83,13 +85,14 @@ function fallbackMarkers(
   selectedCoordinate: AthooMapCoordinate | null | undefined,
   userCoordinate: AthooMapCoordinate | null | undefined,
   providerMarkers: AthooInteractiveMarker[],
+  selectedIsCurrentLocation: boolean,
 ): OpenMapMarker[] {
   const markers: OpenMapMarker[] = [];
-  if (validCoordinate(selectedCoordinate)) {
+  if (validCoordinate(selectedCoordinate) && showSelectedPin(selectedCoordinate, userCoordinate, selectedIsCurrentLocation)) {
     markers.push({ ...selectedCoordinate, id: "selected-location", kind: "selected" });
   }
   if (validCoordinate(userCoordinate)) {
-    markers.push({ ...userCoordinate, id: "live-user", kind: "customer" });
+    markers.push({ ...userCoordinate, id: "live-user", kind: "live" });
   }
   for (const marker of providerMarkers) {
     if (validCoordinate(marker)) markers.push({ ...marker, kind: "provider" });
@@ -164,6 +167,7 @@ export function AthooInteractiveMap({
   focusCoordinate,
   selectedCoordinate,
   userCoordinate,
+  selectedIsCurrentLocation = false,
   providerMarkers = [],
   routePolyline = [],
   selectedProviderId,
@@ -177,7 +181,6 @@ export function AthooInteractiveMap({
   const { height: windowHeight } = useWindowDimensions();
   const cameraRef = useRef<any>(null);
   const selectedPinRef = useRef<any>(null);
-  const userPinRef = useRef<any>(null);
   const mapSettings = settings.map;
   const tileUrl = String(mapSettings.tileUrl || "").trim();
   const attribution = String(mapSettings.attribution || "© OpenStreetMap contributors").trim();
@@ -244,7 +247,6 @@ export function AthooInteractiveMap({
     if (Platform.OS !== "android" || !NativeMapLibre) return;
     const timer = setTimeout(() => {
       selectedPinRef.current?.refresh?.();
-      userPinRef.current?.refresh?.();
     }, 180);
     return () => clearTimeout(timer);
   }, [NativeMapLibre, selectedCoordinate?.latitude, selectedCoordinate?.longitude, userCoordinate?.latitude, userCoordinate?.longitude, theme.colors.danger, theme.colors.primary]);
@@ -268,7 +270,7 @@ export function AthooInteractiveMap({
         latitude={resolvedFocus.latitude}
         longitude={resolvedFocus.longitude}
         height={fallbackHeight}
-        markers={fallbackMarkers(selectedCoordinate, userCoordinate, safeProviders)}
+        markers={fallbackMarkers(selectedCoordinate, userCoordinate, safeProviders, selectedIsCurrentLocation)}
         polyline={safeRoute}
         interactive={editable}
         onCoordinateChange={onCoordinateChange}
@@ -404,10 +406,13 @@ export function AthooInteractiveMap({
           </GeoJSONSource>
         ) : null}
 
-        {validCoordinate(userCoordinate) && (!validCoordinate(selectedCoordinate) || userCoordinate.latitude !== selectedCoordinate.latitude || userCoordinate.longitude !== selectedCoordinate.longitude) ? (
-          <ViewAnnotation ref={userPinRef} id="athoo-live-user" lngLat={[userCoordinate.longitude, userCoordinate.latitude]} anchor="bottom">
-            <LocationPin color={theme.colors.primary} width={29} height={37} />
-          </ViewAnnotation>
+        {validCoordinate(userCoordinate) ? (
+          <GeoJSONSource id="athoo-live-user" data={{
+            type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [userCoordinate.longitude, userCoordinate.latitude] },
+          }}>
+            <Layer id="athoo-live-user-halo" type="circle" source="athoo-live-user" paint={{ "circle-radius": 14, "circle-color": theme.colors.primary, "circle-opacity": 0.22 }} />
+            <Layer id="athoo-live-user-dot" type="circle" source="athoo-live-user" paint={{ "circle-radius": 7, "circle-color": theme.colors.primary, "circle-stroke-color": "#FFFFFF", "circle-stroke-width": 2 }} />
+          </GeoJSONSource>
         ) : null}
 
         {safeProviders.map((marker) => {
@@ -438,7 +443,7 @@ export function AthooInteractiveMap({
           );
         })}
 
-        {validCoordinate(selectedCoordinate) ? (
+        {validCoordinate(selectedCoordinate) && showSelectedPin(selectedCoordinate, userCoordinate, selectedIsCurrentLocation) ? (
           <ViewAnnotation
             ref={selectedPinRef}
             id="athoo-selected-location"

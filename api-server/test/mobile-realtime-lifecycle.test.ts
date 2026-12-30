@@ -176,6 +176,6 @@ test("session and chat lifecycle wiring cancels pending realtime and removes bac
   assert.match(room,/subscription\.remove\(\);[\s\S]*?setActiveChatId\(null\)/);
   assert.match(room,/!roomVisible \|\| AppState\.currentState !== "active"/);
   assert.match(api,/createPurposeToken\("realtime", signal\)/);
-  assert.match(api,/waitForRequest\(refreshAccessTokenOnce\(\), rest\.signal\)/);
+  assert.match(api,/waitForRequest\(refreshAccessTokenOnce\(scope, requestToken\), rest\.signal\)/);
   assert.match(api,/abortableRetryDelay\(readRetryDelayMs\(\), rest\.signal\)/);
 });

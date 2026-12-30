@@ -137,6 +137,7 @@ function rankSearchResults(
   results: GeoResult[],
   bias: { lat: number; lng: number } | undefined,
   primaryProvider: string,
+  query: string,
 ): GeoResult[] {
   return results
     .map((result) => {
@@ -149,6 +150,17 @@ function rankSearchResults(
       };
     })
     .sort((a, b) => {
+      const nameMatch = (result: GeoResult) => {
+        const words = (text: string) => text.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+        const name = words(result.primary), normalizedQuery = words(query);
+        if (!name || !normalizedQuery) return 0;
+        if (name === normalizedQuery) return 3;
+        if (name.startsWith(normalizedQuery + " ")) return 2;
+        if (normalizedQuery.startsWith(name + " ") && name.length >= 4 && name.split(" ").length >= 2) return 1;
+        return 0;
+      };
+      const relevanceDifference = nameMatch(b) - nameMatch(a);
+      if (relevanceDifference) return relevanceDifference;
       const precisionDifference = precisionRank(a.precision) - precisionRank(b.precision);
       if (precisionDifference !== 0) return precisionDifference;
       if (a.distanceKm != null && b.distanceKm != null && a.distanceKm !== b.distanceKm) return a.distanceKm - b.distanceKm;
@@ -323,7 +335,7 @@ router.get("/search", requireAuth, async (req: AuthRequest, res: Response) => {
         fallbackResults = await fallback.search({ query, limit: Math.min(8, limit), bias });
       }
     }
-    const results = rankSearchResults(mergeResults(primaryResults, fallbackResults), bias, config.searchProvider).slice(0, limit);
+    const results = rankSearchResults(mergeResults(primaryResults, fallbackResults), bias, config.searchProvider, query).slice(0, limit);
     if (cacheable) setCached(cacheKey, results, 5 * 60 * 1000);
     res.json({ results, source: results.length ? config.searchProvider : "unavailable", cacheable });
   } catch (error) {
@@ -344,8 +356,9 @@ router.get("/reverse", requireAuth, async (req: AuthRequest, res: Response) => {
   const config = getMapProviderConfiguration(runtimeOverrides);
   const status = getMapConfigurationStatus(runtimeOverrides);
   const cacheable = status.reverseCacheable;
-  const cacheKey = `reverse:${config.reverseProvider}:${lat.toFixed(5)},${lng.toFixed(5)}`;
-  const cached = cacheable ? getCached<{ address: string; source: string }>(cacheKey) : null;
+  const includeLandmark = req.query.landmark === "1";
+  const cacheKey = `reverse:v2:${config.reverseProvider}:${lat.toFixed(5)},${lng.toFixed(5)}:${includeLandmark ? "landmark" : "address"}`;
+  const cached = cacheable ? getCached<{ address: string; source: string; nearbyLandmark?: { name: string; distanceMeters: number } }>(cacheKey) : null;
   if (cached) {
     res.json({ ...cached, source: `${cached.source}-cache`, cacheable: true });
     return;
@@ -354,6 +367,9 @@ router.get("/reverse", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     let source = config.reverseProvider;
     const primary = getMapOperationProvider(config.reverseProvider);
+    const landmarkPromise = includeLandmark && primary?.nearbyLandmark
+      ? primary.nearbyLandmark({ lat, lng }).catch(() => null)
+      : Promise.resolve(null);
     let address = primary?.reverse ? await primary.reverse({ lat, lng }) : null;
     if (!address && config.fallbackEnabled && config.reverseFallbackProvider !== config.reverseProvider) {
       const fallback = getMapOperationProvider(config.reverseFallbackProvider);
@@ -362,10 +378,11 @@ router.get("/reverse", requireAuth, async (req: AuthRequest, res: Response) => {
         if (address) source = config.reverseFallbackProvider;
       }
     }
+    const nearbyLandmark = await landmarkPromise;
     const result = address && address.length > 4
-      ? { address, source, cacheable }
+      ? { address, source, cacheable, ...(nearbyLandmark ? { nearbyLandmark } : {}) }
       : { address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, source: "coords", cacheable: true };
-    if (result.cacheable) setCached(cacheKey, result, result.source === "coords" ? 60_000 : 24 * 60 * 60 * 1000);
+    if (result.cacheable) setCached(cacheKey, result, result.source === "coords" ? 60_000 : includeLandmark ? 5 * 60 * 1000 : 24 * 60 * 60 * 1000);
     res.json(result);
   } catch (error) {
     logger.warn({ err: error, provider: config.reverseProvider, operation: "reverse" }, "geo reverse upstream unavailable");

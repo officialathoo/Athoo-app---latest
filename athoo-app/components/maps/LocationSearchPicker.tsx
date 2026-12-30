@@ -17,6 +17,7 @@ import { Icon } from "@/components/ui/Icon";
 import { useTheme } from "@/context/ThemeContext";
 import { useLang } from "@/context/LanguageContext";
 import { getFastForegroundLocation } from "@/services/location";
+import { openExternalMapSearch } from "@/services/externalMaps";
 import { resolveLocationAddress, searchAddress, type PlaceSuggestion } from "@/services/maps";
 
 import { createLatestOperation } from "@/services/operationGate";
@@ -213,7 +214,7 @@ export function LocationSearchPicker({
         setMessage(tr("We could not get an accurate location. Search for your address or place the pin on the map."));
         return;
       }
-      const details = await resolveLocationAddress(result.location.latitude, result.location.longitude, operation.signal);
+      const details = await resolveLocationAddress(result.location.latitude, result.location.longitude, operation.signal, true, true);
       if (!operation.isCurrent()) return;
       const { city, area } = details;
       if (!city || !area || !details.countryCode) {
@@ -343,6 +344,14 @@ export function LocationSearchPicker({
             data={results}
             keyExtractor={(item) => item.placeId}
             renderItem={renderSearchResult}
+            ListFooterComponent={!searching ? (
+              <Pressable accessibilityRole="button" style={{ padding: 16, alignItems: "center" }} onPress={async () => {
+                if (!await openExternalMapSearch(query.trim())) setMessage(tr("Could not open Google Maps. Try again."));
+              }}>
+                <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>{tr("Search in Google Maps")}</Text>
+                <Text style={{ color: theme.colors.textSecondary, fontSize: 12, marginTop: 4 }}>{tr("Confirm your service location back in Athoo.")}</Text>
+              </Pressable>
+            ) : null}
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={styles.listContent}
           />

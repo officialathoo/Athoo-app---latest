@@ -25,10 +25,11 @@ test("keep-me-signed-in controls both access and refresh credential persistence"
   const api = read("athoo-app/services/api.ts");
   const context = read("athoo-app/context/AuthContext.tsx");
 
-  assert.match(api, /setRefreshToken\(token: string \| null, remember = true\)/);
-  assert.match(api, /if \(remember\) await setSecureItem\(TOKEN_KEY, token\)/);
-  assert.match(api, /if \(remember\) await setSecureItem\(REFRESH_TOKEN_KEY, token\)/);
-  assert.match(context, /setRefreshToken\(res\.refreshToken \|\| null, remember\)/);
+  const credentials = read("athoo-app/services/sessionCredentials.ts");
+  assert.match(api, /createSessionCredentials\(/);
+  assert.match(credentials, /if \(remember\) await storage\.set\(TOKEN_KEY, token\)/);
+  assert.match(credentials, /if \(remember && refreshToken\) await storage\.set\(REFRESH_KEY, refreshToken\)/);
+  assert.match(context, /installSession\(scope, res\.token, res\.refreshToken \|\| null, remember\)/);
 });
 
 test("forgot-password request does not reveal whether an account exists", () => {

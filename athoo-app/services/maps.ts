@@ -11,7 +11,7 @@ import { readRoadDirections, UNAVAILABLE_ROAD_ROUTE, type DirectionsResult } fro
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as ExpoLocation from "expo-location";
 import { getDistanceKm } from "@/utils/distance";
-import { chooseDetailedAddress, isCoordinateAddress, type ResolvedAddress } from "./addressDetails";
+import { chooseDetailedAddress, describeNearbyLandmark, isCoordinateAddress, type ResolvedAddress, type NearbyLandmark } from "./addressDetails";
 import { api } from "./api";
 
 export type AddressPrecision = "building" | "street" | "area" | "city" | "region";
@@ -112,16 +112,16 @@ export async function searchAddress(
     : [];
 }
 
-async function reverseServerAddress(lat: number, lng: number, signal?: AbortSignal): Promise<string | null> {
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+async function reverseServerAddress(lat: number, lng: number, signal?: AbortSignal, includeLandmark = false): Promise<{ address: string | null; nearbyLandmark?: NearbyLandmark }> {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return { address: null };
   const cacheId = reverseCacheId(lat, lng);
   const cached = await readReverseCache(cacheId);
 
   try {
-    const data = await api.request<{ address?: string; cacheable?: boolean }>("/api/geo/reverse", {
+    const data = await api.request<{ address?: string; cacheable?: boolean; nearbyLandmark?: NearbyLandmark }>("/api/geo/reverse", {
       method: "GET",
       auth: true,
-      params: { lat, lng },
+      params: { lat, lng, ...(includeLandmark ? { landmark: "1" } : {}) },
       timeoutMs: 8_000,
       signal,
     });
@@ -130,13 +130,13 @@ async function reverseServerAddress(lat: number, lng: number, signal?: AbortSign
       // Mapbox temporary geocoding results must not be persisted. The backend
       // explicitly marks whether the selected provider permits local caching.
       if (data.cacheable !== false) void writeReverseCache(cacheId, address);
-      return address;
+      return { address, nearbyLandmark: data.nearbyLandmark };
     }
   } catch {
     // Cached address is preferable to blocking a slow/offline user flow.
   }
 
-  return cached;
+  return { address: cached };
 }
 
 /** Resolve the most detailed genuine address from existing free sources.
@@ -144,7 +144,7 @@ async function reverseServerAddress(lat: number, lng: number, signal?: AbortSign
  * and let the existing authenticated API or cached address handle failures.
  */
 let pendingNativeGeocodes = 0;
-export async function resolveLocationAddress(lat: number, lng: number, signal?: AbortSignal, includeMetadata = true): Promise<ResolvedAddress> {
+export async function resolveLocationAddress(lat: number, lng: number, signal?: AbortSignal, includeMetadata = true, includeLandmark = false): Promise<ResolvedAddress> {
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
     throw new RangeError("Invalid location coordinates");
   }
@@ -173,8 +173,8 @@ export async function resolveLocationAddress(lat: number, lng: number, signal?: 
     }, 150);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
-  const [server, address] = await Promise.all([reverseServerAddress(lat, lng, signal), device]);
-  const result = chooseDetailedAddress(server, address, lat, lng);
+  const [server, address] = await Promise.all([reverseServerAddress(lat, lng, signal, includeLandmark), device]);
+  const result = chooseDetailedAddress(server.address, address, lat, lng);
   // A nearby search match can supply city/area metadata when the device
   // lacks those fields. Never move the GPS pin or invent a building address.
   if (includeMetadata && !signal?.aborted && (!result.city || !result.area || !result.countryCode) && !isCoordinateAddress(result.label)) {
@@ -185,16 +185,16 @@ export async function resolveLocationAddress(lat: number, lng: number, signal?: 
         .map(item => ({ item, distance: getDistanceKm(lat, lng, item.lat, item.lng) }))
         .filter(match => Number.isFinite(match.distance) && match.distance <= 0.25)
         .sort((a, b) => a.distance - b.distance)[0]?.item;
-      if (nearest) return { ...result, city: result.city || nearest.city, area: result.area || nearest.area, province: result.province || nearest.province, countryCode: result.countryCode || nearest.countryCode, postcode: result.postcode || nearest.postcode };
+      if (nearest) return describeNearbyLandmark({ ...result, city: result.city || nearest.city, area: result.area || nearest.area, province: result.province || nearest.province, countryCode: result.countryCode || nearest.countryCode, postcode: result.postcode || nearest.postcode }, server.nearbyLandmark);
     } catch {
       // Keep the original address and let the existing form validate metadata.
     }
   }
-  return result;
+  return describeNearbyLandmark(result, server.nearbyLandmark);
 }
 
-export async function reverseGeocode(lat: number, lng: number, signal?: AbortSignal): Promise<string | null> {
-  const result = await resolveLocationAddress(lat, lng, signal, false);
+export async function reverseGeocode(lat: number, lng: number, signal?: AbortSignal, includeLandmark = false): Promise<string | null> {
+  const result = await resolveLocationAddress(lat, lng, signal, false, includeLandmark);
   return isCoordinateAddress(result.label) ? null : result.label;
 }
 

@@ -26,7 +26,9 @@ test("mobile storage requires readable positive file size and normalizes metadat
   const storage = read("athoo-app/services/storage.ts");
   assert.match(storage, /resolveFileSize/);
   assert.match(storage, /normalizeUploadMetadata/);
-  assert.match(storage, /selected file could not be read/);
+  assert.match(storage, /throw new Error\(UNREADABLE_MEDIA_MESSAGE\)/);
+  assert.match(storage, /const raw = localMediaUri\(uri\)/);
+  assert.match(storage, /blob\.size > 0/);
 });
 
 test("appearance selector is available through customer and provider profiles", () => {
