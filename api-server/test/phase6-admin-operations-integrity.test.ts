@@ -33,9 +33,12 @@ test("admin notifications are stored and emitted through one helper", () => {
   const helper = read("api-server/src/lib/adminNotifications.ts");
   assert.match(helper, /executor\.insert\(adminNotificationsTable\)/);
   assert.match(helper, /emitToRole\("admin", "notification:new"/);
-  for (const file of ["account.ts", "subscriptions.ts", "payments.ts", "leads.ts"]) {
+  for (const file of ["account.ts", "subscriptions.ts", "payments.ts"]) {
     assert.match(read(`api-server/src/routes/${file}`), /createAdminNotification/);
   }
+  const leads = read("api-server/src/routes/leads.ts");
+  assert.match(leads, /persistAdminNotification\(tx,/);
+  assert.match(leads, /publishAdminNotification\(result.notification\)/);
 });
 
 test("support evidence is represented in schema and migration", () => {

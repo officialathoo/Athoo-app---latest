@@ -61,3 +61,30 @@ const PUBLIC_OUTAGE_PATHS = new Set(["/categories", "/marketing/banners", "/mark
 export function isPublicFallbackRead(method: string, path: string, authorization: unknown, cookie: unknown): boolean {
   return method === "GET" && !authorization && !cookie && PUBLIC_OUTAGE_PATHS.has(path.replace(/\/$/, ""));
 }
+
+// Fixed-window budget for low-volume public write forms. Expired entries are
+// removed from the oldest end; a full table never grants an attacker new quota.
+export function createLocalFixedWindows(capacity: number, windowMs: number, maxKeys: number, now = () => performance.now()) {
+  const entries = new Map<string, { hits: number; expires: number }>();
+  return {
+    consume(key: string) {
+      const time = now();
+      let entry = entries.get(key);
+      if (entry && entry.expires <= time) { entries.delete(key); entry = undefined; }
+      if (!entry) {
+        for (const [id, state] of entries) {
+          if (state.expires > time) break;
+          entries.delete(id);
+          if (entries.size < maxKeys) break;
+        }
+        if (entries.size >= maxKeys) return { totalHits: capacity + 1, retryAfterMs: Math.max(1, Math.ceil(entries.values().next().value!.expires - time)) };
+        entry = { hits: 0, expires: time + windowMs };
+        entries.set(key, entry);
+      }
+      entry.hits = Math.min(capacity + 1, entry.hits + 1);
+      return { totalHits: entry.hits, retryAfterMs: Math.max(1, Math.ceil(entry.expires - time)) };
+    },
+    reset: (key: string) => { entries.delete(key); },
+    size: () => entries.size,
+  };
+}

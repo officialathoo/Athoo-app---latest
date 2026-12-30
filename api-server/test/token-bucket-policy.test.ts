@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createLocalTokenBuckets, privateQuotaKey, isPublicFallbackRead, REDIS_TOKEN_BUCKET_LUA } from "../src/lib/tokenBucket.ts";
+import { createLocalTokenBuckets, createLocalFixedWindows, privateQuotaKey, isPublicFallbackRead, REDIS_TOKEN_BUCKET_LUA } from "../src/lib/tokenBucket.ts";
 
 test("outage budget permits only bounded bursts and refills deterministically", () => {
   let clock = 0;
@@ -53,4 +53,24 @@ test("local primary buckets preserve active quotas and re-use only expired capac
   assert.equal(limiter.size(), 3);
   limiter.reset("a");
   assert.equal(limiter.size(), 2);
+});
+
+test("public form fixed windows cap memory without resetting active IP quotas", () => {
+  let clock = 0;
+  const limiter = createLocalFixedWindows(5, 600000, 3, () => clock);
+  for (let i = 1; i <= 5; i++) assert.equal(limiter.consume("a").totalHits, i);
+  assert.equal(limiter.consume("a").totalHits, 6);
+  clock = 1;
+  assert.equal(limiter.consume("b").totalHits, 1);
+  clock = 2;
+  assert.equal(limiter.consume("c").totalHits, 1);
+  for (let i=0; i<10000; i++) assert.equal(limiter.consume("attacker-"+i).totalHits, 6);
+  assert.equal(limiter.size(), 3);
+  clock = 599999;
+  assert.equal(limiter.consume("a").totalHits, 6);
+  assert.equal(limiter.consume("d").retryAfterMs, 1);
+  clock = 600000;
+  assert.equal(limiter.consume("d").totalHits, 1);
+  assert.equal(limiter.consume("b").totalHits, 2);
+  assert.equal(limiter.size(), 3);
 });

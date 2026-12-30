@@ -2,7 +2,7 @@ import { createHmac, createHash } from "node:crypto";
 import { createClient } from "@redis/client";
 import expressRateLimit, { ipKeyGenerator, type Options, type Store } from "express-rate-limit";
 import type { RequestHandler } from "express";
-import { REDIS_TOKEN_BUCKET_LUA, privateQuotaKey, createLocalTokenBuckets, isPublicFallbackRead } from "./tokenBucket";
+import { REDIS_TOKEN_BUCKET_LUA, privateQuotaKey, createLocalTokenBuckets, createLocalFixedWindows, isPublicFallbackRead } from "./tokenBucket";
 import { RedisStore, type RedisReply } from "rate-limit-redis";
 import { logger } from "./logger";
 
@@ -166,6 +166,27 @@ class LocalBucketStore implements Store {
   }
 }
 
+// Preserve the leads form's five-per-ten-minute contract with bounded local
+// state; when Redis is configured the existing private shared store is used.
+class LocalFixedWindowStore implements Store {
+  readonly localKeys = true;
+  readonly prefix: string;
+  private readonly windows: ReturnType<typeof createLocalFixedWindows>;
+  private readonly key: string;
+  constructor(private readonly scope: string, capacity: number, windowMs: number) {
+    this.prefix = `rl:${namespace}:public-platform:v2:${scope}:`;
+    this.key = process.env.RATE_LIMIT_REDIS_HMAC_KEY?.trim() || process.env.JWT_SECRET || "";
+    if (!this.key) throw new Error("Fixed window requires a quota signing key.");
+    this.windows = createLocalFixedWindows(capacity, windowMs, localMaxKeys);
+  }
+  increment(identity: string) {
+    const result = this.windows.consume(privateQuotaKey(namespace, this.scope, identity, this.key));
+    return { totalHits: result.totalHits, resetTime: new Date(Date.now() + result.retryAfterMs) };
+  }
+  decrement() {}
+  resetKey(identity: string) { this.windows.reset(privateQuotaKey(namespace, this.scope, identity, this.key)); }
+}
+
 export function rateLimit(scope: string, options: Partial<Options>) {
   const useBucket = globalAlgorithm === "token-bucket" && (scope === "api-ip" || scope === "api-token");
   if (useBucket) {
@@ -176,6 +197,14 @@ export function rateLimit(scope: string, options: Partial<Options>) {
     }
     const store = activeRedis ? new AtomicBucketStore(scope, capacity, windowMs!) : new LocalBucketStore(scope, capacity, windowMs!);
     return expressRateLimit({ ...options, store, passOnStoreError: false });
+  }
+  if (!activeRedis && scope === "public-leads") {
+    const capacity = options.limit ?? options.max;
+    const windowMs = options.windowMs;
+    if (typeof capacity !== "number" || !Number.isSafeInteger(capacity) || capacity < 1 || !Number.isSafeInteger(windowMs) || windowMs! < 1 || options.skipFailedRequests || options.skipSuccessfulRequests) {
+      throw new Error("Public leads requires a static positive budget and window.");
+    }
+    return expressRateLimit({ ...options, store: new LocalFixedWindowStore(scope, capacity, windowMs!), passOnStoreError: false });
   }
   if (!activeRedis) return expressRateLimit(options);
   const store = new PrivateRedisStore({

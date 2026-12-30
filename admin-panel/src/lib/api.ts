@@ -429,9 +429,17 @@ export async function createPurposeToken(purpose: "realtime" | "object-read"): P
 // Binary exports use the same session/device checks and bounded refresh as JSON.
 export async function downloadAdminExport(type: string, from: string, to: string): Promise<Blob> {
   if (!["users", "providers", "bookings", "finance", "support"].includes(type)) throw new Error("Invalid export type");
+  return downloadAdminCsv(`/api/admin/export/${type}?${new URLSearchParams({ from, to })}`);
+}
+
+export function downloadAdminLeadsExport(params: { type: string; status: string; search: string; from: string; to: string }): Promise<Blob> {
+  return downloadAdminCsv(`/api/admin/leads/export?${new URLSearchParams(params)}`);
+}
+
+async function downloadAdminCsv(path: string): Promise<Blob> {
   const generation = sessionGeneration;
   const token = getToken();
-  const url = `${getApiBase()}/api/admin/export/${type}?${new URLSearchParams({ from, to })}`;
+  const url = `${getApiBase()}${path}`;
   const request = (accessToken: string) => fetchWithTimeout(url, { headers: {
     Authorization: `Bearer ${accessToken}`, "X-Athoo-Device-Id": getAdminDeviceId(),
   } }, 30_000);

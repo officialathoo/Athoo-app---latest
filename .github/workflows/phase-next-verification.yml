@@ -56,7 +56,7 @@ jobs:
       - name: Low-volume, read-only production baseline
         env:
           BASELINE_API: https://athoo-api.onrender.com
-          EXPECTED_LIVE_COMMIT: b7fe41b4b274ef3474eb6a7cb01f6d418422e0e4
+          EXPECTED_LIVE_COMMIT: 2df1adefe569e449038eb4b3baf6fe8b97c9173a
         run: |
           node --input-type=module <<'JS'
           const origin = process.env.BASELINE_API;
@@ -147,7 +147,7 @@ jobs:
         working-directory: api-server
         run: |
           set -euo pipefail
-          for fixture in queue-lease-runtime session-join-runtime saved-address-concurrency-runtime financial-integrity-runtime admin-live-repair-runtime admin-analytics-runtime auth-privacy-runtime object-authorization-runtime upload-pause-runtime registration-integrity-runtime provider-approval-runtime; do
+          for fixture in queue-lease-runtime session-join-runtime saved-address-concurrency-runtime financial-integrity-runtime admin-live-repair-runtime admin-analytics-runtime auth-privacy-runtime object-authorization-runtime upload-pause-runtime registration-integrity-runtime provider-approval-runtime leads-runtime; do
             output=$(mktemp --suffix=.cjs "$PWD/.phase-runtime-XXXXXX")
             trap 'rm -f "$output"' EXIT
             # The admin router includes invoice QR code loading via createRequire(import.meta.url).
@@ -156,8 +156,8 @@ jobs:
               --define:import.meta.url=__athooFixtureUrl \
               --banner:js="const __athooFixtureUrl = require('node:url').pathToFileURL(__filename).href;" \
               --outfile="$output"
-            if [[ "$fixture" == "provider-approval-runtime" ]]; then
-              PUSH_PROVIDER=disabled timeout 120s node --test "$output"
+            if [[ "$fixture" == "provider-approval-runtime" || "$fixture" == "leads-runtime" ]]; then
+              PUSH_PROVIDER=disabled EMAIL_PROVIDER=disabled timeout 120s node --test "$output"
             else
               timeout 120s node --test "$output"
             fi
