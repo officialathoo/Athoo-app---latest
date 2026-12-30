@@ -55,7 +55,8 @@ export default function EditProfileScreen() {
   const loadApprovalStatus = useCallback(async (
     mode: "initial" | "refresh" | "event" | "recovery" = "initial"
   ) => {
-    if (approvalRequestInFlightRef.current || (mode === "event" && saveGate.isActive())) return;
+    if (approvalRequestInFlightRef.current) return;
+    if (mode === "event" && saveGate.isActive()) return;
 
     approvalRequestInFlightRef.current = true;
     if (mode !== "event") {

@@ -23,7 +23,7 @@ test("real provider approval races preserve all services, one pending rate, priv
     services: role === "provider" ? ["approval-existing"] : [], ratePerHour: 600,
     adminRole: role === "admin" ? "custom" : null, adminPermissions: perms,
     password: "SYNTHETIC_PASSWORD_CANARY", email: "synthetic-approval-"+n+"@example.invalid",
-    expoPushToken: "SYNTHETIC_PUSH_CANARY", adminNotes: "SYNTHETIC_STAFF_NOTE", adminTotpLastStep: 9,
+    expoPushToken: "SYNTHETIC_PUSH_CANARY_"+n, adminNotes: "SYNTHETIC_STAFF_NOTE", adminTotpLastStep: 9,
   });
   const [provider, other, customer, reader, admin] = [identity(1,"provider"),identity(2,"provider"),identity(3,"customer"),
     identity(4,"admin",["providers.read"]),identity(5,"admin",["providers.read","providers.write"])];

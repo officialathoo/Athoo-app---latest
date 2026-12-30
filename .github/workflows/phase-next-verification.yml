@@ -156,7 +156,11 @@ jobs:
               --define:import.meta.url=__athooFixtureUrl \
               --banner:js="const __athooFixtureUrl = require('node:url').pathToFileURL(__filename).href;" \
               --outfile="$output"
-            timeout 120s node --test "$output"
+            if [[ "$fixture" == "provider-approval-runtime" ]]; then
+              PUSH_PROVIDER=disabled timeout 120s node --test "$output"
+            else
+              timeout 120s node --test "$output"
+            fi
             rm -f "$output"
             trap - EXIT
           done
