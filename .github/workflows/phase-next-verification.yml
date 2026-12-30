@@ -56,7 +56,7 @@ jobs:
       - name: Low-volume, read-only production baseline
         env:
           BASELINE_API: https://athoo-api.onrender.com
-          EXPECTED_LIVE_COMMIT: af616b194cd5c4d3ff1ac94e6c5a3e2b0d0bc784
+          EXPECTED_LIVE_COMMIT: ba56f88bb1bf12d1bd8efac02c8cf40282d1b325
         run: |
           node --input-type=module <<'JS'
           const origin = process.env.BASELINE_API;

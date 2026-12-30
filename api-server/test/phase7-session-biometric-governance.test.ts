@@ -74,7 +74,7 @@ test("revoked sessions are disconnected from active event and call sockets", () 
   assert.match(registry, /ws\.close\(4401/);
   assert.match(ws, /startSessionHeartbeat/);
   assert.match(ws, /registerSessionConnection/);
-  assert.match(realtime, /event\.code === 4401/);
+  assert.match(read("athoo-app/services/realtimeLifecycle.ts"), /event\.code === 4401/);
   assert.match(realtime, /_unauthorizedHandler\?\.\(\)/);
 });
 

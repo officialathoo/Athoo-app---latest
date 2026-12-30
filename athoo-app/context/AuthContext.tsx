@@ -314,12 +314,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       realtime.start();
       void notificationService.syncPushToken(api.baseUrl, token);
     })();
-    return () => { mounted = false; };
+    return () => { mounted = false; realtime.stop(); };
   }, [requiresBiometric, user?.id, user?.commissionRestricted]);
-
-  useEffect(() => {
-    return () => { realtime.stop(); };
-  }, []);
 
   const refreshUser = useCallback(async (): Promise<boolean> => {
     // Returning false also prevents this foreground cycle from treating a dead

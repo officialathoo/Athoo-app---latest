@@ -1,43 +1,20 @@
 import { useRef, useCallback } from "react";
 import { router } from "expo-router";
+import { createNavigationThrottle } from "@/services/navigationThrottle";
 
-const NAVIGATION_DEBOUNCE_MS = 300;
-const lastNavigationRef = new Map<string, number>();
+const navigationThrottle = createNavigationThrottle();
 
 export function useNavigationGuard() {
-  const pendingNavigationRef = useRef<string | null>(null);
-
   const navigate = useCallback(
     (href: string | object, options?: { replace?: boolean }) => {
       const key = typeof href === "string" ? href : JSON.stringify(href);
-      const now = Date.now();
-      const lastTime = lastNavigationRef.get(key) || 0;
-
-      if (now - lastTime < NAVIGATION_DEBOUNCE_MS) {
-        return false;
+      if (!navigationThrottle.allow(key)) return false;
+      if (options?.replace) {
+        router.replace(href as never);
+      } else {
+        router.push(href as never);
       }
-
-      if (pendingNavigationRef.current === key) {
-        return false;
-      }
-
-      pendingNavigationRef.current = key;
-      lastNavigationRef.set(key, now);
-
-      try {
-        if (options?.replace) {
-          router.replace(href as never);
-        } else {
-          router.push(href as never);
-        }
-        return true;
-      } finally {
-        setTimeout(() => {
-          if (pendingNavigationRef.current === key) {
-            pendingNavigationRef.current = null;
-          }
-        }, NAVIGATION_DEBOUNCE_MS);
-      }
+      return true;
     },
     []
   );

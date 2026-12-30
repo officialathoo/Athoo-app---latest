@@ -1,5 +1,6 @@
 import { verifyFinancialRetryReceipt } from "@/services/financialRetryReceipt";
-import { fetchTextWithinDeadline, readRetryDelayMs } from "@/services/requestDeadline";
+import { fetchTextWithinDeadline, readRetryDelayMs, throwIfRequestCancelled, waitForRequest, abortableRetryDelay } from "@/services/requestDeadline";
+import { createRealtimeLifecycle } from "@/services/realtimeLifecycle";
 import { createObjectReadGrantCache } from "@/services/objectReadGrant";
 import { recordBookingServerTime } from "@/services/bookingClock";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -161,10 +162,6 @@ function buildEventsUrl(token: string): string {
   return url.toString();
 }
 
-function delay(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function isRetryableNetworkError(error: unknown): boolean {
   const message = String((error as any)?.message || error || "").toLowerCase();
   return (
@@ -239,7 +236,8 @@ async function request<T = any>(path: string, options: RequestOptions = {}): Pro
     ...rest
   } = options;
 
-  const deviceId = await getDeviceId();
+  throwIfRequestCancelled(rest.signal);
+  const deviceId = await waitForRequest(getDeviceId(), rest.signal);
   const finalHeaders: Record<string, string> = {
     Accept: "application/json",
     "X-Athoo-Device-Id": deviceId,
@@ -251,7 +249,7 @@ async function request<T = any>(path: string, options: RequestOptions = {}): Pro
   }
 
   if (auth) {
-    const token = await getToken();
+    const token = await waitForRequest(getToken(), rest.signal);
     if (token) {
       finalHeaders.Authorization = `Bearer ${token}`;
     }
@@ -266,6 +264,7 @@ async function request<T = any>(path: string, options: RequestOptions = {}): Pro
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
+      throwIfRequestCancelled(rest.signal);
       const response = await fetchTextWithinDeadline(
         url,
         {
@@ -277,6 +276,7 @@ async function request<T = any>(path: string, options: RequestOptions = {}): Pro
         timeoutMs
       );
 
+      throwIfRequestCancelled(rest.signal);
       const raw = response.text;
       let data: any = {};
 
@@ -291,7 +291,8 @@ async function request<T = any>(path: string, options: RequestOptions = {}): Pro
         // Unauthenticated endpoints returning 401 (e.g. wrong credentials) must
         // NOT force the current user out.
         if (response.status === 401 && auth && !refreshedAfterUnauthorized) {
-          const refreshResult = await refreshAccessTokenOnce();
+          const refreshResult = await waitForRequest(refreshAccessTokenOnce(), rest.signal);
+          throwIfRequestCancelled(rest.signal);
           if (refreshResult.status === "renewed" && refreshResult.token) {
             finalHeaders.Authorization = `Bearer ${refreshResult.token}`;
             refreshedAfterUnauthorized = true;
@@ -333,7 +334,7 @@ async function request<T = any>(path: string, options: RequestOptions = {}): Pro
         break;
       }
 
-      await delay(readRetryDelayMs());
+      await abortableRetryDelay(readRetryDelayMs(), rest.signal);
     }
   }
 
@@ -371,9 +372,9 @@ export function warmSignInConnection(): void {
 }
 
 export const api = {
-  async createPurposeToken(purpose: "realtime" | "object-read") {
+  async createPurposeToken(purpose: "realtime" | "object-read", signal?: AbortSignal) {
     const load = () => request<{ token: string; expiresInSeconds: number }>(
-      "/api/auth/purpose-token", { method: "POST", auth: true, body: { purpose } },
+      "/api/auth/purpose-token", { method: "POST", auth: true, body: { purpose }, ...(purpose === "realtime" ? { signal } : {}) },
     );
     return purpose === "object-read" ? objectReadGrantCache.read(load) : load();
   },
@@ -2033,134 +2034,26 @@ export type RealtimeEventName =
 type RealtimeMessage = { type: RealtimeEventName | string; payload: any };
 type Listener = (msg: RealtimeMessage) => void;
 
-let realtimeSocket: WebSocket | null = null;
-let realtimeReconnectTimer: ReturnType<typeof setTimeout> | null = null;
-let realtimeShouldReconnect = false;
-let realtimeReconnectAttempts = 0;
-const REALTIME_MAX_BACKOFF_MS = 30_000; // cap at 30s
 const realtimeListeners = new Set<Listener>();
-// Chat room the user currently has on screen. Re-announced on every successful
-// (re)connect so the server can suppress native push for the visible chat.
-let realtimeViewingChatId: string | null = null;
-
-function announceViewingChat(ws: WebSocket): void {
-  try {
-    ws.send(JSON.stringify(
-      realtimeViewingChatId
-        ? { type: "chat:view", payload: { chatId: realtimeViewingChatId } }
-        : { type: "chat:view-end" },
-    ));
-  } catch {}
-}
-
-function realtimeBackoffMs(): number {
-  // Exponential backoff: 1s, 2s, 4s, 8s, 16s, 30s (capped)
-  return Math.min(1000 * Math.pow(2, realtimeReconnectAttempts), REALTIME_MAX_BACKOFF_MS);
-}
-
-async function openRealtimeSocket(): Promise<void> {
-  const accessToken = await getToken();
-  if (!accessToken) return;
-  try {
-    const { token } = await api.createPurposeToken("realtime");
-    const ws = new WebSocket(buildEventsUrl(token));
-    realtimeSocket = ws;
-    ws.onopen = () => {
-      // Reset backoff on successful connection
-      realtimeReconnectAttempts = 0;
-      announceViewingChat(ws);
-    };
-    ws.onmessage = (evt: MessageEvent) => {
-      try {
-        const data = typeof evt.data === "string" ? evt.data : "";
-        if (!data) return;
-        const raw = JSON.parse(data) as any;
-        // Backend eventBus sends { event, payload, ts } while older app code
-        // listened for { type, payload }. Normalize here so every existing
-        // screen/context receives realtime events reliably. This fixes provider
-        // broadcast alerts not opening when the websocket is connected.
-        const parsed: RealtimeMessage = {
-          type: raw?.type || raw?.event,
-          payload: raw?.payload,
-        };
-        if (!parsed || !parsed.type) return;
-        // React Native WebSocket implementations do not always preserve custom
-        // close codes. The server sends auth:error before closing, so react to
-        // that event immediately to guarantee replaced devices are logged out.
-        if (parsed.type === "auth:error") {
-          const reason = String(parsed.payload?.reason || "").toLowerCase();
-          if (reason.includes("session") || reason.includes("auth") || reason.includes("token")) {
-            realtimeShouldReconnect = false;
-            _unauthorizedHandler?.();
-            try { ws.close(); } catch {}
-            return;
-          }
-        }
-        realtimeListeners.forEach((fn) => {
-          try { fn(parsed); } catch {}
-        });
-      } catch {}
-    };
-    ws.onclose = (event) => {
-      realtimeSocket = null;
-      if (event.code === 4401) {
-        realtimeShouldReconnect = false;
-        if (realtimeReconnectTimer) {
-          clearTimeout(realtimeReconnectTimer);
-          realtimeReconnectTimer = null;
-        }
-        _unauthorizedHandler?.();
-        return;
-      }
-      if (realtimeShouldReconnect) {
-        realtimeReconnectAttempts++;
-        const delay = realtimeBackoffMs();
-        if (realtimeReconnectTimer) clearTimeout(realtimeReconnectTimer);
-        realtimeReconnectTimer = setTimeout(() => { openRealtimeSocket(); }, delay);
-      }
-    };
-    ws.onerror = () => { try { ws.close(); } catch {} };
-  } catch {
-    if (realtimeShouldReconnect) {
-      realtimeReconnectAttempts++;
-      const delay = realtimeBackoffMs();
-      if (realtimeReconnectTimer) clearTimeout(realtimeReconnectTimer);
-      realtimeReconnectTimer = setTimeout(() => { openRealtimeSocket(); }, delay);
-    }
-  }
-}
+const realtimeLifecycle = createRealtimeLifecycle({
+  async getTicket(signal) {
+    if (!await waitForRequest(getToken(), signal)) return null;
+    throwIfRequestCancelled(signal);
+    const { token } = await api.createPurposeToken("realtime", signal);
+    return token;
+  },
+  openSocket: token => new WebSocket(buildEventsUrl(token)),
+  onUnauthorized: () => _unauthorizedHandler?.(),
+  onMessage: parsed => {
+    realtimeListeners.forEach(fn => { try { fn(parsed); } catch {} });
+  },
+});
 
 export const realtime = {
-  start() {
-    realtimeShouldReconnect = true;
-    realtimeReconnectAttempts = 0;
-    if (!realtimeSocket) openRealtimeSocket();
-  },
-  stop() {
-    realtimeShouldReconnect = false;
-    if (realtimeReconnectTimer) {
-      clearTimeout(realtimeReconnectTimer);
-      realtimeReconnectTimer = null;
-    }
-    if (realtimeSocket) {
-      try { realtimeSocket.close(); } catch {}
-      realtimeSocket = null;
-    }
-  },
+  ...realtimeLifecycle,
   on(listener: Listener): () => void {
     realtimeListeners.add(listener);
     return () => { realtimeListeners.delete(listener); };
-  },
-  isOpen(): boolean {
-    return !!realtimeSocket && realtimeSocket.readyState === 1;
-  },
-  setViewingChat(chatId: string | null): void {
-    const normalized = typeof chatId === "string" && chatId.trim() ? chatId.trim().slice(0, 120) : null;
-    if (normalized === realtimeViewingChatId) return;
-    realtimeViewingChatId = normalized;
-    if (realtimeSocket && realtimeSocket.readyState === 1) {
-      announceViewingChat(realtimeSocket);
-    }
   },
 };
 
