@@ -1,8 +1,16 @@
 import { Alert, Platform } from "react-native";
 import * as ImagePicker from "expo-image-picker";
+import { normalizePickedMedia, UNREADABLE_MEDIA_MESSAGE } from "./pickedMedia";
 import { ensureCameraPermission as ensureCameraPermissionCore, ensurePhotoLibraryPermission, openAppSettings } from "../lib/permissions";
 
 type PickOptions = ImagePicker.ImagePickerOptions;
+
+export function checkedPickerResult(result: unknown): ImagePicker.ImagePickerResult {
+  const normalized = normalizePickedMedia(result);
+  if (normalized) return normalized as ImagePicker.ImagePickerResult;
+  Alert.alert("File unavailable", UNREADABLE_MEDIA_MESSAGE);
+  return { canceled: true, assets: null };
+}
 
 function permissionSettingsAlert(title: string, message: string) {
   Alert.alert(title, message, [
@@ -94,7 +102,7 @@ export async function pickFromGallery(options: PickOptions): Promise<ImagePicker
   let lastError: unknown = null;
   for (const attempt of normalizeMediaTypesForPicker(options)) {
     try {
-      return await ImagePicker.launchImageLibraryAsync(attempt as any);
+      return checkedPickerResult(await ImagePicker.launchImageLibraryAsync(attempt as any));
     } catch (error) {
       lastError = error;
     }
@@ -119,7 +127,7 @@ export async function pickFromCamera(options: PickOptions): Promise<ImagePicker.
   }
   for (const attempt of normalizeMediaTypesForPicker(options)) {
     try {
-      return await ImagePicker.launchCameraAsync(attempt as any);
+      return checkedPickerResult(await ImagePicker.launchCameraAsync(attempt as any));
     } catch {}
   }
   pickerFailedAlert("camera");

@@ -2,6 +2,7 @@ import { Icon } from "@/components/ui/Icon";
 import { ServiceMultiSelect } from "@/components/auth/ServiceMultiSelect";
 import { brandConfig } from "@/config/brand";
 import * as ImagePicker from "expo-image-picker";
+import { checkedPickerResult } from "@/utils/mediaPicker";
 import { LinearGradient } from "expo-linear-gradient";
 import { router, useLocalSearchParams } from "expo-router";
 import React, { useMemo, useState } from "react";
@@ -233,11 +234,11 @@ export default function ProviderRegisterScreen() {
         return;
       }
       await new Promise<void>((resolve) => setTimeout(resolve, 200));
-      const result = await ImagePicker.launchCameraAsync({
+      const result = checkedPickerResult(await ImagePicker.launchCameraAsync({
         mediaTypes: isVideo ? ("videos" as const) : ("images" as const),
         quality: 0.85,
         ...(isVideo ? { videoMaxDuration: 30 } : { allowsEditing: false }),
-      });
+      }));
       if (!result.canceled && result.assets?.[0]) {
         setDocFiles(prev => ({ ...prev, [doc.id]: result.assets[0].uri }));
         setUploadedDocs(prev => prev.includes(doc.id) ? prev : [...prev, doc.id]);
@@ -259,11 +260,11 @@ export default function ProviderRegisterScreen() {
         return;
       }
       await new Promise<void>((resolve) => setTimeout(resolve, 200));
-      const result = await ImagePicker.launchImageLibraryAsync({
+      const result = checkedPickerResult(await ImagePicker.launchImageLibraryAsync({
         mediaTypes: isVideo ? ("videos" as const) : ("images" as const),
         quality: 0.85,
         ...(isVideo ? { videoMaxDuration: 30 } : { allowsEditing: false }),
-      });
+      }));
       if (!result.canceled && result.assets?.[0]) {
         setDocFiles(prev => ({ ...prev, [doc.id]: result.assets[0].uri }));
         setUploadedDocs(prev => prev.includes(doc.id) ? prev : [...prev, doc.id]);

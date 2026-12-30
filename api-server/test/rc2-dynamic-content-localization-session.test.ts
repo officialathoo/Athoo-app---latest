@@ -39,10 +39,10 @@ test("profile menus consume runtime translations", () => {
 test("logout clears local state before bounded server cleanup and root navigation", () => {
   const auth = read("athoo-app/context/AuthContext.tsx");
   const layout = read("athoo-app/app/_layout.tsx");
-  const localClear = auth.indexOf("setUser(null)");
+  const localClear = auth.indexOf("setScopedUser(clearedScope, null)");
   const networkCleanup = auth.indexOf("/api/auth/logout");
   assert.ok(localClear >= 0 && networkCleanup > localClear);
-  assert.match(auth, /setTimeout\(\(\) => controller\.abort\(\), 4000\)/);
+  assert.match(auth, /fetchTextWithinDeadline\([\s\S]*?\}, 4000\)\.catch/);
   assert.doesNotMatch(auth, /router\.replace/);
   assert.match(layout, /function SessionRouteGuard/);
 });

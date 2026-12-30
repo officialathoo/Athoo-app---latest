@@ -309,7 +309,7 @@ export default function BookServiceScreen() {
 
       setLocationMeta(null);
       setAddress("");
-      const details = await resolveLocationAddress(coords.latitude, coords.longitude, operation.signal);
+      const details = await resolveLocationAddress(coords.latitude, coords.longitude, operation.signal, true, true);
       if (!operation.isCurrent()) return;
       const meta = locationMetaFromDetails(details, "current", result.location.accuracy);
       setAddress(details.label);

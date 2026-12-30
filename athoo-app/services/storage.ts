@@ -18,6 +18,7 @@ import { Image, Platform, type ImageStyle, type StyleProp } from "react-native";
 import * as FileSystem from "expo-file-system/legacy";
 import { api, getToken } from "@/services/api";
 import { getDeviceId } from "@/services/deviceIdentity";
+import { localMediaUri, UNREADABLE_MEDIA_MESSAGE } from "@/utils/pickedMedia";
 import { normalizeStoredMediaPath } from "./storedMediaPath";
 import { optimizeCloudinaryThumbnail } from "@/utils/thumbnailUrl";
 
@@ -116,19 +117,21 @@ function normalizeUploadMetadata(filename: string, contentType: string): { filen
   return { filename: `${withoutExtension}${expectedExtension}`, contentType: normalizedType };
 }
 
+let uploadFileSequence = 0;
 async function prepareLocalUploadUri(uri: string, filename: string): Promise<{ uri: string; temporary: boolean }> {
-  const raw = String(uri || "").trim();
-  if (!raw) throw new Error("The selected file has no readable location. Please select it again.");
+  const raw = localMediaUri(uri);
+  if (!raw) throw new Error(UNREADABLE_MEDIA_MESSAGE);
   if (raw.startsWith("file://") || Platform.OS === "web") return { uri: raw, temporary: false };
 
   const cacheRoot = FileSystem.cacheDirectory;
   if (!cacheRoot) return { uri: raw, temporary: false };
   const safeName = String(filename || "upload").replace(/[^a-zA-Z0-9._-]/g, "-");
-  const target = `${cacheRoot}athoo-upload-${Date.now()}-${safeName}`;
+  const target = `${cacheRoot}athoo-upload-${Date.now()}-${++uploadFileSequence}-${safeName}`;
   try {
     await FileSystem.copyAsync({ from: raw, to: target });
     return { uri: target, temporary: true };
   } catch {
+    await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => undefined);
     // Some Android providers expose content:// URIs that fetch() can read even
     // when FileSystem.copyAsync cannot. Keep the original URI for the fallback.
     return { uri: raw, temporary: false };
@@ -144,7 +147,7 @@ async function resolveFileSize(uri: string): Promise<number> {
     const blob = await (await fetch(uri)).blob();
     if (blob.size > 0) return blob.size;
   } catch {}
-  throw new Error("The selected file could not be read. Please select it again.");
+  throw new Error(UNREADABLE_MEDIA_MESSAGE);
 }
 
 

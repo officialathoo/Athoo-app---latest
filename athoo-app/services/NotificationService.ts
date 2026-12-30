@@ -61,6 +61,8 @@ class NotificationService {
   private lastSyncedAt = 0;
   private tokenSyncPromise: Promise<void> | null = null;
   private tokenSyncSessionKey: string | null = null;
+  private tokenSyncGeneration = 0;
+  private tokenSyncController: AbortController | null = null;
   private blockedAlertShown = false;
   private fallbackScheduleByNotificationId = new Map<string, string>();
 
@@ -169,6 +171,11 @@ class NotificationService {
   }
 
   resetSyncedToken(): void {
+    this.tokenSyncGeneration++;
+    this.tokenSyncController?.abort();
+    this.tokenSyncController = null;
+    this.tokenSyncPromise = null;
+    this.tokenSyncSessionKey = null;
     this.syncedSessionKey = null;
     this.lastSyncedAt = 0;
   }
@@ -228,23 +235,28 @@ class NotificationService {
     if (!apiBaseUrl || !authToken) return;
     const baseUrl = normalizeApiBaseUrl(apiBaseUrl);
     const syncSessionKey = `${baseUrl}\u0000${authToken}`;
+    const generation = this.tokenSyncGeneration;
+    const current = () => generation === this.tokenSyncGeneration;
     if (!options.force && this.syncedSessionKey === syncSessionKey &&
         Date.now() - this.lastSyncedAt < PUSH_TOKEN_FAST_PATH_MS) return;
     if (this.tokenSyncPromise) {
       if (this.tokenSyncSessionKey === syncSessionKey) return this.tokenSyncPromise;
       await this.tokenSyncPromise;
+      if (!current()) return;
       return this.syncPushToken(apiBaseUrl, authToken, options);
     }
 
     this.tokenSyncSessionKey = syncSessionKey;
     const syncTask = (async () => {
       const expoPushToken = await this.getExpoPushToken();
-      if (!expoPushToken) return;
+      if (!expoPushToken || !current()) return;
       const controller = new AbortController();
+      this.tokenSyncController = controller;
       const timeout = setTimeout(() => controller.abort(), 10_000);
 
       try {
         const deviceId = await getDeviceId();
+        if (!current()) return;
         const response = await fetch(`${baseUrl}/api/auth/push-token`, {
           method: "PATCH",
           signal: controller.signal,
@@ -256,6 +268,7 @@ class NotificationService {
           body: JSON.stringify({ expoPushToken, platform: Platform.OS }),
         });
         if (!response.ok) throw new Error(`Push token sync failed (${response.status})`);
+        if (!current()) return;
         this.syncedSessionKey = syncSessionKey;
         this.lastSyncedAt = Date.now();
       } catch (error) {
@@ -264,8 +277,10 @@ class NotificationService {
         clearTimeout(timeout);
       }
     })().finally(() => {
+      if (!current()) return;
       this.tokenSyncPromise = null;
       this.tokenSyncSessionKey = null;
+      this.tokenSyncController = null;
     });
 
     this.tokenSyncPromise = syncTask;

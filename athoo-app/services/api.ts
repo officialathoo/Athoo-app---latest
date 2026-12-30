@@ -1,10 +1,11 @@
 import { verifyFinancialRetryReceipt } from "@/services/financialRetryReceipt";
 import { fetchTextWithinDeadline, readRetryDelayMs, throwIfRequestCancelled, waitForRequest, abortableRetryDelay } from "@/services/requestDeadline";
+import { createSessionCredentials, sessionChangedError } from "@/services/sessionCredentials";
 import { createRealtimeLifecycle } from "@/services/realtimeLifecycle";
 import { createObjectReadGrantCache } from "@/services/objectReadGrant";
 import { recordBookingServerTime } from "@/services/bookingClock";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { getSecureItem, removeSecureItem, setSecureItem } from "@/services/secureSessionStorage";
+import { getSecureItem, removeSessionCredential, setSecureItem } from "@/services/secureSessionStorage";
 import { getDeviceId } from "@/services/deviceIdentity";
 import Constants from "expo-constants";
 import { Platform } from "react-native";
@@ -38,19 +39,7 @@ const API_BASE_URL =
   browserOriginIfAvailable() ||
   DEFAULT_API_BASE_URL;
 
-const TOKEN_KEY = "athoo_token";
 const REMEMBER_KEY = "athoo_remember_me";
-const REFRESH_TOKEN_KEY = "athoo_refresh_token";
-
-const POSSIBLE_TOKEN_KEYS = [
-  "token",
-  "authToken",
-  "accessToken",
-  "jwt",
-  "sessionToken",
-  "athoo_token",
-  "athoo_auth_token",
-];
 
 const DEFAULT_TIMEOUT_MS = 20000;
 let lastSignInWarmup = 0;
@@ -69,72 +58,29 @@ type RequestOptions = Omit<RequestInit, "body"> & {
   timeoutMs?: number;
 };
 
-// In-memory token cache so repeated reads (e.g. avatar lists rendering many
-// PrivateImage components) don't hit AsyncStorage on every render.
-let _cachedToken: string | null = null;
-let _cachedRefreshToken: string | null = null;
-let _refreshPromise: Promise<SessionRefreshResult> | null = null;
+// The credential owner serializes native reads/migrations and writes, and
+// fences old requests and refresh operations across session boundaries.
 const objectReadGrantCache = createObjectReadGrantCache();
+const credentials = createSessionCredentials({
+  get: getSecureItem, set: setSecureItem, remove: removeSessionCredential,
+  getRemember: () => AsyncStorage.getItem(REMEMBER_KEY),
+  setRemember: value => AsyncStorage.setItem(REMEMBER_KEY, value ? "true" : "false"),
+  removeRemember: () => AsyncStorage.removeItem(REMEMBER_KEY),
+}, () => objectReadGrantCache.reset());
 
-export async function getToken(): Promise<string | null> {
-  if (_cachedToken) return _cachedToken;
-  for (const key of POSSIBLE_TOKEN_KEYS) {
-    try {
-      const value = await getSecureItem(key);
-      if (value) {
-        _cachedToken = value;
-        return value;
-      }
-    } catch {
-      // ignore
-    }
-  }
-  return null;
-}
-
-export async function setRefreshToken(token: string | null, remember = true): Promise<void> {
-  _cachedRefreshToken = token;
-  if (!token) {
-    await removeSecureItem(REFRESH_TOKEN_KEY);
-    return;
-  }
-  if (remember) await setSecureItem(REFRESH_TOKEN_KEY, token);
-  else await removeSecureItem(REFRESH_TOKEN_KEY);
-}
-
-export async function getRefreshToken(): Promise<string | null> {
-  if (_cachedRefreshToken) return _cachedRefreshToken;
-  const token = await getSecureItem(REFRESH_TOKEN_KEY);
-  _cachedRefreshToken = token;
-  return token;
-}
-
-export async function setToken(token: string, remember = true, sameSession = false): Promise<void> {
-  if (!sameSession) objectReadGrantCache.reset();
-  _cachedToken = token;
-  if (remember) await setSecureItem(TOKEN_KEY, token);
-  else await removeSecureItem(TOKEN_KEY);
-  await AsyncStorage.setItem(REMEMBER_KEY, remember ? "true" : "false");
-}
-
-export async function clearToken(): Promise<void> {
-  objectReadGrantCache.reset();
-  _cachedToken = null;
-  _cachedRefreshToken = null;
-  for (const key of POSSIBLE_TOKEN_KEYS) {
-    try {
-      await removeSecureItem(key);
-    } catch {
-      // ignore
-    }
-  }
-  try {
-    await AsyncStorage.removeItem(REMEMBER_KEY);
-    await removeSecureItem(REFRESH_TOKEN_KEY);
-  } catch {
-    // ignore
-  }
-}
+export const getSessionGeneration = credentials.getGeneration;
+export const isSessionCurrent = credentials.current;
+export const assertSessionCurrent = credentials.assertCurrent;
+export const getToken = credentials.getToken;
+export const getRefreshToken = credentials.getRefreshToken;
+export const replaceSessionCredentials = credentials.replace;
+export const clearToken = credentials.clear;
+export const replaceRoleAccess = credentials.replaceRoleAccess;
+export const rememberCurrentCredentials = credentials.rememberCurrent;
+export const readSessionProfile = credentials.readProfile;
+export const writeSessionProfile = credentials.writeProfile;
+export const clearSessionProfile = credentials.clearProfile;
+export const withSessionStorage = credentials.withSessionStorage;
 
 function buildUrl(path: string, params?: RequestOptions["params"]): string {
   if (!API_BASE_URL) {
@@ -185,44 +131,32 @@ function sessionRefreshUnavailableError(): Error {
   return error;
 }
 
-async function refreshAccessTokenOnce(): Promise<SessionRefreshResult> {
-  if (_refreshPromise) return _refreshPromise;
-  _refreshPromise = (async () => {
+function refreshAccessTokenOnce(scope = getSessionGeneration(), rejectedAccess?: string | null): Promise<SessionRefreshResult> {
+  return credentials.refreshOnce(scope, async refreshToken => {
+    if (!API_BASE_URL) return { status: "unavailable" };
+    const deviceId = await getDeviceId();
+    assertSessionCurrent(scope);
+    const response = await fetchTextWithinDeadline(buildUrl("/api/auth/refresh"), {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json", "X-Athoo-Device-Id": deviceId },
+      body: JSON.stringify({ refreshToken }),
+    }, DEFAULT_TIMEOUT_MS);
+    let data: { token?: string; refreshToken?: string } = {};
     try {
-      const refreshToken = await getRefreshToken();
-      if (!refreshToken) return { status: "missing" };
-      if (!API_BASE_URL) return { status: "unavailable" };
-      const deviceId = await getDeviceId();
-      const response = await fetchTextWithinDeadline(buildUrl("/api/auth/refresh"), {
-        method: "POST",
-        headers: { Accept: "application/json", "Content-Type": "application/json", "X-Athoo-Device-Id": deviceId },
-        body: JSON.stringify({ refreshToken }),
-      }, DEFAULT_TIMEOUT_MS);
-      let data: { token?: string; refreshToken?: string } = {};
-      try {
-        data = JSON.parse(response.text) as { token?: string; refreshToken?: string };
-      } catch {
-        // A malformed upstream response is not proof that the refresh session
-        // was revoked. Preserve credentials and let a later request retry.
-      }
-      const status = classifyRefreshResponse(response.status, Boolean(data.token), Boolean(data.refreshToken));
-      if (status !== "renewed" || !data.token || !data.refreshToken) return { status };
-      const remember = (await AsyncStorage.getItem(REMEMBER_KEY)) !== "false";
-      await setToken(data.token, remember, true);
-      await setRefreshToken(data.refreshToken, remember);
-      return { status: "renewed", token: data.token };
+      data = JSON.parse(response.text) as { token?: string; refreshToken?: string };
     } catch {
-      return { status: "unavailable" };
-    } finally {
-      _refreshPromise = null;
+      // Malformed upstream responses are not proof of revocation.
     }
-  })();
-  return _refreshPromise;
+    const status = classifyRefreshResponse(response.status, Boolean(data.token), Boolean(data.refreshToken));
+    if (status !== "renewed") return { status };
+    if (!data.token || !data.refreshToken) return { status: "unavailable" };
+    return { status: "renewed", token: data.token, refreshToken: data.refreshToken };
+  }, rejectedAccess);
 }
 
 /** Restore an access token from the encrypted rotating refresh credential. */
-export async function restoreAccessToken(): Promise<SessionRefreshResult> {
-  return refreshAccessTokenOnce();
+export async function restoreAccessToken(scope = getSessionGeneration()): Promise<SessionRefreshResult> {
+  return refreshAccessTokenOnce(scope);
 }
 
 async function request<T = any>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -236,7 +170,12 @@ async function request<T = any>(path: string, options: RequestOptions = {}): Pro
     ...rest
   } = options;
 
-  throwIfRequestCancelled(rest.signal);
+  const scope = getSessionGeneration();
+  const checkRequest = () => {
+    throwIfRequestCancelled(rest.signal);
+    if (auth) assertSessionCurrent(scope);
+  };
+  checkRequest();
   const deviceId = await waitForRequest(getDeviceId(), rest.signal);
   const finalHeaders: Record<string, string> = {
     Accept: "application/json",
@@ -248,11 +187,12 @@ async function request<T = any>(path: string, options: RequestOptions = {}): Pro
     finalHeaders["Content-Type"] = "application/json";
   }
 
+  let requestToken: string | null = null;
   if (auth) {
-    const token = await waitForRequest(getToken(), rest.signal);
-    if (token) {
-      finalHeaders.Authorization = `Bearer ${token}`;
-    }
+    checkRequest();
+    requestToken = await waitForRequest(getToken(scope), rest.signal);
+    checkRequest();
+    if (requestToken) finalHeaders.Authorization = `Bearer ${requestToken}`;
   }
 
   const url = buildUrl(path, params);
@@ -261,10 +201,12 @@ async function request<T = any>(path: string, options: RequestOptions = {}): Pro
 
   let lastError: unknown = null;
   let refreshedAfterUnauthorized = false;
+  let refreshRejected = false;
+  let expiredThisRequest = false;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      throwIfRequestCancelled(rest.signal);
+      checkRequest();
       const response = await fetchTextWithinDeadline(
         url,
         {
@@ -276,7 +218,7 @@ async function request<T = any>(path: string, options: RequestOptions = {}): Pro
         timeoutMs
       );
 
-      throwIfRequestCancelled(rest.signal);
+      checkRequest();
       const raw = response.text;
       let data: any = {};
 
@@ -291,19 +233,27 @@ async function request<T = any>(path: string, options: RequestOptions = {}): Pro
         // Unauthenticated endpoints returning 401 (e.g. wrong credentials) must
         // NOT force the current user out.
         if (response.status === 401 && auth && !refreshedAfterUnauthorized) {
-          const refreshResult = await waitForRequest(refreshAccessTokenOnce(), rest.signal);
-          throwIfRequestCancelled(rest.signal);
+          const refreshResult = await waitForRequest(refreshAccessTokenOnce(scope, requestToken), rest.signal);
+          checkRequest();
           if (refreshResult.status === "renewed" && refreshResult.token) {
-            finalHeaders.Authorization = `Bearer ${refreshResult.token}`;
+            requestToken = refreshResult.token;
+            finalHeaders.Authorization = `Bearer ${requestToken}`;
             refreshedAfterUnauthorized = true;
             attempt -= 1;
             continue;
           }
+          refreshRejected = refreshResult.status === "rejected";
           if (refreshResult.status === "unavailable") {
             throw sessionRefreshUnavailableError();
           }
         }
-        if (response.status === 401 && auth) {
+        if (response.status === 401 && auth && (requestToken || refreshRejected)) {
+          // A second 401 can also arrive after a concurrent refresh. Do not
+          // expire credentials that were never used by this request.
+          const latest = await waitForRequest(getToken(scope), rest.signal);
+          checkRequest();
+          if (latest && latest !== requestToken) throw sessionChangedError();
+          expiredThisRequest = true;
           _unauthorizedHandler?.();
         }
         const errorValue = typeof data === "object" && data !== null ? data?.error : null;
@@ -325,10 +275,11 @@ async function request<T = any>(path: string, options: RequestOptions = {}): Pro
 
       return data as T;
     } catch (error) {
+      if (!expiredThisRequest) checkRequest();
       lastError = error;
 
       const shouldRetry =
-        attempt < maxAttempts && !rest.signal?.aborted && isRetryableNetworkError(error);
+        attempt < maxAttempts && (!auth || isSessionCurrent(scope)) && !rest.signal?.aborted && isRetryableNetworkError(error);
 
       if (!shouldRetry) {
         break;

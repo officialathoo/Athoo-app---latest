@@ -6,6 +6,7 @@ import { useAuth } from "@/context/AuthContext";
 import { api } from "@/services/api";
 import { uploadPickedImage } from "@/services/storage";
 import * as ImagePicker from "expo-image-picker";
+import { checkedPickerResult } from "@/utils/mediaPicker";
 import { router, useFocusEffect } from "expo-router";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
@@ -207,9 +208,9 @@ export default function VerificationDocumentsScreen() {
     if (permission.status !== "granted") {
       throw new Error(`Please allow ${source === "camera" ? "camera" : "photo library"} access and try again.`);
     }
-    return source === "camera"
+    return checkedPickerResult(await (source === "camera"
       ? ImagePicker.launchCameraAsync({ mediaTypes: "images", quality: 0.85, allowsEditing: false })
-      : ImagePicker.launchImageLibraryAsync({ mediaTypes: "images", quality: 0.85, allowsEditing: false });
+      : ImagePicker.launchImageLibraryAsync({ mediaTypes: "images", quality: 0.85, allowsEditing: false })));
   }, []);
 
   const uploadGate = useRef(false);

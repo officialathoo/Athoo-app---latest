@@ -13,8 +13,10 @@ const push = readFileSync(new URL("../src/lib/push.ts", import.meta.url), "utf8"
 const notifications = readFileSync(new URL("../src/lib/notifications.ts", import.meta.url), "utf8");
 
 test("native session tokens use secure storage with legacy migration", () => {
-  assert.match(api, /getSecureItem\(key\)/);
-  assert.match(api, /setSecureItem\(TOKEN_KEY, token\)/);
+  assert.match(api, /get: getSecureItem, set: setSecureItem, remove: removeSessionCredential/);
+  const credentials = readFileSync(new URL("../../athoo-app/services/sessionCredentials.ts", import.meta.url), "utf8");
+  assert.match(credentials, /storage\.get\(key\)/);
+  assert.match(credentials, /storage\.set\(TOKEN_KEY, token\)/);
   assert.match(secureStorage, /expo-secure-store/);
   assert.match(secureStorage, /One-time migration from older AsyncStorage releases/);
 });
@@ -26,14 +28,14 @@ test("mobile fails visibly when the API URL is missing", () => {
 });
 
 test("logout clears local state immediately and performs bounded remote cleanup", () => {
-  const clearUserIndex = authContext.indexOf("setUser(null)");
+  const clearUserIndex = authContext.indexOf("setScopedUser(clearedScope, null)");
   const remoteCleanupIndex = authContext.indexOf("/api/auth/logout");
   assert.ok(clearUserIndex >= 0 && remoteCleanupIndex >= 0);
   assert.ok(clearUserIndex < remoteCleanupIndex);
   assert.match(authContext, /queryClient\.clear\(\)/);
   assert.match(authContext, /notificationService\.resetSyncedToken\(\)/);
   assert.match(authContext, /\/api\/auth\/logout/);
-  assert.match(authContext, /setTimeout\(\(\) => controller\.abort\(\), 4000\)/);
+  assert.match(authContext, /fetchTextWithinDeadline\([\s\S]*?\}, 4000\)\.catch/);
   assert.doesNotMatch(authContext, /router\.replace/);
   assert.match(layout, /function SessionRouteGuard/);
 });

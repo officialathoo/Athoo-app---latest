@@ -12,8 +12,8 @@ test("biometric preference requires account confirmation and is persisted secure
   assert.match(auth, /biometricEnabled: enabled/);
   assert.doesNotMatch(readRepo("api-server/src/routes/account.ts"), /typeof body\.biometricEnabled/);
   assert.match(context, /configureBiometricLogin/);
-  assert.match(context, /setToken\(token, true\)/);
-  assert.match(context, /setRefreshToken\(refreshToken, true\)/);
+  assert.match(context, /rememberCurrentCredentials\(scope\)/);
+  assert.match(context, /withSessionStorage\(scope, \(\) => enableBiometric/);
   assert.match(biometric, /setSecureItem\(BIOMETRIC_KEY/);
   assert.doesNotMatch(biometric, /from "@react-native-async-storage\/async-storage"/);
 });

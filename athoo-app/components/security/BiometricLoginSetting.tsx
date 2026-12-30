@@ -1,5 +1,6 @@
 import { Icon } from "@/components/ui/Icon";
 import { useAuth } from "@/context/AuthContext";
+import { getSessionGeneration, isSessionCurrent, withSessionStorage } from "@/services/api";
 import { useTheme } from "@/context/ThemeContext";
 import type { AthooTheme } from "@/design/theme";
 import {
@@ -31,6 +32,7 @@ export function BiometricLoginSetting() {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const { user, configureBiometricLogin } = useAuth();
+  const scope = getSessionGeneration();
   const [available, setAvailable] = useState(false);
   const [deviceState, setDeviceState] = useState<DeviceAuthenticationState | null>(null);
   const [enabled, setEnabled] = useState(false);
@@ -51,6 +53,7 @@ export function BiometricLoginSetting() {
       getBiometricPhone(),
       getBiometricRole(),
     ]);
+    if (!isSessionCurrent(scope)) return authenticationState;
     const deviceAvailable = authenticationState.available;
 
     const belongsToCurrentAccount = Boolean(
@@ -68,15 +71,16 @@ export function BiometricLoginSetting() {
     // temporarily returns unavailable while the app resumes. Only remove local
     // state when it belongs to another account or the server preference is off.
     if (localEnabled && !belongsToCurrentAccount) {
-      await disableBiometric().catch(() => undefined);
+      await withSessionStorage(scope, disableBiometric).catch(() => undefined);
     }
 
+    if (!isSessionCurrent(scope)) return authenticationState;
     setDeviceState(authenticationState);
     setAvailable(deviceAvailable);
     setEnabled(active);
     setLabel(authenticationState.label);
     return authenticationState;
-  }, [user?.biometricEnabled, user?.phone, user?.role]);
+  }, [scope, user?.biometricEnabled, user?.phone, user?.role]);
 
   const continueAfterEnrollment = useCallback(() => {
     pendingEnableRef.current = false;
@@ -94,14 +98,14 @@ export function BiometricLoginSetting() {
 
       void (async () => {
         const nextState = await refreshState();
-        if (pendingEnableRef.current && nextState.available) {
+        if (isSessionCurrent(scope) && pendingEnableRef.current && nextState.available) {
           continueAfterEnrollment();
         }
       })();
     });
 
     return () => subscription.remove();
-  }, [continueAfterEnrollment, refreshState]);
+  }, [continueAfterEnrollment, refreshState, scope]);
 
   const showDeviceSetup = () => {
     pendingEnableRef.current = true;

@@ -27,7 +27,7 @@ import { PrivateImage } from "@/services/storage";
 import { isCoordinateAddress } from "@/services/addressDetails";
 import { createLatestOperation } from "@/services/operationGate";
 import { getProviderRouteMetricsBatch, reverseGeocode } from "@/services/maps";
-import { openExternalDirections } from "@/services/externalMaps";
+import { openExternalMap, openExternalDirections } from "@/services/externalMaps";
 import { getFastForegroundLocation } from "@/services/location";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AnimatedCard } from "@/components/ui/AnimatedCard";
@@ -115,6 +115,8 @@ export default function SearchScreen() {
   const [userLng, setUserLng] = useState<number | undefined>(undefined);
   const [liveGpsCoordinate, setLiveGpsCoordinate] = useState<AthooMapCoordinate | null>(null);
   const [locating, setLocating] = useState(false);
+  const lastGpsFixAt = useRef(0);
+  const gpsRequestInFlight = useRef(false);
   const [locationAccuracyMeters, setLocationAccuracyMeters] = useState<number | null>(null);
   const [locationError, setLocationError] = useState("");
   const [loadingProviders, setLoadingProviders] = useState(true);
@@ -199,8 +201,10 @@ export default function SearchScreen() {
   );
 
   const handleLocateMe = async (notifyOnFailure = false) => {
-    if (Platform.OS === "web" || locating) return;
+    if (Platform.OS === "web" || gpsRequestInFlight.current) return;
+    gpsRequestInFlight.current = true;
 
+    const preserveSelection = !notifyOnFailure && !!pickedLocation && pickedLocationSource !== "current";
     const operation = addressOperation.begin();
     setLocating(true);
     setResolvingAddress(false);
@@ -211,7 +215,7 @@ export default function SearchScreen() {
         maxCacheAgeMs: 0,
         requiredAccuracy: 35,
         minimumFreshSamples: 2,
-        maximumAcceptedAccuracy: 80,
+        maximumAcceptedAccuracy: notifyOnFailure || pickAddress === "1" || !!providerId ? 80 : 150,
         freshAccuracy: "navigation",
         preferFresh: true,
         requireFresh: true,
@@ -221,11 +225,12 @@ export default function SearchScreen() {
 
       if (!operation.isCurrent()) return;
       if (!result.location) {
-        setUserLat(undefined);
-        setUserLng(undefined);
+        lastGpsFixAt.current = 0;
         setLiveGpsCoordinate(null);
-        setLocationAccuracyMeters(null);
+        if (!preserveSelection) setLocationAccuracyMeters(null);
         if (pickedLocationSource === "current") {
+          setUserLat(undefined);
+          setUserLng(undefined);
           setPickedLocation(null);
           setPickedAddress("");
           setPickedLocationSource(null);
@@ -236,17 +241,32 @@ export default function SearchScreen() {
         return;
       }
 
-      setMapFocusTarget("location");
-      setLocationAccuracyMeters(result.location.accuracy);
+      lastGpsFixAt.current = Date.now();
       setLiveGpsCoordinate({
         latitude: result.location.latitude,
         longitude: result.location.longitude,
       });
+      if (preserveSelection) return;
+      if (result.location.accuracy != null && result.location.accuracy > 80) {
+        if (pickedLocationSource === "current") {
+          setPickedLocation(null);
+          setPickedAddress("");
+          setPickedLocationSource(null);
+          setUserLat(undefined);
+          setUserLng(undefined);
+        }
+        setMapFocusTarget("location");
+        setLocationAccuracyMeters(result.location.accuracy);
+        setLocationError(tr("Your approximate GPS location is shown. Confirm a precise service address before booking."));
+        return;
+      }
+      setMapFocusTarget("location");
+      setLocationAccuracyMeters(result.location.accuracy);
       setUserLat(result.location.latitude);
       setUserLng(result.location.longitude);
       setPickedLocation({ latitude: result.location.latitude, longitude: result.location.longitude });
       setPickedLocationSource("current");
-      const resolved = await resolveAddressFromCoords(result.location.latitude, result.location.longitude, operation);
+      const resolved = await resolveAddressFromCoords(result.location.latitude, result.location.longitude, operation, true);
       if (!operation.isCurrent()) return;
       if (!resolved || isCoordinateAddress(resolved)) {
         const message = tr("GPS was found, but the street address could not be resolved. Confirm the pin before continuing.");
@@ -260,13 +280,23 @@ export default function SearchScreen() {
       setLocationError(message);
       if (notifyOnFailure) showError(tr("Location unavailable"), message);
     } finally {
+      gpsRequestInFlight.current = false;
       if (operation.isCurrent()) setLocating(false);
     }
-  };  useFocusEffect(
+  };
+  const locateMeRef = useRef(handleLocateMe);
+  locateMeRef.current = handleLocateMe;
+  useFocusEffect(
     useCallback(() => {
-      if (userLat !== undefined && userLng !== undefined) return;
-      void handleLocateMe(false);
-    }, [userLat, userLng])
+      const refreshGps = () => {
+        if (Date.now() - lastGpsFixAt.current >= 60_000) void locateMeRef.current(false);
+      };
+      refreshGps();
+      const appStateSubscription = AppState.addEventListener("change", state => {
+        if (state === "active") refreshGps();
+      });
+      return () => appStateSubscription.remove();
+    }, [])
   );
 
   const loadProviders = useCallback(async (
@@ -527,8 +557,9 @@ export default function SearchScreen() {
     if (userLat !== undefined && userLng !== undefined) {
       return { latitude: userLat, longitude: userLng };
     }
-    return null;
+    return liveGpsCoordinate;
   }, [
+    liveGpsCoordinate,
     pickedLocation,
     mapFocusTarget,
     selectedProvider?.id,
@@ -539,12 +570,12 @@ export default function SearchScreen() {
   ]);
 
   const resolveAddressFromCoords = async (
-    latitude: number, longitude: number, operation = addressOperation.begin(),
+    latitude: number, longitude: number, operation = addressOperation.begin(), includeLandmark = false,
   ): Promise<string | null> => {
     setPickedAddress("");
     setResolvingAddress(true);
     try {
-      const resolved = (await reverseGeocode(latitude, longitude, operation.signal)) || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+      const resolved = (await reverseGeocode(latitude, longitude, operation.signal, includeLandmark)) || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
       if (!operation.isCurrent()) return null;
       setPickedAddress(resolved);
       return resolved;
@@ -596,6 +627,7 @@ export default function SearchScreen() {
     setLocationAccuracyMeters(selection.accuracy ?? null);
     setPickedLocationSource(selection.source);
     if (selection.source === "current") {
+      lastGpsFixAt.current = Date.now();
       setLiveGpsCoordinate({
         latitude: selection.latitude,
         longitude: selection.longitude,
@@ -847,32 +879,13 @@ export default function SearchScreen() {
                 Open Athoo in the Android or iOS native app to use the interactive map
               </Text>
             </View>
-          ) : loadingProviders ? (
-            <View style={[styles.mapBg, styles.mapLoader]}>
-              <ActivityIndicator size="large" color={theme.colors.primary} />
-              <Text style={styles.mapLoaderText}>Loading nearby workers...</Text>
-            </View>
-          ) : providerLoadError && !providersLoadedRef.current ? (
-            <View style={[styles.mapBg, styles.mapLoader, { paddingHorizontal: 24 }]}>
-              <Icon name="alert-circle" size={36} color={theme.colors.danger} />
-              <Text style={[styles.mapLoaderText, { color: theme.colors.danger, textAlign: "center" }]}>
-                {providerLoadError}
-              </Text>
-              <Pressable
-                onPress={() => void loadProviders("refresh")}
-                accessibilityRole="button"
-                testID="search-provider-load-retry-map"
-                style={{ marginTop: 12, paddingVertical: 10, paddingHorizontal: 18 }}
-              >
-                <Text style={{ color: theme.colors.primary, fontWeight: "800" }}>Retry</Text>
-              </Pressable>
-            </View>
           ) : (
             <View style={{ flex: 1 }}>
               <AthooInteractiveMap
                 focusCoordinate={mapFocusCoordinate}
                 selectedCoordinate={pickedLocation}
                 userCoordinate={liveGpsCoordinate}
+                selectedIsCurrentLocation={pickedLocationSource === "current"}
                 providerMarkers={mapProviderMarkers}
                 selectedProviderId={selectedProvider?.id || null}
                 editable={pickAddress === "1" || Boolean(providerId)}
@@ -883,20 +896,34 @@ export default function SearchScreen() {
                 }}
               />
 
-              <Pressable style={styles.locateMeBtn} onPress={() => void handleLocateMe(true)}>
+              {loadingProviders || (providerLoadError && !providersLoadedRef.current) ? (
+                <View style={{ position: "absolute", top: 78, left: 12, right: 76, padding: 10, borderRadius: 12, backgroundColor: theme.colors.surface, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  {loadingProviders ? <ActivityIndicator size="small" color={theme.colors.primary} /> : <Icon name="alert-circle" size={20} color={theme.colors.danger} />}
+                  <Text style={{ flex: 1, color: theme.colors.textSecondary, fontSize: 12 }}>{loadingProviders ? tr("Loading nearby workers...") : providerLoadError}</Text>
+                  {!loadingProviders && <Pressable accessibilityRole="button" testID="search-provider-load-retry-map" onPress={() => void loadProviders("refresh")}><Text style={{ color: theme.colors.primary, fontWeight: "800" }}>{tr("Retry")}</Text></Pressable>}
+                </View>
+              ) : null}
+              <Pressable accessibilityRole="button" accessibilityLabel={tr("Find current location")} disabled={locating} style={styles.locateMeBtn} onPress={() => void handleLocateMe(true)}>
                 {locating ? (
                   <ActivityIndicator size="small" color={theme.colors.primary} />
                 ) : (
                   <Icon
                     name="navigation"
                     size={20}
-                    color={userLat ? theme.colors.primary : theme.colors.textSecondary}
+                    color={liveGpsCoordinate ? theme.colors.primary : theme.colors.textSecondary}
                   />
                 )}
               </Pressable>
             </View>
           )}
 
+          {!pickedLocation && liveGpsCoordinate ? (
+            <Pressable style={styles.pickedAddressBar} accessibilityRole="button" onPress={async () => {
+              if (!await openExternalMap(liveGpsCoordinate)) showError("Could not open Google Maps. Try again.");
+            }}>
+              <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>{tr("Open in Google Maps")}</Text>
+            </Pressable>
+          ) : null}
           {!!pickedLocation && (
             <View style={styles.pickedAddressBar}>
               <View style={{ flex: 1 }}>
@@ -904,6 +931,11 @@ export default function SearchScreen() {
                 <Text style={styles.pickedAddressText} numberOfLines={4}>
                   {resolvingAddress ? tr("Getting address...") : pickedAddress || tr("Picked from map")}
                 </Text>
+                <Pressable accessibilityRole="button" onPress={async () => {
+                  if (!await openExternalMap(pickedLocation)) showError("Could not open Google Maps. Try again.");
+                }}>
+                  <Text style={{ color: theme.colors.primary, fontSize: 12, fontWeight: "700", paddingVertical: 4 }}>{tr("Open in Google Maps")}</Text>
+                </Pressable>
               </View>
               <Pressable
                 style={styles.useAddressBtn}
@@ -917,7 +949,7 @@ export default function SearchScreen() {
 
           <View style={styles.mapBottomSheet}>
             <View style={styles.mapHandle} />
-            <Text style={styles.mapCount}>{sorted.length} workers in this area</Text>
+            {providersLoadedRef.current ? <Text style={styles.mapCount}>{sorted.length} workers in this area</Text> : <Text style={styles.mapCount}>{loadingProviders ? tr("Loading nearby workers...") : tr("Worker list unavailable")}</Text>}
 
             {selectedProvider ? (
               <View style={styles.selectedProviderBox}>
@@ -1330,20 +1362,9 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   mapLocationSearchHint: { marginTop: 2, fontSize: 10 },
   mapBg: { flex: 1 },
 
-  mapLoader: {
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: theme.colors.background,
-  },
-
-  mapLoaderText: {
-    marginTop: 10,
-    color: theme.colors.textSecondary,
-  },
-
   locateMeBtn: {
     position: "absolute",
-    top: 12,
+    top: 78,
     right: redesign.layout.horizontalPadding,
     width: redesign.control.iconButtonSize,
     height: redesign.control.iconButtonSize,

@@ -20,8 +20,9 @@ test("Phase 29.0A location foundation uses stable navigation GPS without H-8 or 
   assert.match(search, /preferFresh: true/);
   assert.match(search, /requireFresh: true/);
   assert.match(search, /minimumFreshSamples: 2/);
-  assert.match(search, /maximumAcceptedAccuracy: 80/);
-  assert.match(search, /finally \{\s*if \(operation\.isCurrent\(\)\) setLocating\(false\)/);
+  assert.match(search, /maximumAcceptedAccuracy: notifyOnFailure \|\| pickAddress === "1" \|\| !!providerId \? 80 : 150/);
+  assert.match(search, /result\.location\.accuracy > 80[\s\S]*?return;[\s\S]*?setPickedLocation/);
+  assert.match(search, /finally \{\s*gpsRequestInFlight\.current = false;\s*if \(operation\.isCurrent\(\)\) setLocating\(false\)/);
   assert.match(search, /setLocationAccuracyMeters\(result\.location\.accuracy\)/);
   assert.doesNotMatch(search, /33\.6844|73\.0479|H-?8/i);
 
