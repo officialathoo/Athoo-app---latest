@@ -235,7 +235,7 @@ function resolveTileTemplate(config: MapProviderConfiguration): {
   return { template: "", source: "missing" };
 }
 
-function operationCacheable(provider: MapSearchProvider, config: MapProviderConfiguration): boolean {
+export function operationCacheable(provider: MapSearchProvider, config: MapProviderConfiguration): boolean {
   if (provider === "mapbox") return config.mapbox.geocodingPermanent;
   if (provider === "custom") return config.custom.geocodingCacheable;
   return true;

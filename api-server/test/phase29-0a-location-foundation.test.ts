@@ -7,7 +7,7 @@ const root = path.resolve(import.meta.dirname, "../..");
 const read = (relative: string) =>
   fs.readFileSync(path.join(root, relative), "utf8").replace(/\r\n?/g, "\n");
 
-test("Phase 29.0A location foundation uses stable navigation GPS without H-8 or coordinate mixing", () => {
+test("Phase 29.0A location foundation uses bounded fresh discovery GPS without H-8 or coordinate mixing", () => {
   const location = read("athoo-app/services/location.ts");
   const search = read("athoo-app/app/(customer)/(tabs)/search.tsx");
   const fallback = read("athoo-app/components/maps/AthooMapFallback.tsx");
@@ -16,12 +16,13 @@ test("Phase 29.0A location foundation uses stable navigation GPS without H-8 or 
   assert.match(location, /minimumFreshSamples\?: number/);
   assert.match(location, /maximumAcceptedAccuracy\?: number/);
   assert.match(location, /acceptableSamples >= minimumFreshSamples/);
-  assert.match(search, /freshAccuracy: "navigation"/);
+  assert.match(search, /freshAccuracy: "high"/);
+  assert.match(search, /fastAcquisition: true/);
+  assert.match(search, /timeoutMs: 7_000/);
   assert.match(search, /preferFresh: true/);
   assert.match(search, /requireFresh: true/);
-  assert.match(search, /minimumFreshSamples: 2/);
-  assert.match(search, /maximumAcceptedAccuracy: notifyOnFailure \|\| pickAddress === "1" \|\| !!providerId \? 80 : 150/);
-  assert.match(search, /result\.location\.accuracy > 80[\s\S]*?return;[\s\S]*?setPickedLocation/);
+  assert.match(search, /maximumAcceptedAccuracy: 200/);
+  assert.match(search, /!canSelectCurrentFix\(result\.location\.accuracy\)[\s\S]*?return;[\s\S]*?setPickedLocation/);
   assert.match(search, /finally \{\s*gpsRequestInFlight\.current = false;\s*if \(operation\.isCurrent\(\)\) setLocating\(false\)/);
   assert.match(search, /setLocationAccuracyMeters\(result\.location\.accuracy\)/);
   assert.doesNotMatch(search, /33\.6844|73\.0479|H-?8/i);

@@ -1,5 +1,5 @@
 import { discardUpstreamBody, MAP_JSON_MAX_BYTES, readBoundedUpstreamJson } from "../../lib/outboundHttp.ts";
-import type { DirectionsResult, GeoLandmark, GeoResult, MapOperationProvider, SearchRequest } from "../types.ts";
+import type { DirectionsResult, GeoLandmark, GeoResult, GeoReverseAddress, MapOperationProvider, ReverseRequest, SearchRequest } from "../types.ts";
 import { baseUrl, envBool, fetchWithTimeout, haversineKm, precisionFromText, validCoordinate } from "../utils.ts";
 
 interface TomTomAddress {
@@ -13,6 +13,7 @@ interface TomTomAddress {
   postalCode?: string;
   countryCode?: string;
   countryCodeISO3?: string;
+  country?: string;
 }
 
 interface TomTomPosition {
@@ -65,14 +66,49 @@ function countrySet(): string {
   return String(process.env.TOMTOM_COUNTRY_SET || process.env.MAP_COUNTRY_CODE || "PK").trim().toUpperCase();
 }
 
+function cleanPart(value: unknown): string {
+  return typeof value === "string" ? value.replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 240) : "";
+}
+
+function distinctParts(parts: string[]): string[] {
+  const seen = new Set<string>();
+  return parts.filter(part => {
+    const id = part.toLowerCase();
+    if (!id || seen.has(id)) return false;
+    seen.add(id); return true;
+  });
+}
+
+// The provider sometimes returns only locality in freeformAddress even
+// though the response includes a real street and house number separately.
+export function toReverseAddress(address: TomTomAddress): GeoReverseAddress | null {
+  const street = cleanPart(address.streetName);
+  const streetNumber = cleanPart(address.streetNumber);
+  const city = cleanPart(address.municipality);
+  const area = cleanPart(address.municipalitySubdivision) || cleanPart(address.countrySecondarySubdivision);
+  const province = cleanPart(address.countrySubdivision);
+  const postcode = cleanPart(address.postalCode);
+  const rawCountry = cleanPart(address.countryCode).toUpperCase();
+  const countryCode = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : undefined;
+  const freeform = cleanPart(address.freeformAddress);
+  const streetLine = [streetNumber, street].filter(Boolean).join(" ");
+  const expected = distinctParts([streetLine, area, city, cleanPart(address.countrySecondarySubdivision), province, postcode, cleanPart(address.country)]);
+  const missing = expected.filter(part => !freeform.toLowerCase().includes(part.toLowerCase()));
+  // Structured street first. Preserve freeform wording if it already
+  // contains the street, but retain genuine absent locality and postal data.
+  const label = distinctParts([...(streetLine && !freeform.toLowerCase().includes(streetLine.toLowerCase()) ? [streetLine] : []), freeform, ...missing.filter(part => part !== streetLine)]).join(", ");
+  const structured = expected.join(", ");
+  const text = label || structured;
+  if (text.length < 3) return null;
+  return {
+    address: text, street: street || undefined, streetNumber: streetNumber || undefined,
+    city: city || undefined, area: area || undefined, province: province || undefined, countryCode, postcode: postcode || undefined,
+    precision: street && streetNumber ? "building" : street ? "street" : area ? "area" : city ? "city" : "region",
+  };
+}
+
 function buildAddressLabel(address: TomTomAddress): string {
-  const freeform = String(address.freeformAddress || "").trim();
-  if (freeform) return freeform;
-  const street = [address.streetNumber, address.streetName].filter(Boolean).join(" ").trim();
-  return [street, address.municipalitySubdivision, address.municipality, address.countrySubdivision, address.postalCode]
-    .filter(Boolean)
-    .filter((value, index, values) => values.indexOf(value) === index)
-    .join(", ");
+  return toReverseAddress(address)?.address || "";
 }
 
 export function toResult(result: TomTomSearchResult): GeoResult | null {
@@ -133,7 +169,7 @@ async function search(request: SearchRequest): Promise<GeoResult[]> {
     : [];
 }
 
-async function reverse({ lat, lng }: { lat: number; lng: number }): Promise<string | null> {
+async function reverseDetails({ lat, lng, timeoutMs }: ReverseRequest): Promise<GeoReverseAddress | null> {
   const key = apiKey();
   if (!key) return null;
   const url = new URL(`${baseUrl("TOMTOM_BASE_URL", "https://api.tomtom.com")}/search/2/reverseGeocode/${lat},${lng}.json`);
@@ -141,13 +177,16 @@ async function reverse({ lat, lng }: { lat: number; lng: number }): Promise<stri
   url.searchParams.set("language", language());
   url.searchParams.set("returnSpeedLimit", "false");
   url.searchParams.set("allowFreeformNewline", "false");
-  const response = await fetchWithTimeout(url.toString(), { headers: { Accept: "application/json" } });
+  const response = await fetchWithTimeout(url.toString(), { headers: { Accept: "application/json" } }, timeoutMs ?? 3500);
   if (!response.ok) { await discardUpstreamBody(response); return null; }
   const data = (await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES)) as TomTomReverseResponse;
   const address = data.addresses?.[0]?.address;
   if (!address) return null;
-  const label = buildAddressLabel(address);
-  return label.length > 3 ? label : null;
+  return toReverseAddress(address);
+}
+
+async function reverse(request: ReverseRequest): Promise<string | null> {
+  return (await reverseDetails(request))?.address || null;
 }
 
 
@@ -211,4 +250,4 @@ async function directions(request: {
   };
 }
 
-export const tomtomProvider: MapOperationProvider = { id: "tomtom", search, reverse, nearbyLandmark, directions };
+export const tomtomProvider: MapOperationProvider = { id: "tomtom", search, reverse, reverseDetails, nearbyLandmark, directions };

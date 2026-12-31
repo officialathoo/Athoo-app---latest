@@ -24,11 +24,12 @@ import {
   AppState,
 } from "react-native";
 import { PrivateImage } from "@/services/storage";
-import { isCoordinateAddress } from "@/services/addressDetails";
+import { hasUsableStreetDetail, isCoordinateAddress } from "@/services/addressDetails";
 import { createLatestOperation } from "@/services/operationGate";
-import { getProviderRouteMetricsBatch, reverseGeocode } from "@/services/maps";
+import { getProviderRouteMetricsBatch, resolveLocationAddress } from "@/services/maps";
 import { openExternalMap, openExternalDirections } from "@/services/externalMaps";
 import { getFastForegroundLocation } from "@/services/location";
+import { canSelectCurrentFix, foregroundLocationMessage } from "@/services/fastForegroundFix";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AnimatedCard } from "@/components/ui/AnimatedCard";
 import { ProviderCard } from "@/components/ui/ProviderCard";
@@ -116,6 +117,8 @@ export default function SearchScreen() {
   const [liveGpsCoordinate, setLiveGpsCoordinate] = useState<AthooMapCoordinate | null>(null);
   const [locating, setLocating] = useState(false);
   const lastGpsFixAt = useRef(0);
+  const lastGpsAttemptAt = useRef(0);
+  const gpsOperation = useRef(createLatestOperation()).current;
   const gpsRequestInFlight = useRef(false);
   const [locationAccuracyMeters, setLocationAccuracyMeters] = useState<number | null>(null);
   const [locationError, setLocationError] = useState("");
@@ -135,7 +138,9 @@ export default function SearchScreen() {
   const [resolvingAddress, setResolvingAddress] = useState(false);
   const addressOperation = useRef(createLatestOperation()).current;
   const [mapFocusTarget, setMapFocusTarget] = useState<"location" | "provider">("location");
-  useEffect(() => () => addressOperation.cancel(), [addressOperation]);
+  useEffect(() => () => { addressOperation.cancel(); gpsOperation.cancel(); }, [addressOperation, gpsOperation]);
+  const selectionRef = useRef({ pickedLocation, pickedLocationSource });
+  selectionRef.current = { pickedLocation, pickedLocationSource };
   const [locationPickerVisible, setLocationPickerVisible] = useState(false);
   const [savedLocations, setSavedLocations] = useState<SavedLocationOption[]>([]);
 
@@ -203,82 +208,63 @@ export default function SearchScreen() {
   const handleLocateMe = async (notifyOnFailure = false) => {
     if (Platform.OS === "web" || gpsRequestInFlight.current) return;
     gpsRequestInFlight.current = true;
-
-    const preserveSelection = !notifyOnFailure && !!pickedLocation && pickedLocationSource !== "current";
-    const operation = addressOperation.begin();
+    lastGpsAttemptAt.current = Date.now();
+    const operation = gpsOperation.begin();
     setLocating(true);
-    setResolvingAddress(false);
-    setLocationError("");
+    if (notifyOnFailure) setLocationError("");
     try {
       const result = await getFastForegroundLocation({
-        timeoutMs: 20_000,
+        timeoutMs: 7_000,
         maxCacheAgeMs: 0,
-        requiredAccuracy: 35,
-        minimumFreshSamples: 2,
-        maximumAcceptedAccuracy: notifyOnFailure || pickAddress === "1" || !!providerId ? 80 : 150,
-        freshAccuracy: "navigation",
+        requiredAccuracy: 60,
+        maximumAcceptedAccuracy: 200,
+        freshAccuracy: "high",
+        fastAcquisition: true,
+        signal: operation.signal,
         preferFresh: true,
         requireFresh: true,
         rationaleTitle: tr("Location permission"),
-        rationaleBody: tr("Athoo uses your precise live location to show nearby providers and choose the correct service address."),
+        rationaleBody: tr("Athoo uses your live location to show nearby providers and choose the service address."),
       });
-
       if (!operation.isCurrent()) return;
+      const current = selectionRef.current;
+      const preserveSelection = !notifyOnFailure && !!current.pickedLocation && current.pickedLocationSource !== "current";
       if (!result.location) {
-        lastGpsFixAt.current = 0;
-        setLiveGpsCoordinate(null);
-        if (!preserveSelection) setLocationAccuracyMeters(null);
-        if (pickedLocationSource === "current") {
-          setUserLat(undefined);
-          setUserLng(undefined);
-          setPickedLocation(null);
-          setPickedAddress("");
-          setPickedLocationSource(null);
-        }
-        const message = tr("Athoo could not obtain a precise live GPS fix. Enable Precise Location, move near an open area, or search and pin the address manually.");
-        setLocationError(message);
-        if (notifyOnFailure) showError(tr("Location not accurate enough"), message);
+        // A missing new GPS sample is not a reason to erase an existing
+        // confirmed pin. Keep it, visibly identify it as the previous selection.
+        const message = tr(foregroundLocationMessage(result.permission, result.stale));
+        if (!preserveSelection) setLocationError(current.pickedLocation ? message + " " + tr("Your previous selected address is unchanged.") : message);
+        if (notifyOnFailure) showError(tr("Location unavailable"), message);
         return;
       }
-
       lastGpsFixAt.current = Date.now();
-      setLiveGpsCoordinate({
-        latitude: result.location.latitude,
-        longitude: result.location.longitude,
-      });
+      const coordinates = { latitude: result.location.latitude, longitude: result.location.longitude };
+      setLiveGpsCoordinate(coordinates);
+      setLocating(false);
       if (preserveSelection) return;
-      if (result.location.accuracy != null && result.location.accuracy > 80) {
-        if (pickedLocationSource === "current") {
-          setPickedLocation(null);
-          setPickedAddress("");
-          setPickedLocationSource(null);
-          setUserLat(undefined);
-          setUserLng(undefined);
-        }
-        setMapFocusTarget("location");
-        setLocationAccuracyMeters(result.location.accuracy);
-        setLocationError(tr("Your approximate GPS location is shown. Confirm a precise service address before booking."));
-        return;
-      }
       setMapFocusTarget("location");
       setLocationAccuracyMeters(result.location.accuracy);
-      setUserLat(result.location.latitude);
-      setUserLng(result.location.longitude);
-      setPickedLocation({ latitude: result.location.latitude, longitude: result.location.longitude });
+      if (!canSelectCurrentFix(result.location.accuracy)) {
+        setLocationError(tr("Approximate GPS location is shown. Adjust the map pin or search for your service address.") +
+          (current.pickedLocation ? " " + tr("Your previous selected address is unchanged.") : ""));
+        return;
+      }
+      setLocationError("");
+      setUserLat(coordinates.latitude);
+      setUserLng(coordinates.longitude);
+      setPickedLocation(coordinates);
       setPickedLocationSource("current");
-      const resolved = await resolveAddressFromCoords(result.location.latitude, result.location.longitude, operation, true);
-      if (!operation.isCurrent()) return;
+      const addressRequest = addressOperation.begin();
+      const resolved = await resolveAddressFromCoords(coordinates.latitude, coordinates.longitude, addressRequest, true);
+      if (!operation.isCurrent() || !addressRequest.isCurrent()) return;
       if (!resolved || isCoordinateAddress(resolved)) {
-        const message = tr("GPS was found, but the street address could not be resolved. Confirm the pin before continuing.");
-        setLocationError(message);
-        if (notifyOnFailure) showError(tr("Address not resolved"), message);
+        setLocationError(tr("GPS pin found. Street address is temporarily unavailable. You can confirm the pin and add the house or street details."));
+      } else if (!hasUsableStreetDetail(resolved)) {
+        setLocationError(tr("GPS pin found. Only the area is available from the map data. Add the house, street or landmark when booking."));
       }
     } catch {
       if (!operation.isCurrent()) return;
-      setLocationAccuracyMeters(null);
-      const message = tr("Athoo could not obtain your live location. Check GPS and Precise Location, or choose the address manually.");
-      setLocationError(message);
-      if (notifyOnFailure) showError(tr("Location unavailable"), message);
+      setLocationError(tr("Location is temporarily unavailable. Retry or choose an address manually."));
     } finally {
       gpsRequestInFlight.current = false;
       if (operation.isCurrent()) setLocating(false);
@@ -289,14 +275,14 @@ export default function SearchScreen() {
   useFocusEffect(
     useCallback(() => {
       const refreshGps = () => {
-        if (Date.now() - lastGpsFixAt.current >= 60_000) void locateMeRef.current(false);
+        if (Date.now() - Math.max(lastGpsFixAt.current, lastGpsAttemptAt.current) >= 60_000) void locateMeRef.current(false);
       };
       refreshGps();
       const appStateSubscription = AppState.addEventListener("change", state => {
         if (state === "active") refreshGps();
       });
-      return () => appStateSubscription.remove();
-    }, [])
+      return () => { appStateSubscription.remove(); gpsOperation.cancel(); setLocating(false); };
+    }, [gpsOperation])
   );
 
   const loadProviders = useCallback(async (
@@ -572,16 +558,18 @@ export default function SearchScreen() {
   const resolveAddressFromCoords = async (
     latitude: number, longitude: number, operation = addressOperation.begin(), includeLandmark = false,
   ): Promise<string | null> => {
-    setPickedAddress("");
+    const fallback = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+    setPickedAddress(fallback);
     setResolvingAddress(true);
     try {
-      const resolved = (await reverseGeocode(latitude, longitude, operation.signal, includeLandmark)) || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+      const details = await resolveLocationAddress(latitude, longitude, operation.signal, false, includeLandmark, partial => {
+        if (operation.isCurrent()) setPickedAddress(partial.label);
+      });
       if (!operation.isCurrent()) return null;
-      setPickedAddress(resolved);
-      return resolved;
+      setPickedAddress(details.label);
+      return details.label;
     } catch {
       if (!operation.isCurrent()) return null;
-      const fallback = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
       setPickedAddress(fallback);
       return fallback;
     } finally {
@@ -607,6 +595,8 @@ export default function SearchScreen() {
   };
 
   const handleCoordinateChange = async (latitude: number, longitude: number) => {
+    gpsOperation.cancel();
+    setLocationError("");
     const operation = addressOperation.begin();
     setLocating(false);
     setMapFocusTarget("location");
@@ -620,19 +610,26 @@ export default function SearchScreen() {
   };
 
   const applyLocationSelection = (selection: LocationSelection) => {
+    gpsOperation.cancel();
     addressOperation.cancel();
+    setLocationError(selection.source === "current" && !hasUsableStreetDetail(selection.address) ? tr("GPS pin found. Add house, street or landmark details when booking.") : "");
     setLocating(false);
     setResolvingAddress(false);
     setMapFocusTarget("location");
     setLocationAccuracyMeters(selection.accuracy ?? null);
-    setPickedLocationSource(selection.source);
     if (selection.source === "current") {
       lastGpsFixAt.current = Date.now();
       setLiveGpsCoordinate({
         latitude: selection.latitude,
         longitude: selection.longitude,
       });
+      if (!canSelectCurrentFix(selection.accuracy ?? null)) {
+        setLocationError(tr("Approximate GPS location is shown. Adjust the map pin or search for your service address."));
+        setShowMap(true);
+        return;
+      }
     }
+    setPickedLocationSource(selection.source);
     setPickedLocation({ latitude: selection.latitude, longitude: selection.longitude });
     setPickedAddress(selection.address);
     setUserLat(selection.latitude);
@@ -845,7 +842,7 @@ export default function SearchScreen() {
           >
             <Icon name="search" size={18} color={theme.colors.primary} />
             <View style={{ flex: 1 }}>
-              <Text numberOfLines={1} style={[styles.mapLocationSearchText, localizedText, { color: pickedAddress ? theme.colors.text : theme.colors.textMuted }]}>
+              <Text numberOfLines={2} style={[styles.mapLocationSearchText, localizedText, { color: pickedAddress ? theme.colors.text : theme.colors.textMuted }]}>
                 {pickedAddress || tr("Search street, area, landmark or city")}
               </Text>
               <Text style={[styles.mapLocationSearchHint, localizedText, { color: theme.colors.textSecondary }]}>
@@ -929,8 +926,9 @@ export default function SearchScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={[styles.pickedAddressLabel, localizedText]}>{tr("Selected Address")}</Text>
                 <Text style={styles.pickedAddressText} numberOfLines={4}>
-                  {resolvingAddress ? tr("Getting address...") : pickedAddress || tr("Picked from map")}
+                  {pickedAddress || tr("Getting address...")}
                 </Text>
+                {resolvingAddress ? <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{tr("Refining address…")}</Text> : null}
                 <Pressable accessibilityRole="button" onPress={async () => {
                   if (!await openExternalMap(pickedLocation)) showError("Could not open Google Maps. Try again.");
                 }}>

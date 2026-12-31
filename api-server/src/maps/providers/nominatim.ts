@@ -1,5 +1,5 @@
 import { discardUpstreamBody, MAP_JSON_MAX_BYTES, readBoundedUpstreamJson } from "../../lib/outboundHttp.ts";
-import type { GeoResult, MapOperationProvider, SearchRequest } from "../types.ts";
+import type { GeoResult, GeoReverseAddress, MapOperationProvider, ReverseRequest, SearchRequest } from "../types.ts";
 import { baseUrl, fetchWithTimeout, precisionFromText, validCoordinate } from "../utils.ts";
 
 interface NominatimItem {
@@ -102,7 +102,7 @@ async function search(request: SearchRequest): Promise<GeoResult[]> {
     : [];
 }
 
-async function reverse({ lat, lng }: { lat: number; lng: number }): Promise<string | null> {
+async function reverseDetails({ lat, lng, timeoutMs }: ReverseRequest): Promise<GeoReverseAddress | null> {
   const url = new URL(`${baseUrl("NOMINATIM_BASE_URL", "https://nominatim.openstreetmap.org")}/reverse`);
   url.searchParams.set("lat", String(lat));
   url.searchParams.set("lon", String(lng));
@@ -111,12 +111,19 @@ async function reverse({ lat, lng }: { lat: number; lng: number }): Promise<stri
   url.searchParams.set("namedetails", "1");
   url.searchParams.set("zoom", "18");
   url.searchParams.set("accept-language", String(process.env.MAP_LANGUAGE || "en"));
-  const response = await fetchWithTimeout(url.toString(), { headers: headers() });
+  const response = await fetchWithTimeout(url.toString(), { headers: headers() }, timeoutMs ?? 3500);
   if (!response.ok) { await discardUpstreamBody(response); return null; }
   const item = (await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES)) as NominatimItem;
   const address = item.address || {};
-  if (address.road || address.neighbourhood || address.suburb || item.name) return cleanLabel(item);
-  return item.display_name ? item.display_name.split(",").slice(0, 4).join(",").trim() : null;
+  const label = address.road || address.neighbourhood || address.suburb || item.name ? cleanLabel(item) : item.display_name?.split(",").slice(0, 4).join(",").trim();
+  if (!label) return null;
+  return { address: label, streetNumber: address.house_number, street: address.road, name: item.name,
+    city: address.city || address.town || address.village || address.county,
+    area: address.neighbourhood || address.suburb || address.quarter || address.city_district, province: address.state,
+    countryCode: address.country_code?.toUpperCase(), postcode: address.postcode,
+    precision: address.house_number && address.road ? "building" : address.road ? "street" : precisionFromText(item.type) };
 }
 
-export const nominatimProvider: MapOperationProvider = { id: "nominatim", search, reverse };
+async function reverse(request: ReverseRequest): Promise<string | null> { return (await reverseDetails(request))?.address || null; }
+
+export const nominatimProvider: MapOperationProvider = { id: "nominatim", search, reverse, reverseDetails };

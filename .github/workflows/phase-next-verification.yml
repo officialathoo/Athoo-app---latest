@@ -56,7 +56,7 @@ jobs:
       - name: Low-volume, read-only production baseline
         env:
           BASELINE_API: https://athoo-api.onrender.com
-          EXPECTED_LIVE_COMMIT: 785f8a915f36ade28f243686ba623319bf9a991c
+          EXPECTED_LIVE_COMMIT: 652243a7c8a255f7d0915ff5b388825647e564d1
         run: |
           node --input-type=module <<'JS'
           const origin = process.env.BASELINE_API;
@@ -147,7 +147,7 @@ jobs:
         working-directory: api-server
         run: |
           set -euo pipefail
-          for fixture in queue-lease-runtime session-join-runtime saved-address-concurrency-runtime financial-integrity-runtime admin-live-repair-runtime admin-analytics-runtime auth-privacy-runtime object-authorization-runtime upload-pause-runtime registration-integrity-runtime provider-approval-runtime leads-runtime document-renewal-runtime finance-reconciliation-runtime api-compatibility-runtime support-workflow-runtime; do
+          for fixture in queue-lease-runtime session-join-runtime saved-address-concurrency-runtime financial-integrity-runtime admin-live-repair-runtime admin-analytics-runtime auth-privacy-runtime object-authorization-runtime upload-pause-runtime registration-integrity-runtime provider-approval-runtime leads-runtime document-renewal-runtime finance-reconciliation-runtime api-compatibility-runtime support-workflow-runtime reverse-location-runtime; do
             output=$(mktemp --suffix=.cjs "$PWD/.phase-runtime-XXXXXX")
             trap 'rm -f "$output"' EXIT
             # The admin router includes invoice QR code loading via createRequire(import.meta.url).
@@ -156,7 +156,7 @@ jobs:
               --define:import.meta.url=__athooFixtureUrl \
               --banner:js="const __athooFixtureUrl = require('node:url').pathToFileURL(__filename).href;" \
               --outfile="$output"
-            if [[ "$fixture" == "provider-approval-runtime" || "$fixture" == "leads-runtime" || "$fixture" == "document-renewal-runtime" || "$fixture" == "finance-reconciliation-runtime" || "$fixture" == "api-compatibility-runtime" || "$fixture" == "support-workflow-runtime" ]]; then
+            if [[ "$fixture" == "provider-approval-runtime" || "$fixture" == "leads-runtime" || "$fixture" == "document-renewal-runtime" || "$fixture" == "finance-reconciliation-runtime" || "$fixture" == "api-compatibility-runtime" || "$fixture" == "support-workflow-runtime" || "$fixture" == "reverse-location-runtime" ]]; then
               PUSH_PROVIDER=disabled EMAIL_PROVIDER=disabled timeout 120s node --test "$output"
             else
               timeout 120s node --test "$output"

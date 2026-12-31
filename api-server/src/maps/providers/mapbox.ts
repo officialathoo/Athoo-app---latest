@@ -1,5 +1,5 @@
 import { discardUpstreamBody, MAP_JSON_MAX_BYTES, readBoundedUpstreamJson } from "../../lib/outboundHttp.ts";
-import type { DirectionsResult, GeoResult, MapOperationProvider, SearchRequest } from "../types.ts";
+import type { DirectionsResult, GeoResult, GeoReverseAddress, MapOperationProvider, ReverseRequest, SearchRequest } from "../types.ts";
 import { baseUrl, envBool, fetchWithTimeout, precisionFromText, validCoordinate } from "../utils.ts";
 
 interface MapboxContextItem {
@@ -99,7 +99,7 @@ async function search(request: SearchRequest): Promise<GeoResult[]> {
     : [];
 }
 
-async function reverse({ lat, lng }: { lat: number; lng: number }): Promise<string | null> {
+async function reverseDetails({ lat, lng, timeoutMs }: ReverseRequest): Promise<GeoReverseAddress | null> {
   const accessToken = token();
   if (!accessToken) return null;
   const params = new URLSearchParams({
@@ -112,12 +112,19 @@ async function reverse({ lat, lng }: { lat: number; lng: number }): Promise<stri
   });
   const response = await fetchWithTimeout(
     `${baseUrl("MAPBOX_GEOCODING_BASE_URL", "https://api.mapbox.com/search/geocode/v6")}/reverse?${params.toString()}`,
-    { headers: { Accept: "application/geo+json,application/json" } },
+    { headers: { Accept: "application/geo+json,application/json" } }, timeoutMs ?? 3500,
   );
   if (!response.ok) { await discardUpstreamBody(response); return null; }
   const data = (await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES)) as MapboxGeocodingResponse;
-  const first = Array.isArray(data.features) ? data.features.map(toResult).find(Boolean) : null;
-  return first?.label || null;
+  for (const feature of Array.isArray(data.features) ? data.features.slice(0, 10) : []) {
+    const first = toResult(feature);
+    if (first) return { address: first.label, city: first.city, area: first.area, province: first.province, countryCode: feature.properties?.context?.country?.country_code?.toUpperCase(), postcode: first.postcode, precision: first.precision };
+  }
+  return null;
+}
+
+async function reverse(request: ReverseRequest): Promise<string | null> {
+  return (await reverseDetails(request))?.address || null;
 }
 
 async function directions(request: {
@@ -153,4 +160,4 @@ async function directions(request: {
   };
 }
 
-export const mapboxProvider: MapOperationProvider = { id: "mapbox", search, reverse, directions };
+export const mapboxProvider: MapOperationProvider = { id: "mapbox", search, reverse, reverseDetails, directions };

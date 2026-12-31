@@ -18,9 +18,11 @@ import {
   buildMapTileUpstreamCandidates,
   getMapConfigurationStatus,
   getMapProviderConfiguration,
+  operationCacheable,
 } from "../lib/mapConfiguration";
 import { getMapOperationProvider } from "../maps/providerRegistry.ts";
-import type { DirectionsResult, GeoResult } from "../maps/types.ts";
+import type { DirectionsResult, GeoResult, GeoReverseAddress, GeoLandmark } from "../maps/types.ts";
+import { createReverseFlight, readReverseAddress } from "../maps/reverseAddress.ts";
 import { fetchWithTimeout, haversineKm, validCoordinate } from "../maps/utils.ts";
 
 const router = Router();
@@ -344,10 +346,15 @@ router.get("/search", requireAuth, async (req: AuthRequest, res: Response) => {
   }
 });
 
+type ReverseResponse = { address: string; source: string; cacheable: boolean; details?: GeoReverseAddress; nearbyLandmark?: GeoLandmark };
+const reverseFlight = createReverseFlight<ReverseResponse>();
+
 router.get("/reverse", requireAuth, async (req: AuthRequest, res: Response) => {
-  const lat = Number(req.query.lat);
-  const lng = Number(req.query.lng);
-  if (!validCoordinate(lat, lng)) {
+  // Empty, repeated or non-numeric values must not coerce to a valid pin.
+  const rawLat = req.query.lat, rawLng = req.query.lng;
+  const lat = Number(rawLat), lng = Number(rawLng);
+  const numeric = (value: unknown) => typeof value === "string" && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim());
+  if (!numeric(rawLat) || !numeric(rawLng) || !validCoordinate(lat, lng)) {
     res.status(400).json({ error: "Invalid coordinates" });
     return;
   }
@@ -355,38 +362,48 @@ router.get("/reverse", requireAuth, async (req: AuthRequest, res: Response) => {
   const runtimeOverrides = await getRuntimeMapOverrides();
   const config = getMapProviderConfiguration(runtimeOverrides);
   const status = getMapConfigurationStatus(runtimeOverrides);
-  const cacheable = status.reverseCacheable;
   const includeLandmark = req.query.landmark === "1";
-  const cacheKey = `reverse:v2:${config.reverseProvider}:${lat.toFixed(5)},${lng.toFixed(5)}:${includeLandmark ? "landmark" : "address"}`;
-  const cached = cacheable ? getCached<{ address: string; source: string; nearbyLandmark?: { name: string; distanceMeters: number } }>(cacheKey) : null;
+  const fallbackId = config.fallbackEnabled ? config.reverseFallbackProvider : "disabled";
+  const cacheKey = `reverse:v3:${config.reverseProvider}:${fallbackId}:${lat.toFixed(5)},${lng.toFixed(5)}:${includeLandmark ? "landmark" : "address"}`;
+  const cached = status.reverseCacheable ? getCached<ReverseResponse>(cacheKey) : null;
   if (cached) {
     res.json({ ...cached, source: `${cached.source}-cache`, cacheable: true });
     return;
   }
 
+  const coordinateResult = (): ReverseResponse => ({address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, source: "coords", cacheable: false});
   try {
-    let source = config.reverseProvider;
-    const primary = getMapOperationProvider(config.reverseProvider);
-    const landmarkPromise = includeLandmark && primary?.nearbyLandmark
-      ? primary.nearbyLandmark({ lat, lng }).catch(() => null)
-      : Promise.resolve(null);
-    let address = primary?.reverse ? await primary.reverse({ lat, lng }) : null;
-    if (!address && config.fallbackEnabled && config.reverseFallbackProvider !== config.reverseProvider) {
-      const fallback = getMapOperationProvider(config.reverseFallbackProvider);
-      if (fallback?.reverse) {
-        address = await fallback.reverse({ lat, lng });
-        if (address) source = config.reverseFallbackProvider;
+    const flight = reverseFlight.run(cacheKey, async () => {
+      let source = config.reverseProvider;
+      const primary = getMapOperationProvider(source);
+      const landmarkPromise = includeLandmark && primary?.nearbyLandmark
+        ? primary.nearbyLandmark({ lat, lng }).catch(() => null)
+        : Promise.resolve(null);
+      let details = await readReverseAddress(primary, { lat, lng, timeoutMs: 3500 });
+      if (!details && config.fallbackEnabled && config.reverseFallbackProvider !== source) {
+        details = await readReverseAddress(getMapOperationProvider(config.reverseFallbackProvider), { lat, lng, timeoutMs: 2000 });
+        if (details) source = config.reverseFallbackProvider;
       }
+      const nearbyLandmark = await landmarkPromise;
+      if (!details) return coordinateResult();
+      // Respect the ACTUAL selected provider's caching contract even after fallback.
+      const cacheable = operationCacheable(source, config) &&
+        (!nearbyLandmark || operationCacheable(config.reverseProvider, config));
+      const result: ReverseResponse = { address: details.address, details, source, cacheable, ...(nearbyLandmark ? { nearbyLandmark } : {}) };
+      if (cacheable) {
+        const ttl = includeLandmark ? 5 * 60_000 : 24 * 60 * 60_000;
+        setCached(cacheKey, result, Math.round(ttl * (0.9 + Math.random() * 0.2)));
+      }
+      return result;
+    });
+    if (!flight) {
+      res.status(503).set("Retry-After", "2").json({error:"Address lookup is busy; your GPS pin is unchanged.",code:"GEO_REVERSE_BUSY"});
+      return;
     }
-    const nearbyLandmark = await landmarkPromise;
-    const result = address && address.length > 4
-      ? { address, source, cacheable, ...(nearbyLandmark ? { nearbyLandmark } : {}) }
-      : { address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, source: "coords", cacheable: true };
-    if (result.cacheable) setCached(cacheKey, result, result.source === "coords" ? 60_000 : includeLandmark ? 5 * 60 * 1000 : 24 * 60 * 60 * 1000);
-    res.json(result);
+    res.json(await flight);
   } catch (error) {
     logger.warn({ err: error, provider: config.reverseProvider, operation: "reverse" }, "geo reverse upstream unavailable");
-    res.json({ address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, source: "coords", cacheable: true });
+    res.json(coordinateResult());
   }
 });
 

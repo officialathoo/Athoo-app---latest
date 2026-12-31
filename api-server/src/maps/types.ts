@@ -28,9 +28,24 @@ export interface GeoLandmark {
   distanceMeters: number;
 }
 
+/** Additive reverse-geocode contract. Coordinates remain the caller's pin. */
+export interface GeoReverseAddress {
+  address: string;
+  streetNumber?: string;
+  street?: string;
+  name?: string;
+  city?: string;
+  area?: string;
+  province?: string;
+  countryCode?: string;
+  postcode?: string;
+  precision?: GeoPrecision;
+}
+
 export interface ReverseRequest {
   lat: number;
   lng: number;
+  timeoutMs?: number;
 }
 
 export interface DirectionsRequest {
@@ -51,6 +66,7 @@ export interface MapOperationProvider {
   readonly id: string;
   search?(request: SearchRequest): Promise<GeoResult[]>;
   reverse?(request: ReverseRequest): Promise<string | null>;
+  reverseDetails?(request: ReverseRequest): Promise<GeoReverseAddress | null>;
   nearbyLandmark?(request: ReverseRequest): Promise<GeoLandmark | null>;
   directions?(request: DirectionsRequest): Promise<DirectionsResult | null>;
 }

@@ -47,9 +47,11 @@ test("temporary or unapproved geocoding results are not persisted by API or mobi
   assert.match(configuration, /customGeocodingCacheable/);
   assert.match(configuration, /operationCacheable/);
   assert.match(geo, /const cacheable = status\.searchCacheable/);
-  assert.match(geo, /const cacheable = status\.reverseCacheable/);
-  assert.match(mobile, /data\.cacheable !== false/);
-  assert.match(mobile, /reverse-geocode-cache:v3/);
+  assert.match(geo, /status\.reverseCacheable \? getCached/);
+  assert.match(geo, /const cacheable = operationCacheable\(source, config\)/);
+  assert.match(geo, /source: "coords", cacheable: false/);
+  assert.match(mobile, /data\.cacheable === true/);
+  assert.match(mobile, /reverse-geocode-cache:v4/);
 });
 
 test("connected runtime verifier checks health, maps, authentication, and real email safely", () => {
