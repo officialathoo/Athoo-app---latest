@@ -11,8 +11,9 @@ import { readRoadDirections, UNAVAILABLE_ROAD_ROUTE, type DirectionsResult } fro
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as ExpoLocation from "expo-location";
 import { getDistanceKm } from "@/utils/distance";
-import { chooseDetailedAddress, describeNearbyLandmark, isCoordinateAddress, type ResolvedAddress, type NearbyLandmark } from "./addressDetails";
+import { chooseDetailedAddress, describeNearbyLandmark, isCoordinateAddress, type ResolvedAddress, type NearbyLandmark, type ServerAddressDetails } from "./addressDetails";
 import { api } from "./api";
+import { withinAddressDeadline } from "./addressDeadline";
 
 export type AddressPrecision = "building" | "street" | "area" | "city" | "region";
 
@@ -39,40 +40,52 @@ export interface PlaceCoords {
   formattedAddress: string;
 }
 
-const REVERSE_CACHE_KEY = "athoo:reverse-geocode-cache:v3";
+const REVERSE_CACHE_KEY = "athoo:reverse-geocode-cache:v4";
 const REVERSE_CACHE_MAX = 40;
-const REVERSE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const REVERSE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const REVERSE_FRESH_MS = 60 * 1000;
 
-type ReverseCacheEntry = { key: string; address: string; storedAt: number };
+type ReverseResult = { address: string | null; details?: ServerAddressDetails; nearbyLandmark?: NearbyLandmark };
+type ReverseCacheEntry = ReverseResult & { key: string; storedAt: number };
+const reverseMemory = new Map<string, ReverseCacheEntry>();
+let hydration: Promise<void> | undefined;
+let persistTail = Promise.resolve();
 
-function reverseCacheId(lat: number, lng: number): string {
-  return `${lat.toFixed(6)},${lng.toFixed(6)}`;
+function reverseCacheId(lat: number, lng: number, includeLandmark: boolean): string {
+  // About one metre of rounding, not a coarse neighbourhood cache.
+  return `${lat.toFixed(5)},${lng.toFixed(5)}:${includeLandmark ? "landmark" : "address"}`;
 }
-
-async function readReverseCache(id: string): Promise<string | null> {
-  try {
-    const raw = await AsyncStorage.getItem(REVERSE_CACHE_KEY);
-    if (!raw) return null;
-    const entries = JSON.parse(raw) as ReverseCacheEntry[];
-    const found = entries.find((entry) => entry.key === id && Date.now() - entry.storedAt <= REVERSE_CACHE_TTL_MS);
-    return found?.address || null;
-  } catch {
-    return null;
-  }
+function getReverseCache(id: string): ReverseCacheEntry | undefined {
+  const entry = reverseMemory.get(id);
+  const ttl = id.endsWith(":landmark") ? 5 * 60_000 : REVERSE_CACHE_TTL_MS;
+  if (!entry || Date.now() - entry.storedAt > ttl || entry.storedAt > Date.now()) return;
+  return entry;
 }
-
-async function writeReverseCache(id: string, address: string): Promise<void> {
-  try {
-    const raw = await AsyncStorage.getItem(REVERSE_CACHE_KEY);
-    const existing = raw ? (JSON.parse(raw) as ReverseCacheEntry[]) : [];
-    const next = [
-      { key: id, address, storedAt: Date.now() },
-      ...existing.filter((entry) => entry.key !== id && Date.now() - entry.storedAt <= REVERSE_CACHE_TTL_MS),
-    ].slice(0, REVERSE_CACHE_MAX);
-    await AsyncStorage.setItem(REVERSE_CACHE_KEY, JSON.stringify(next));
-  } catch {
-    // Cache failure must never prevent address selection.
-  }
+function hydrateReverseCache() {
+  if (!hydration) hydration = (async () => {
+    try {
+      const raw = await AsyncStorage.getItem(REVERSE_CACHE_KEY);
+      const rows = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(rows)) return;
+      for (const entry of rows.slice(0, REVERSE_CACHE_MAX)) {
+        if (entry && typeof entry.key === "string" && typeof entry.address === "string" && typeof entry.storedAt === "number" && !reverseMemory.has(entry.key)) {
+          reverseMemory.set(entry.key, entry);
+        }
+      }
+      while (reverseMemory.size > REVERSE_CACHE_MAX) reverseMemory.delete(reverseMemory.keys().next().value!);
+    } catch { /* Storage is only an optimization. */ }
+  })();
+  return hydration;
+}
+function writeReverseCache(id: string, result: ReverseResult) {
+  reverseMemory.delete(id);
+  reverseMemory.set(id, { ...result, key: id, storedAt: Date.now() });
+  while (reverseMemory.size > REVERSE_CACHE_MAX) reverseMemory.delete(reverseMemory.keys().next().value!);
+  // Serialize writes so two parallel lookups cannot lose each other's entry.
+  persistTail = persistTail.then(async () => {
+    const entries = [...reverseMemory.values()].filter(entry => getReverseCache(entry.key)).slice(-REVERSE_CACHE_MAX);
+    await AsyncStorage.setItem(REVERSE_CACHE_KEY, JSON.stringify(entries));
+  }).catch(() => {});
 }
 
 export async function searchAddress(
@@ -112,42 +125,48 @@ export async function searchAddress(
     : [];
 }
 
-async function reverseServerAddress(lat: number, lng: number, signal?: AbortSignal, includeLandmark = false): Promise<{ address: string | null; nearbyLandmark?: NearbyLandmark }> {
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return { address: null };
-  const cacheId = reverseCacheId(lat, lng);
-  const cached = await readReverseCache(cacheId);
-
+async function reverseServerAddress(lat: number, lng: number, signal?: AbortSignal, includeLandmark = false): Promise<ReverseResult> {
+  const cacheId = reverseCacheId(lat, lng, includeLandmark);
+  const recent = getReverseCache(cacheId);
+  if (recent && Date.now() - recent.storedAt <= REVERSE_FRESH_MS) return recent;
+  // Read disk concurrently with the real network request; slow storage does not
+  // block a new GPS fix or a valid provider result.
+  void hydrateReverseCache();
   try {
-    const data = await api.request<{ address?: string; cacheable?: boolean; nearbyLandmark?: NearbyLandmark }>("/api/geo/reverse", {
+    const data = await withinAddressDeadline(5_500, signal, lookupSignal => api.request<{ address?: string; details?: ServerAddressDetails; cacheable?: boolean; nearbyLandmark?: NearbyLandmark }>("/api/geo/reverse", {
       method: "GET",
       auth: true,
       params: { lat, lng, ...(includeLandmark ? { landmark: "1" } : {}) },
-      timeoutMs: 8_000,
-      signal,
-    });
-    const address = typeof data.address === "string" ? data.address.trim() : "";
-    if (address && !isCoordinateAddress(address)) {
-      // Mapbox temporary geocoding results must not be persisted. The backend
-      // explicitly marks whether the selected provider permits local caching.
-      if (data.cacheable !== false) void writeReverseCache(cacheId, address);
-      return { address, nearbyLandmark: data.nearbyLandmark };
+      timeoutMs: 5_500,
+      signal: lookupSignal,
+    }));
+    const address = typeof data?.address === "string" ? data.address.trim() : "";
+    if (data && address && !isCoordinateAddress(address)) {
+      const result = { address, details: data.details, nearbyLandmark: data.nearbyLandmark };
+      if (data.cacheable === true && !signal?.aborted) writeReverseCache(cacheId, result);
+      return result;
     }
-  } catch {
-    // Cached address is preferable to blocking a slow/offline user flow.
-  }
-
-  return { address: cached };
+  } catch { /* Keep a nearby cached address only for the exact rounded pin. */ }
+  return getReverseCache(cacheId) || { address: null };
 }
 
-/** Resolve the most detailed genuine address from existing free sources.
- * Native geocoding has no new API key or billing requirement. Bound its wait,
- * and let the existing authenticated API or cached address handle failures.
- */
+/** Both sources run together. A usable label can be displayed immediately,
+ * without waiting for an optional street/landmark refinement. */
 let pendingNativeGeocodes = 0;
-export async function resolveLocationAddress(lat: number, lng: number, signal?: AbortSignal, includeMetadata = true, includeLandmark = false): Promise<ResolvedAddress> {
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
-    throw new RangeError("Invalid location coordinates");
+export async function resolveLocationAddress(lat: number, lng: number, signal?: AbortSignal, includeMetadata = true, includeLandmark = false, onProgress?: (address: ResolvedAddress) => void): Promise<ResolvedAddress> {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw new RangeError("Invalid location coordinates");
+  const recent = getReverseCache(reverseCacheId(lat, lng, includeLandmark));
+  if (!signal?.aborted && recent && Date.now() - recent.storedAt <= REVERSE_FRESH_MS) {
+    const cachedDetails = describeNearbyLandmark(chooseDetailedAddress(recent.address, null, lat, lng, recent.details), recent.nearbyLandmark);
+    if (cachedDetails.hasStreetDetail && (!includeMetadata || (cachedDetails.city && cachedDetails.area && cachedDetails.countryCode))) {
+      onProgress?.(cachedDetails);
+      return cachedDetails;
+    }
   }
+  let server: ReverseResult = { address: null };
+  let native: ExpoLocation.LocationGeocodedAddress | undefined;
+  const combined = () => describeNearbyLandmark(chooseDetailedAddress(server.address, native, lat, lng, server.details), server.nearbyLandmark);
+  const publish = () => { if (!signal?.aborted) onProgress?.(combined()); };
   const device = new Promise<ExpoLocation.LocationGeocodedAddress | undefined>((resolve) => {
     if (signal?.aborted) { resolve(undefined); return; }
     let completed = false;
@@ -160,37 +179,36 @@ export async function resolveLocationAddress(lat: number, lng: number, signal?: 
       resolve(value);
     };
     const onAbort = () => finish();
-    const timer = setTimeout(onAbort, 5_000);
-    // Rapidly moving a pin must not issue a native request for every old
-    // position. Only two native lookups can be outstanding, since the device
-    // SDK cannot cancel a lookup once it begins.
+    const timer = setTimeout(onAbort, 2_800);
     const startTimer = setTimeout(() => {
       if (signal?.aborted || pendingNativeGeocodes >= 2) { finish(); return; }
       pendingNativeGeocodes += 1;
       void Promise.resolve().then(() => ExpoLocation.reverseGeocodeAsync({ latitude: lat, longitude: lng }))
         .then(results => finish(results[0]), onAbort)
         .finally(() => { pendingNativeGeocodes -= 1; });
-    }, 150);
+    }, 80);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
-  const [server, address] = await Promise.all([reverseServerAddress(lat, lng, signal, includeLandmark), device]);
-  const result = chooseDetailedAddress(server.address, address, lat, lng);
-  // A nearby search match can supply city/area metadata when the device
-  // lacks those fields. Never move the GPS pin or invent a building address.
+  await Promise.all([
+    reverseServerAddress(lat, lng, signal, includeLandmark).then(value => { server = value; publish(); }),
+    device.then(value => { native = value; publish(); }),
+  ]);
+  const result = combined();
+  // New providers return actual reverse metadata; only older/partial sources
+  // need a short regional forward-search fallback. Never move the pin.
   if (includeMetadata && !signal?.aborted && (!result.city || !result.area || !result.countryCode) && !isCoordinateAddress(result.label)) {
     try {
-      const matches = await searchAddress(result.label.slice(0, 160), { latitude: lat, longitude: lng }, 5, signal, 4_000);
+      const baseLabel = chooseDetailedAddress(server.address, native, lat, lng, server.details).label;
+      const matches = await withinAddressDeadline(1_800, signal, lookupSignal => searchAddress(baseLabel.slice(0, 160), { latitude: lat, longitude: lng }, 5, lookupSignal, 1_800)) || [];
       const nearest = matches
         .filter(item => item.city?.trim() && item.area?.trim() && item.countryCode?.trim())
         .map(item => ({ item, distance: getDistanceKm(lat, lng, item.lat, item.lng) }))
         .filter(match => Number.isFinite(match.distance) && match.distance <= 0.25)
         .sort((a, b) => a.distance - b.distance)[0]?.item;
-      if (nearest) return describeNearbyLandmark({ ...result, city: result.city || nearest.city, area: result.area || nearest.area, province: result.province || nearest.province, countryCode: result.countryCode || nearest.countryCode, postcode: result.postcode || nearest.postcode }, server.nearbyLandmark);
-    } catch {
-      // Keep the original address and let the existing form validate metadata.
-    }
+      if (nearest) return { ...result, city: result.city || nearest.city, area: result.area || nearest.area, province: result.province || nearest.province, countryCode: result.countryCode || nearest.countryCode, postcode: result.postcode || nearest.postcode };
+    } catch { /* Preserve a valid pin and honest partial address. */ }
   }
-  return describeNearbyLandmark(result, server.nearbyLandmark);
+  return result;
 }
 
 export async function reverseGeocode(lat: number, lng: number, signal?: AbortSignal, includeLandmark = false): Promise<string | null> {

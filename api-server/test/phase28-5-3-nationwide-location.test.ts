@@ -12,7 +12,9 @@ const mapSource = fs.readFileSync(
 test("customer map uses fresh nationwide GPS instead of the first provider location", () => {
   assert.match(mapSource, /preferFresh:\s*true/);
   assert.match(mapSource, /requireFresh:\s*true/);
-  assert.match(mapSource, /maxCacheAgeMs:\s*2\s*\*\s*60\s*\*\s*1000/);
+  assert.match(mapSource, /maxCacheAgeMs:\s*0/);
+  assert.match(mapSource, /fastAcquisition:\s*true/);
+  assert.match(mapSource, /void getFastForegroundLocation/);
 
   assert.match(
     mapSource,
@@ -26,8 +28,11 @@ test("customer map uses fresh nationwide GPS instead of the first provider locat
 
   assert.match(
     mapSource,
-    /const nearestProvider = currentCoords[\s\S]*?getDistanceKm/,
+    /if \(!selectedProvider && userLocation && sortedProviders\.length\) setSelectedProvider\(sortedProviders\[0\]\)/,
   );
+
+  assert.match(mapSource, /getDistanceKm\(distanceOrigin\.latitude, distanceOrigin\.longitude/);
+  assert.match(mapSource, /sort\(\(a, b\) => \(a\.distanceKm/);
 
   assert.doesNotMatch(
     mapSource,

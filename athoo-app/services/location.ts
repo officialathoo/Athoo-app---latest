@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
 import { ensureForegroundLocation, type PermissionResult } from "@/lib/permissions";
+import { acquireForegroundFix } from "./fastForegroundFix";
 
 const LOCATION_CACHE_KEY = "athoo:last-known-location:v2";
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -32,6 +33,9 @@ type Options = {
   minimumFreshSamples?: number;
   /** Reject a fresh result whose reported accuracy radius exceeds this value. */
   maximumAcceptedAccuracy?: number;
+  /** Fast single-watcher acquisition for customer discovery/selection only. */
+  fastAcquisition?: boolean;
+  signal?: AbortSignal;
 };
 
 function isValidCoordinate(latitude: number, longitude: number): boolean {
@@ -44,8 +48,8 @@ function fromLocationObject(location: Location.LocationObject, source: AthooLoca
   return {
     latitude,
     longitude,
-    accuracy: typeof accuracy === "number" && Number.isFinite(accuracy) ? accuracy : null,
-    timestamp: Number(location.timestamp) || Date.now(),
+    accuracy: typeof accuracy === "number" && Number.isFinite(accuracy) && accuracy >= 0 ? accuracy : null,
+    timestamp: Number(location.timestamp) || 0,
     source,
   };
 }
@@ -56,7 +60,7 @@ async function readAppCache(maxAgeMs: number): Promise<AthooLocation | null> {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedLocation;
     if (!isValidCoordinate(parsed.latitude, parsed.longitude)) return null;
-    if (!Number.isFinite(parsed.timestamp) || Date.now() - parsed.timestamp > maxAgeMs) return null;
+    if (!Number.isFinite(parsed.timestamp) || parsed.timestamp <= 0 || Date.now() - parsed.timestamp > maxAgeMs || parsed.timestamp > Date.now() + 1000) return null;
     return { ...parsed, source: "app-cache" };
   } catch {
     return null;
@@ -222,7 +226,8 @@ export async function getFastForegroundLocation(options: Options = {}): Promise<
     if (permission !== "granted") return { permission, location: null, stale: false };
   }
 
-  const [deviceLastKnown, appCached] = await Promise.all([
+  // Fresh-only flows never need a storage or last-known-location round trip.
+  const [deviceLastKnown, appCached] = options.requireFresh ? [null, null] : await Promise.all([
     Location.getLastKnownPositionAsync({ maxAge: maxCacheAgeMs, requiredAccuracy }).catch(() => null),
     readAppCache(maxCacheAgeMs),
   ]);
@@ -244,56 +249,66 @@ export async function getFastForegroundLocation(options: Options = {}): Promise<
     return { permission, location: bestCached, stale: false };
   }
 
-  const startedAt = Date.now();
-  const requestedAccuracy = resolveExpoAccuracy(options.freshAccuracy ?? "highest");
-  let fresh: AthooLocation | null = null;
-  try {
-    const firstAttemptMs = Math.max(3_000, Math.min(timeoutMs, Math.round(timeoutMs * 0.65)));
-    const freshObject = await withTimeout(
-      Location.getCurrentPositionAsync({
-        accuracy: requestedAccuracy,
-        mayShowUserSettingsDialog: true,
-      }),
-      firstAttemptMs,
-    );
-    fresh = fromLocationObject(freshObject, "fresh");
-  } catch {
-    // Continue with a short watcher or cached coordinates.
-  }
-
-  const elapsed = Date.now() - startedAt;
-  const remainingMs = Math.max(0, timeoutMs - elapsed);
-  if (
-    remainingMs >= 1_000 &&
-    (
-      minimumFreshSamples > 1 ||
-      !fresh ||
-      fresh.accuracy == null ||
-      fresh.accuracy > requiredAccuracy
-    )
-  ) {
-    fresh = await watchForBetterLocation(
-      remainingMs,
-      requiredAccuracy,
-      requestedAccuracy === Location.Accuracy.Balanced ? Location.Accuracy.High : requestedAccuracy,
-      fresh,
-      minimumFreshSamples,
-    );
-  }
-
-  // Current-location, booking and provider-live-location workflows must never
-  // silently substitute an old device or application cache for a new GPS fix.
   const requestedMaximumAccuracy = Number(options.maximumAcceptedAccuracy);
   const maximumAcceptedAccuracy = Number.isFinite(requestedMaximumAccuracy)
     ? Math.max(requiredAccuracy, Math.min(200, requestedMaximumAccuracy))
     : Math.min(200, Math.max(75, requiredAccuracy * 2));
 
+  const startedAt = Date.now();
+  const requestedAccuracy = resolveExpoAccuracy(options.freshAccuracy ?? "highest");
+  let fresh: AthooLocation | null = null;
+  if (options.fastAcquisition && minimumFreshSamples === 1) {
+    fresh = await acquireForegroundFix({
+      watch: receive => Location.watchPositionAsync({ accuracy: requestedAccuracy, timeInterval: 500, distanceInterval: 0, mayShowUserSettingsDialog: true }, value => receive(fromLocationObject(value, "fresh"))),
+      current: async () => fromLocationObject(await Location.getCurrentPositionAsync({ accuracy: requestedAccuracy, mayShowUserSettingsDialog: true }), "fresh"),
+      timeoutMs, requiredAccuracy, maximumAccuracy: maximumAcceptedAccuracy, signal: options.signal,
+    });
+  } else {
+    try {
+      const firstAttemptMs = Math.max(3_000, Math.min(timeoutMs, Math.round(timeoutMs * 0.65)));
+      const freshObject = await withTimeout(
+        Location.getCurrentPositionAsync({
+          accuracy: requestedAccuracy,
+          mayShowUserSettingsDialog: true,
+        }),
+        firstAttemptMs,
+      );
+      fresh = fromLocationObject(freshObject, "fresh");
+    } catch {
+      // Continue with a short watcher or cached coordinates.
+    }
+
+    const elapsed = Date.now() - startedAt;
+    const remainingMs = Math.max(0, timeoutMs - elapsed);
+    if (
+      remainingMs >= 1_000 &&
+      (
+        minimumFreshSamples > 1 ||
+        !fresh ||
+        fresh.accuracy == null ||
+        fresh.accuracy > requiredAccuracy
+      )
+    ) {
+      fresh = await watchForBetterLocation(
+        remainingMs,
+        requiredAccuracy,
+        requestedAccuracy === Location.Accuracy.Balanced ? Location.Accuracy.High : requestedAccuracy,
+        fresh,
+        minimumFreshSamples,
+      );
+    }
+
+    // Current-location, booking and provider-live-location workflows must never
+    // silently substitute an old device or application cache for a new GPS fix.
+  }
+
+  if (options.signal?.aborted) return { permission, location: null, stale: false };
   if (options.requireFresh) {
     if (!fresh || fresh.accuracy == null || fresh.accuracy > maximumAcceptedAccuracy) {
       return { permission, location: null, stale: Boolean(fresh) };
     }
 
-    await writeAppCache(fresh);
+    void writeAppCache(fresh);
     return {
       permission,
       location: fresh,

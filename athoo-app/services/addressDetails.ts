@@ -24,6 +24,19 @@ export type ResolvedAddress = {
   postcode?: string;
 };
 
+export type ServerAddressDetails = {
+  address?: string;
+  streetNumber?: string;
+  street?: string;
+  name?: string;
+  city?: string;
+  area?: string;
+  province?: string;
+  countryCode?: string;
+  postcode?: string;
+  precision?: "building" | "street" | "area" | "city" | "region";
+};
+
 export type NearbyLandmark = { name: string; distanceMeters: number };
 
 const coordinatesOnly = /^[-+]?\d+(?:\.\d+)?,\s*[-+]?\d+(?:\.\d+)?$/;
@@ -74,9 +87,10 @@ export function chooseDetailedAddress(
   deviceAddress: DeviceAddress | null | undefined,
   latitude: number,
   longitude: number,
+  serverDetails?: ServerAddressDetails | null,
 ): ResolvedAddress {
   const g = deviceAddress || {};
-  const city = clean(g.city) || clean(g.subregion) || clean(g.region);
+  const city = clean(g.city) || clean(g.subregion);
   const province = clean(g.region);
   const street = clean(g.street);
   const number = clean(g.streetNumber);
@@ -98,16 +112,35 @@ export function chooseDetailedAddress(
   const chosenDevice = formattedScore > structuredScore || (formattedScore === structuredScore && formattedScore >= 3 && formatted.length > structured.length && (!number || formatted.includes(number)) && (!street || key(formatted).includes(key(street))))
     ? { label: formatted, score: formattedScore }
     : { label: structured || formatted, score: structured ? structuredScore : formattedScore };
-  const server = clean(serverAddress);
-  const serverScore = textualPrecision(server);
-  const best = serverScore > chosenDevice.score || (serverScore === chosenDevice.score && (!chosenDevice.label || (serverScore <= 2 && server.length > chosenDevice.label.length && key(server).includes(key(chosenDevice.label)))))
-    ? { label: server, score: serverScore }
-    : chosenDevice;
+  const server = clean(serverDetails?.address) || clean(serverAddress);
+  const serverStreet = clean(serverDetails?.street);
+  const serverNumber = clean(serverDetails?.streetNumber);
+  const serverLine = [serverNumber, serverStreet].filter(Boolean).join(" ");
+  const serverPrecision = serverDetails?.precision;
+  const serverScore = Math.max(textualPrecision(server), serverStreet && serverNumber || serverPrecision === "building" ? 4 : serverStreet || serverPrecision === "street" ? 3 : serverPrecision === "area" ? 2 : 0);
+  const serverLabel = serverLine && !key(server).includes(key(serverLine)) ? uniqueParts([serverLine, server]).join(", ") : server;
+  const preferServer = serverScore > chosenDevice.score || (serverScore === chosenDevice.score && ((serverStreet && !street) || !chosenDevice.label || (serverScore <= 2 && server.length > chosenDevice.label.length && key(server).includes(key(chosenDevice.label)))));
+  const best = preferServer ? { label: serverLabel, score: serverScore } : chosenDevice;
+  const serverCity = clean(serverDetails?.city);
+  const serverCountry = clean(serverDetails?.countryCode).toUpperCase();
+  const validServerCountry = /^[A-Z]{2}$/.test(serverCountry) ? serverCountry : undefined;
+  const compatible = (!serverCity || !city || key(serverCity) === key(city)) &&
+    (!validServerCountry || !countryCode || validServerCountry === countryCode);
   let label = best.score > 0 && best.label ? best.label : `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
   // Do not discard a genuine named place just because the server supplied a
   // more precise street number. Reject plus codes, coordinate/number labels.
-  if (distinctName && !key(label).includes(key(distinctName))) label = `${distinctName}, ${label}`;
-  return { label, hasStreetDetail: best.score >= 3, city: city || undefined, area: area || undefined, province: province || undefined, countryCode, postcode: postcode || undefined };
+  if (distinctName && (compatible || !preferServer) && !key(label).includes(key(distinctName))) label = `${distinctName}, ${label}`;
+  // Reverse metadata refers to the actual pin. Prefer explicit city/locality
+  // fields over an extra forward-search guess; fill missing fields only.
+  const allowServer = compatible || preferServer;
+  const allowDevice = compatible || !preferServer;
+  return { label, hasStreetDetail: best.score >= 3,
+    city: (allowServer && serverCity) || (allowDevice && city) || undefined,
+    area: (allowServer && clean(serverDetails?.area)) || (allowDevice && area) || undefined,
+    province: (allowServer && clean(serverDetails?.province)) || (allowDevice && province) || undefined,
+    countryCode: (allowServer && validServerCountry) || (allowDevice && countryCode) || undefined,
+    postcode: (allowServer && clean(serverDetails?.postcode)) || (allowDevice && postcode) || undefined };
+
 }
 
 

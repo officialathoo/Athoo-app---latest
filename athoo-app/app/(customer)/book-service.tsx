@@ -35,6 +35,7 @@ import { hasUsableStreetDetail, isCoordinateAddress, type ResolvedAddress } from
 import { resolveLocationAddress } from "@/services/maps";
 import { LocationSearchPicker, type LocationSelection } from "@/components/maps/LocationSearchPicker";
 import { getFastForegroundLocation } from "@/services/location";
+import { foregroundLocationMessage } from "@/services/fastForegroundFix";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const LIVE_LOCATION_CONSENT_KEY = "athoo_live_location_consent_v1";
@@ -285,10 +286,12 @@ export default function BookServiceScreen() {
     setGpsAccuracyText("Acquiring GPS…");
     try {
       const result = await getFastForegroundLocation({
-        timeoutMs: 12_000,
-        maxCacheAgeMs: 5 * 60 * 1000,
+        timeoutMs: 7_000,
+        maxCacheAgeMs: 0,
         requiredAccuracy: 60,
-        freshAccuracy: "highest",
+        freshAccuracy: "high",
+        fastAcquisition: true,
+        signal: operation.signal,
         preferFresh: true,
         requireFresh: true,
         rationaleTitle: "Location permission",
@@ -297,28 +300,32 @@ export default function BookServiceScreen() {
       if (!operation.isCurrent()) return;
       if (!result.location) {
         setGpsAccuracyText("");
-        showError("Location Error", "Could not detect your location. Please check GPS or search your address manually.");
+        showError("Location unavailable", foregroundLocationMessage(result.permission, result.stale));
         return;
       }
 
       if (result.location.accuracy != null) {
-        setGpsAccuracyText(`GPS: ±${Math.round(result.location.accuracy)} m${result.stale ? " (cached)" : ""}`);
+        setGpsAccuracyText(`GPS: ±${Math.round(result.location.accuracy)} m${result.stale ? " (approximate)" : ""}`);
       }
       const coords = { latitude: result.location.latitude, longitude: result.location.longitude };
       setUserLocation(coords);
 
       setLocationMeta(null);
-      setAddress("");
-      const details = await resolveLocationAddress(coords.latitude, coords.longitude, operation.signal, true, true);
+      setAddress(`${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}`);
+      setLoadingAddress(false);
+      setReversingGeo(true);
+      const details = await resolveLocationAddress(coords.latitude, coords.longitude, operation.signal, true, true, partial => {
+        if (operation.isCurrent()) setAddress(partial.label);
+      });
       if (!operation.isCurrent()) return;
       const meta = locationMetaFromDetails(details, "current", result.location.accuracy);
       setAddress(details.label);
       setLocationMeta(meta);
-      if (!meta) showError("Confirm service area", "We found your GPS pin but could not confirm its city and area. Please search the exact address.");
+      if (!meta) showError("Address needs confirmation", "Your GPS pin is available. Search the exact address or adjust the pin to confirm the city and area before booking.");
     } catch {
-      if (operation.isCurrent()) { setGpsAccuracyText(""); showError("Location Error", "Could not detect your location."); }
+      if (operation.isCurrent()) { setGpsAccuracyText(""); showError("Location unavailable", "Retry location or choose an address manually. Your last selected address is unchanged."); }
     } finally {
-      if (operation.isCurrent()) { setLoadingAddress(false); operation.cancel(); }
+      if (operation.isCurrent()) { setLoadingAddress(false); setReversingGeo(false); operation.cancel(); }
     }
   };
 
@@ -331,7 +338,7 @@ export default function BookServiceScreen() {
     setAddress("");
     setReversingGeo(true);
     try {
-      const details = await resolveLocationAddress(latitude, longitude, operation.signal);
+      const details = await resolveLocationAddress(latitude, longitude, operation.signal, true, false, partial => { if (operation.isCurrent()) setAddress(partial.label); });
       if (!operation.isCurrent()) return;
       setAddress(details.label);
       setLocationMeta(locationMetaFromDetails(details, "pin"));
@@ -869,7 +876,7 @@ export default function BookServiceScreen() {
                   <View style={styles.cityOnlyWarn}>
                     <Icon name="alert-triangle" size={12} color={theme.colors.warning} />
                     <Text style={styles.cityOnlyWarnText}>
-                      Address looks like only a city name. Adding house/street details helps the provider find you.
+                      The map only supplied an area or incomplete address. Add the house, street or landmark so the provider can find you.
                     </Text>
                   </View>
                 )}

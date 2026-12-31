@@ -17,6 +17,7 @@ import { Icon } from "@/components/ui/Icon";
 import { useTheme } from "@/context/ThemeContext";
 import { useLang } from "@/context/LanguageContext";
 import { getFastForegroundLocation } from "@/services/location";
+import { foregroundLocationMessage } from "@/services/fastForegroundFix";
 import { openExternalMapSearch } from "@/services/externalMaps";
 import { resolveLocationAddress, searchAddress, type PlaceSuggestion } from "@/services/maps";
 
@@ -115,6 +116,7 @@ export function LocationSearchPicker({
   const [recents, setRecents] = useState<RecentLocation[]>([]);
   const [searching, setSearching] = useState(false);
   const [locating, setLocating] = useState(false);
+  const [gpsStatus, setGpsStatus] = useState("");
   const [message, setMessage] = useState("");
   const searchOperation = useRef(createLatestOperation()).current;
   const gpsOperation = useRef(createLatestOperation()).current;
@@ -126,13 +128,15 @@ export function LocationSearchPicker({
     gpsBusy.current = false;
     setSearching(false);
     setLocating(false);
+    setGpsStatus("");
   }, [searchOperation, gpsOperation]);
   const close = useCallback(() => { selecting.current = true; cancelPending(); onClose(); }, [cancelPending, onClose]);
   const changeQuery = useCallback((value: string) => {
     searchOperation.cancel();
+    gpsOperation.cancel(); gpsBusy.current = false; setLocating(false); setGpsStatus("");
     setResults([]);
     setQuery(value);
-  }, [searchOperation]);
+  }, [searchOperation, gpsOperation]);
 
   useEffect(() => {
     if (!visible) { cancelPending(); return; }
@@ -197,13 +201,16 @@ export function LocationSearchPicker({
     gpsBusy.current = true;
     const operation = gpsOperation.begin();
     setLocating(true);
+    setGpsStatus(tr("Getting GPS position…"));
     setMessage("");
     try {
       const result = await getFastForegroundLocation({
-        timeoutMs: 12_000,
+        timeoutMs: 7_000,
         maxCacheAgeMs: 2 * 60 * 1000,
         requiredAccuracy: 60,
-        freshAccuracy: "highest",
+        freshAccuracy: "high",
+        fastAcquisition: true,
+        signal: operation.signal,
         preferFresh: true,
         requireFresh: true,
         rationaleTitle: tr("Location permission"),
@@ -211,16 +218,17 @@ export function LocationSearchPicker({
       });
       if (!operation.isCurrent()) return;
       if (!result.location) {
-        setMessage(tr("We could not get an accurate location. Search for your address or place the pin on the map."));
+        setMessage(tr(foregroundLocationMessage(result.permission, result.stale)));
         return;
       }
-      const details = await resolveLocationAddress(result.location.latitude, result.location.longitude, operation.signal, true, true);
+      setGpsStatus(tr("GPS pin found. Looking up the address…"));
+      const details = await resolveLocationAddress(result.location.latitude, result.location.longitude, operation.signal, true, true, partial => {
+        if (operation.isCurrent()) setGpsStatus(partial.label);
+      });
       if (!operation.isCurrent()) return;
       const { city, area } = details;
-      if (!city || !area || !details.countryCode) {
-        setMessage(tr("We found your pin but could not confirm its city and area. Search for the exact address or choose it on the map."));
-        return;
-      }
+      // Keep a valid GPS pin even when reverse geocoding is incomplete.
+      // Booking forms still verify city/area and ask for missing address details.
       commit({
         latitude: result.location.latitude,
         longitude: result.location.longitude,
@@ -235,9 +243,9 @@ export function LocationSearchPicker({
         accuracy: result.location.accuracy,
       });
     } catch {
-      if (operation.isCurrent()) setMessage(tr("We could not get your location. Search for an address or choose it on the map."));
+      if (operation.isCurrent()) setMessage(tr("Location is temporarily unavailable. Retry or choose an address manually."));
     } finally {
-      if (operation.isCurrent()) { gpsBusy.current = false; setLocating(false); operation.cancel(); }
+      if (operation.isCurrent()) { gpsBusy.current = false; setLocating(false); setGpsStatus(""); operation.cancel(); }
     }
   }, [commit, gpsOperation, tr]);
 
@@ -333,6 +341,9 @@ export function LocationSearchPicker({
           ) : null}
         </View>
 
+        {locating && gpsStatus ? (
+          <View style={[styles.messageBox, { backgroundColor: theme.colors.infoSoft }]}><Text style={[styles.messageText, { color: theme.colors.text, textAlign, writingDirection }]}>{gpsStatus}</Text></View>
+        ) : null}
         {message ? (
           <View style={[styles.messageBox, { backgroundColor: theme.colors.surfaceAlt }]}> 
             <Text style={[styles.messageText, { color: theme.colors.textSecondary, textAlign, writingDirection }]}>{message}</Text>

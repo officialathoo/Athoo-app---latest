@@ -71,31 +71,32 @@ export default function CustomerMapScreen() {
 
   useEffect(() => {
     let alive = true;
+    const gps = new AbortController();
 
     async function load() {
       setLoading(true);
       setLoadError("");
-      try {
-        const [locationResult, providerResponse, addressResponse] = await Promise.all([
-          getFastForegroundLocation({
-            timeoutMs: 12_000,
-            maxCacheAgeMs: 2 * 60 * 1000,
+      // A GPS acquisition must never block the provider list or the map.
+      void getFastForegroundLocation({
+            timeoutMs: 7_000,
+            maxCacheAgeMs: 0,
             requiredAccuracy: 60,
-            freshAccuracy: "highest",
+            freshAccuracy: "high",
+            fastAcquisition: true,
+            signal: gps.signal,
             preferFresh: true,
             requireFresh: true,
             rationaleTitle: tr("Location permission"),
             rationaleBody: tr("Athoo uses your location to show nearby providers and let you choose an accurate service address."),
-          }),
+          }).then(result => {
+            if (alive && result.location) setUserLocation({ latitude: result.location.latitude, longitude: result.location.longitude });
+          }).catch(() => {});
+      try {
+        const [providerResponse, addressResponse] = await Promise.all([
           api.getProviders(serviceId && serviceId !== "all" ? serviceId : undefined),
           api.getAddresses().catch(() => ({ addresses: [] })),
         ]);
         if (!alive) return;
-
-        const currentCoords = locationResult.location
-          ? { latitude: locationResult.location.latitude, longitude: locationResult.location.longitude }
-          : null;
-        if (currentCoords) setUserLocation(currentCoords);
 
         const raw = (providerResponse.providers as Provider[]) || [];
         const mapped: ExtendedProvider[] = raw.flatMap((provider) => {
@@ -109,13 +110,7 @@ export default function CustomerMapScreen() {
 
         setProviders(mapped);
         const requestedProvider = providerId ? mapped.find((provider) => provider.id === providerId) || null : null;
-        const nearestProvider = currentCoords
-          ? [...mapped].sort((a, b) => (
-              getDistanceKm(currentCoords.latitude, currentCoords.longitude, a.latitude, a.longitude)
-              - getDistanceKm(currentCoords.latitude, currentCoords.longitude, b.latitude, b.longitude)
-            ))[0] || null
-          : null;
-        setSelectedProvider(requestedProvider || nearestProvider);
+        setSelectedProvider(requestedProvider);
         setSavedLocations(
           Array.isArray((addressResponse as any)?.addresses)
             ? (addressResponse as any).addresses.map((address: any) => ({
@@ -136,7 +131,7 @@ export default function CustomerMapScreen() {
 
     void load();
     return () => {
-      alive = false;
+      alive = false; gps.abort();
     };
   }, [providerId, reloadKey, serviceId, tr]);
 
@@ -166,6 +161,9 @@ export default function CustomerMapScreen() {
     if (refreshed) setSelectedProvider(refreshed);
   }, [providersWithDistance, selectedProvider?.id]);
 
+  useEffect(() => {
+    if (!selectedProvider && userLocation && sortedProviders.length) setSelectedProvider(sortedProviders[0]);
+  }, [selectedProvider, providerId, userLocation, sortedProviders]);
   const selectedCategory = getCategoryBySlug(serviceId || "");
   const mapCenter = pickedLocation || userLocation;
 

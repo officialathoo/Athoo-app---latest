@@ -12,7 +12,7 @@ test("Phase 30.2M migrates customer Search road metrics to the provider-id helpe
 
   assert.match(
     search,
-    /import \{ getProviderRouteMetricsBatch, reverseGeocode \} from "@\/services\/maps";/,
+    /import \{ getProviderRouteMetricsBatch, resolveLocationAddress \} from "@\/services\/maps";/,
   );
   assert.match(search, /void getProviderRouteMetricsBatch\(userLat, userLng, candidates\)/);
   assert.doesNotMatch(search, /\bgetRouteMetricsBatch\(userLat, userLng, candidates\)/);
