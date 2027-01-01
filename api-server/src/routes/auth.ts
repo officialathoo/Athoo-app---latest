@@ -1353,7 +1353,7 @@ router.post("/set-password", requireAuth, async (req: AuthRequest, res: Response
       const valid = await bcrypt.compare(currentPassword, user.password);
 
       if (!valid) {
-        res.status(401).json({ error: "Current password is incorrect" });
+        res.status(400).json({ error: "Current password is incorrect", code: "CURRENT_PASSWORD_INVALID" });
         return;
       }
     }

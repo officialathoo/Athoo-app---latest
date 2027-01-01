@@ -81,6 +81,11 @@ test("credential change and revocation atomically remove private push ownership 
     for(const malformed of [[],{"bad":"shape"},"short","é".repeat(37)]) {
       assert.equal((await request("/api/auth/set-password",c.token,deviceA,{currentPassword:password,newPassword:malformed})).status,400);
     }
+    for(const path of ["/api/auth/set-password","/api/me/account/password"]) {
+      const wrong=await request(path,c.token,deviceA,{oldPassword:"wrong-password",currentPassword:"wrong-password",newPassword:"synthetic-valid-password"});
+      assert.equal(wrong.status,400);assert.equal(wrong.body.code,"CURRENT_PASSWORD_INVALID");
+    }
+    assert.deepEqual(await pushValues(),["ExpoPushToken[synthetic-password-token]"]);
     // Fault after password update and session revoke: everything rolls back.
     await db.execute(sql.raw("CREATE FUNCTION ci_fail_revocation_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.user_id = 'session-revoke-ci' THEN RAISE EXCEPTION 'synthetic rollback'; END IF; RETURN OLD; END; $$"));
     await db.execute(sql.raw("CREATE TRIGGER ci_fail_revocation_delete BEFORE DELETE ON push_tokens FOR EACH ROW EXECUTE FUNCTION ci_fail_revocation_delete()"));
@@ -97,7 +102,7 @@ test("credential change and revocation atomically remove private push ownership 
     const results=await Promise.all(attempts.map(({path,newPassword})=>request(path,c.token,deviceA,{oldPassword:password,currentPassword:password,newPassword})));
     const wins=results.flatMap((r,i)=>r.status===200?[i]:[]);
     assert.equal(wins.length,1,JSON.stringify(results.map(r=>r.status)));
-    assert.ok(results.every(r=>[200,401,409].includes(r.status)));
+    assert.ok(results.every(r=>[200,400,401,409].includes(r.status)));
     assert.ok(await bcrypt.compare(attempts[wins[0]].newPassword,(await getUser()).password!));
     await assertCleared();
     assert.equal(await rotateSession(c.refreshToken,{deviceId:deviceA}),null);
@@ -109,7 +114,7 @@ test("credential change and revocation atomically remove private push ownership 
     await revokeAllUserSessions(id,"synthetic_block");
     await assertCleared();
     assert.deepEqual(await pushValues(otherId),["ExpoPushToken[synthetic-other-token]"]);
-    console.log(JSON.stringify({competingPasswordChanges:attempts.length,winners:wins.length,rollbackVerified:true,staleDevicePreservedReplacement:true,invalidInputs:4,remoteRevocation:true,refreshMismatch:true,crossAccountIsolation:true,blockedStaleProofRejected:true}));
+    console.log(JSON.stringify({competingPasswordChanges:attempts.length,winners:wins.length,rollbackVerified:true,staleDevicePreservedReplacement:true,invalidInputs:4,wrongPasswordRetainsSession:true,remoteRevocation:true,refreshMismatch:true,crossAccountIsolation:true,blockedStaleProofRejected:true}));
   } finally {
     connections.forEach(unregisterSessionConnection);
     await new Promise<void>(resolve=>server.close(()=>resolve()));

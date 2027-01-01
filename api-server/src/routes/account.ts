@@ -338,7 +338,7 @@ router.post("/password", async (req: AuthRequest, res) => {
     if (user.password) {
       if (typeof oldPassword !== "string" || oldPassword.length > 1024) return res.status(400).json({ error: "Current password is required" });
       const ok = await bcrypt.compare(oldPassword, user.password);
-      if (!ok) return res.status(401).json({ error: "Old password is incorrect" });
+      if (!ok) return res.status(400).json({ error: "Old password is incorrect", code: "CURRENT_PASSWORD_INVALID" });
     }
     const hashed = await bcrypt.hash(newPassword, 10);
     const changed = await commitAccountPasswordChange({
