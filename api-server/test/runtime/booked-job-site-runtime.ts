@@ -18,7 +18,7 @@ after(async()=>{ stopRateLimitStore(); await pool.end(); });
 
 test("only the provider GPS at the saved site enables arrival, remote PIN lifecycle and atomic pin locking", {timeout:90_000}, async()=>{
   await startRateLimitStore();
-  const user = (n:number,role:string)=>({id:"job-site-ci-"+n,publicId:"JSC-"+n,phone:"0300000970"+n,name:"Synthetic job site account "+n,role,accountStatus:"active",isVerified:true,verificationStatus:"approved",isAvailable:true,pendingCommission:0,commissionLimit:100000,latitude:role==="customer"?"31.5":"33.7",longitude:role==="customer"?"74.3":"73.05"});
+  const user = (n:number,role:string)=>({id:"job-site-ci-"+n,publicId:"JSC-"+n,phone:"0300000650"+n,name:"Synthetic job site account "+n,role,accountStatus:"active",isVerified:true,verificationStatus:"approved",isAvailable:true,pendingCommission:0,commissionLimit:100000,latitude:role==="customer"?"31.5":"33.7",longitude:role==="customer"?"74.3":"73.05"});
   const customer=user(1,"customer"), provider=user(2,"provider"), outsider=user(3,"provider");
   await db.insert(usersTable).values([customer,provider,outsider]);
   const device="isolated-job-site-device";
