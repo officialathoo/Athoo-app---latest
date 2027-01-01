@@ -24,7 +24,7 @@ const CUSTOMER_FAQS: FAQ[] = [
   },
   {
     keywords: ["start otp", "arrival otp", "provider arrived", "confirm arrival", "otp to start"],
-    answer: "When your provider arrives at your doorstep:\n\n• They will show you a 4-digit Start OTP on their app\n• Enter this OTP in your booking screen to confirm their arrival\n• The job timer starts immediately after you enter the OTP\n\nThis OTP confirms the provider physically arrived — never share it before they're at your door!",
+    answer: "When your provider reaches the booked service location:\n\n• Their app checks their GPS against the saved job pin. Your phone can be elsewhere.\n• The 4-digit Start OTP appears in your booking screen.\n• Share it only once you confirm their arrival; the provider enters it to start the timer.\n\nYou can share the code remotely. Never share before confirming arrival.",
   },
   {
     keywords: ["complete otp", "completion otp", "finish service", "end job", "close booking", "job done"],
@@ -167,11 +167,11 @@ const PROVIDER_FAQS: FAQ[] = [
   },
   {
     keywords: ["start otp", "arrive", "arrival", "begin job", "how to start job", "customer otp"],
-    answer: "When you arrive at the customer's location:\n\n1. Tap 'I've Arrived' on your job screen\n2. Ask the customer for their 4-digit Start OTP (shown on their app)\n3. Enter the OTP to begin the job timer\n4. The timer starts tracking your work hours from this moment\n\nNever enter the Start OTP until you are physically at the customer's location.",
+    answer: "When you reach the booked service address:\n\n1. Tap 'I've Arrived' so Athoo checks your GPS against the saved job pin.\n2. Ask the customer for their 4-digit Start OTP, shown on their app. They may share it remotely.\n3. Enter the OTP to begin the job timer.\n\nThe customer does not need to be at the service location.",
   },
   {
     keywords: ["complete", "completion otp", "finish", "end job", "close booking", "job done", "how to complete"],
-    answer: "When the work is complete:\n\n1. Confirm with the customer that they're satisfied\n2. Tap 'Generate Completion OTP' in your job screen\n3. Show the 4-digit OTP to the customer\n4. They'll enter it in their app to close the booking\n5. Your earnings are instantly credited to your wallet!\n\nOnly generate the Completion OTP when the job is fully finished.",
+    answer: "When the work is complete:\n\n1. Confirm with the customer that they're satisfied\n2. Tap 'Generate Completion OTP' in your job screen\n3. Ask the customer for the 4-digit OTP displayed in their booking screen.\n4. Enter it in your app to close the booking. The customer can confirm remotely.\n5. Your earnings are recorded in your account.\n\nOnly generate the Completion OTP when the job is fully finished.",
   },
   {
     keywords: ["earn", "earning", "salary", "payment", "income", "how much do i earn", "wage", "pay"],

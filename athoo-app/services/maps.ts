@@ -13,9 +13,11 @@ import * as ExpoLocation from "expo-location";
 import { getDistanceKm } from "@/utils/distance";
 import { chooseDetailedAddress, describeNearbyLandmark, isCoordinateAddress, type ResolvedAddress, type NearbyLandmark, type ServerAddressDetails } from "./addressDetails";
 import { api } from "./api";
+import { parseCoordinateSearch, exactCoordinateSuggestion } from "./coordinateSearch";
+import { validCoordinatePair } from "./addressDetails";
 import { withinAddressDeadline } from "./addressDeadline";
 
-export type AddressPrecision = "building" | "street" | "area" | "city" | "region";
+export type AddressPrecision = "building" | "street" | "area" | "city" | "region" | "coordinate";
 
 export interface PlaceSuggestion {
   placeId: string;
@@ -96,7 +98,18 @@ export async function searchAddress(
   timeoutMs = 9_000,
 ): Promise<PlaceSuggestion[]> {
   const trimmed = query.replace(/\s+/g, " ").trim();
-  if (trimmed.length < 3) return [];
+  if (trimmed.length < 3 || trimmed.length > 160 || signal?.aborted) return [];
+  const coordinate = parseCoordinateSearch(trimmed);
+  if (coordinate.kind === "invalid") return [];
+  if (coordinate.kind === "coordinate") {
+    const { latitude, longitude } = coordinate;
+    // Reverse lookup supplies descriptive metadata only; it may never move
+    // or replace the exact coordinates explicitly entered by the user.
+    const details = await withinAddressDeadline(Math.min(timeoutMs, 7500), signal, lookupSignal =>
+      resolveLocationAddress(latitude, longitude, lookupSignal, true, true));
+    if (signal?.aborted) return [];
+    return [exactCoordinateSuggestion(coordinate, details)];
+  }
   const data = await api.request<{ results?: PlaceSuggestion[] }>(
     "/api/geo/search",
     {
@@ -118,8 +131,7 @@ export async function searchAddress(
         .filter((result) =>
           typeof result?.label === "string" &&
           typeof result?.primary === "string" &&
-          Number.isFinite(Number(result?.lat)) &&
-          Number.isFinite(Number(result?.lng)),
+          validCoordinatePair(result?.lat, result?.lng),
         )
         .map((result) => ({ ...result, lat: Number(result.lat), lng: Number(result.lng) }))
     : [];
@@ -199,6 +211,7 @@ export async function resolveLocationAddress(lat: number, lng: number, signal?: 
   if (includeMetadata && !signal?.aborted && (!result.city || !result.area || !result.countryCode) && !isCoordinateAddress(result.label)) {
     try {
       const baseLabel = chooseDetailedAddress(server.address, native, lat, lng, server.details).label;
+      if (parseCoordinateSearch(baseLabel).kind !== "text") return result;
       const matches = await withinAddressDeadline(1_800, signal, lookupSignal => searchAddress(baseLabel.slice(0, 160), { latitude: lat, longitude: lng }, 5, lookupSignal, 1_800)) || [];
       const nearest = matches
         .filter(item => item.city?.trim() && item.area?.trim() && item.countryCode?.trim())

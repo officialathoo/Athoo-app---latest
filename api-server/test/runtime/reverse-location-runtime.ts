@@ -23,7 +23,7 @@ test("authenticated reverse geocode returns detailed fields, bounds duplicate up
   const originalFetch=globalThis.fetch;
   process.env.MAP_PROVIDER="tomtom"; process.env.MAP_REVERSE_PROVIDER="tomtom";process.env.MAP_PROVIDER_FALLBACK_ENABLED="false";
   process.env.TOMTOM_API_KEY="synthetic-geocode-key";process.env.TOMTOM_BASE_URL="https://geo-fixture.example.invalid";
-  let reverseCalls=0, landmarkCalls=0, fail=false;
+  let reverseCalls=0, landmarkCalls=0, searchCalls=0, fail=false;
   globalThis.fetch=async(input,options)=>{
     const url=new URL(String(input));
     if(url.hostname!=="geo-fixture.example.invalid")return originalFetch(input,options);
@@ -37,6 +37,15 @@ test("authenticated reverse geocode returns detailed fields, bounds duplicate up
     if(url.pathname.includes("nearbySearch")){
       landmarkCalls++;
       return Response.json({results:[{poi:{name:"Fixture Hospital"},position:{lat:33.7,lon:73.1}}]});
+    }
+    if(url.pathname.includes("/search/2/search/")){
+      searchCalls++;
+      if(fail)return new Response("provider unavailable",{status:503});
+      const query=decodeURIComponent(url.pathname.split("/").at(-1)!.replace(/\.json$/,""));
+      assert.equal(url.searchParams.get("countrySet"),"PK");
+      assert.equal(url.searchParams.get("typeahead"),"true");
+      const result = query.startsWith("22-A") ? {type:"Point Address"} : {type:"POI",poi:{name:"Fixture Local Workshop"}};
+      return Response.json({results:[{...result,id:"fixture-search-id",position:{lat:33.7,lon:73.1},address:{streetNumber:"22-A",streetName:"Fixture Lane",municipalitySubdivision:"Fixture District",municipality:"Fixture City",countryCode:"PK",freeformAddress:"Fixture District, Fixture City"}}]});
     }
     throw Error("Unexpected synthetic provider request");
   };
@@ -68,7 +77,19 @@ test("authenticated reverse geocode returns detailed fields, bounds duplicate up
     const recovery=await req("lat=33.71&lng=73.11");
     assert.equal(recovery.status,200);assert.match(recovery.body.address,/22-A Fixture Lane/);
     assert.equal(reverseCalls,3);
-    console.log(JSON.stringify({concurrentRequests:24,upstreamCallsForBurst:1,landmarkCallsForBurst:1,cacheHit:true,authRejected:true,invalidCoordinatesRejected:6,outageRecovered:true}));
+    const search = async (q:string) => {
+      const r=await originalFetch(base+"/api/geo/search?"+new URLSearchParams({q,lat:"33.7",lng:"73.1",limit:"5"}),{headers:{Authorization:"Bearer "+token,"X-Athoo-Device-Id":device},signal:AbortSignal.timeout(15000)});
+      assert.equal(r.status,200);return await r.json();
+    };
+    const house=await search("22-A Fixture Lane, Fixture City");
+    assert.match(house.results[0].primary,/22-A Fixture Lane/);
+    const place=await search("Fixture Local Workshop");
+    assert.equal(place.results[0].primary,"Fixture Local Workshop");
+    assert.equal((await search("Fixture Local Workshop")).results[0].label,place.results[0].label);
+    assert.equal(searchCalls,2);
+    fail=true;assert.equal((await search("Fixture Small Shop")).results.length,0);
+    fail=false;assert.equal((await search("Fixture Small Shop")).results.length,1);assert.equal(searchCalls,4);
+    console.log(JSON.stringify({manualHouseSearch:true,manualSmallPoiSearch:true,searchOutageRecovery:true,concurrentRequests:24,upstreamCallsForBurst:1,landmarkCallsForBurst:1,cacheHit:true,authRejected:true,invalidCoordinatesRejected:6,outageRecovered:true}));
   }finally{
     globalThis.fetch=originalFetch;
     await new Promise<void>(resolve=>server.close(()=>resolve()));

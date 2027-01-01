@@ -303,7 +303,7 @@ router.get("/tiles/:z/:x/:y.png", async (req, res) => {
 });
 
 router.get("/search", requireAuth, async (req: AuthRequest, res: Response) => {
-  const query = String(req.query.q || "").replace(/\s+/g, " ").trim();
+  const query = typeof req.query.q === "string" ? req.query.q.replace(/\s+/g, " ").trim() : "";
   const biasLat = Number(req.query.lat);
   const biasLng = Number(req.query.lng);
   const bias = validCoordinate(biasLat, biasLng) ? { lat: biasLat, lng: biasLng } : undefined;
@@ -319,8 +319,8 @@ router.get("/search", requireAuth, async (req: AuthRequest, res: Response) => {
   const config = getMapProviderConfiguration(runtimeOverrides);
   const status = getMapConfigurationStatus(runtimeOverrides);
   const cacheable = status.searchCacheable;
-  const biasKey = bias ? `${bias.lat.toFixed(2)},${bias.lng.toFixed(2)}` : "pk";
-  const cacheKey = `search:${config.searchProvider}:${query.toLowerCase()}:${biasKey}:${limit}`;
+  const biasKey = bias ? `${bias.lat.toFixed(3)},${bias.lng.toFixed(3)}` : "pk";
+  const cacheKey = `search:v2:${config.searchProvider}:${config.fallbackEnabled ? config.searchFallbackProvider : "disabled"}:${query.toLowerCase()}:${biasKey}:${limit}`;
   const cached = cacheable ? getCached<GeoResult[]>(cacheKey) : null;
   if (cached) {
     res.json({ results: cached, source: `${config.searchProvider}-cache`, cacheable: true });
@@ -329,17 +329,26 @@ router.get("/search", requireAuth, async (req: AuthRequest, res: Response) => {
 
   try {
     const primary = getMapOperationProvider(config.searchProvider);
-    const primaryResults = primary?.search ? await primary.search({ query, limit, bias }) : [];
+    let degraded = false;
+    const safelySearch = async (provider: ReturnType<typeof getMapOperationProvider>, requested: number) => {
+      try { return provider?.search ? await provider.search({ query, limit: requested, bias }) : []; }
+      catch { degraded = true; return []; }
+    };
+    const primaryResults = await safelySearch(primary, limit);
     let fallbackResults: GeoResult[] = [];
     if (config.fallbackEnabled && primaryResults.length < Math.min(4, limit)) {
       const fallback = getMapOperationProvider(config.searchFallbackProvider);
       if (fallback?.search && config.searchFallbackProvider !== config.searchProvider) {
-        fallbackResults = await fallback.search({ query, limit: Math.min(8, limit), bias });
+        fallbackResults = await safelySearch(fallback, Math.min(8, limit));
       }
     }
     const results = rankSearchResults(mergeResults(primaryResults, fallbackResults), bias, config.searchProvider, query).slice(0, limit);
-    if (cacheable) setCached(cacheKey, results, 5 * 60 * 1000);
-    res.json({ results, source: results.length ? config.searchProvider : "unavailable", cacheable });
+    // Do not cache a provider outage, empty result, or data from a
+    // fallback whose cache policy differs from the primary provider.
+    const canCache = cacheable && !degraded && results.length > 0 &&
+      results.every(item => item.source === config.searchProvider || (config.fallbackEnabled && item.source === config.searchFallbackProvider && operationCacheable(config.searchFallbackProvider, config)));
+    if (canCache) setCached(cacheKey, results, 5 * 60 * 1000);
+    res.json({ results, source: results[0]?.source || "unavailable", cacheable: canCache });
   } catch (error) {
     logger.warn({ err: error, provider: config.searchProvider, operation: "search" }, "geo search upstream unavailable");
     res.json({ results: [], source: "unavailable", cacheable: false });

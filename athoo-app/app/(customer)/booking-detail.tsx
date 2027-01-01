@@ -34,7 +34,8 @@ import { shareBookingInvoice } from "@/utils/bookingInvoicePdf";
 import { buildRepeatBookingParams } from "@/utils/repeatBooking";
 import { createOperationGate, createPayloadRetryIdentity } from "@/services/operationGate";
 import { apiErrorToMessage } from "@/lib/apiError";
-import { getFastForegroundLocation } from "@/services/location";
+import { LocationSearchPicker, type LocationSelection } from "@/components/maps/LocationSearchPicker";
+import { getBookingJobSite } from "@/services/jobSite";
 import { openExternalMap, openExternalDirections } from "@/services/externalMaps";
 
 function getStatusConfig(theme: AthooTheme) {
@@ -68,29 +69,7 @@ function isValidCoordPair(latitude?: number | null, longitude?: number | null) {
 }
 
 function getCustomerCoords(booking: any) {
-  const latCandidates = [
-    booking?.customerLat,
-    booking?.customerLatitude,
-    booking?.pickedLat,
-    booking?.lat,
-    booking?.latitude,
-  ];
-  const lngCandidates = [
-    booking?.customerLng,
-    booking?.customerLongitude,
-    booking?.pickedLng,
-    booking?.lng,
-    booking?.longitude,
-  ];
-
-  const lat = latCandidates.map(toCoord).find((v) => typeof v === "number");
-  const lng = lngCandidates.map(toCoord).find((v) => typeof v === "number");
-
-  if (typeof lat === "number" && typeof lng === "number" && isValidCoordPair(lat, lng)) {
-    return { latitude: lat, longitude: lng };
-  }
-
-  return null;
+  return getBookingJobSite(booking);
 }
 
 function getProviderCoords(booking: any) {
@@ -152,6 +131,8 @@ export default function BookingDetailScreen() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [realtimeProviderCoords, setRealtimeProviderCoords] = useState<{ latitude: number; longitude: number } | null>(null);
   const [isUpdatingJobLocation, setIsUpdatingJobLocation] = useState(false);
+  const [jobLocationPickerVisible, setJobLocationPickerVisible] = useState(false);
+  const jobLocationGate = useRef(createOperationGate()).current;
   const [bookingLoadAttempted, setBookingLoadAttempted] = useState(false);
   const [bookingRetrying, setBookingRetrying] = useState(false);
   const [openingChat, setOpeningChat] = useState(false);
@@ -267,28 +248,28 @@ export default function BookingDetailScreen() {
     }
   };
 
-  const handleUpdateJobLocation = async () => {
-    if (!booking || !bookingId) return;
+  const handleUpdateJobLocation = async (selection: LocationSelection) => {
+    if (!booking || !bookingId || booking.providerArrivedAt || booking.jobStartedAt ||
+        !["pending", "accepted"].includes(booking.status)) return;
+    if (!selection.city || !selection.area || !selection.countryCode) {
+      showToast("Choose an address with a verified city and area, or contact support if the pin cannot be resolved.");
+      return;
+    }
+    const release = jobLocationGate.acquire();
+    if (!release) return;
     setIsUpdatingJobLocation(true);
     try {
-      const result = await getFastForegroundLocation({
-        timeoutMs: 8_000,
-        requiredAccuracy: 75,
-        freshAccuracy: "highest",
-        preferFresh: true,
-        rationaleTitle: "Location permission",
-        rationaleBody: "Athoo uses your location to update the job pin for the provider.",
+      await api.updateCustomerLocation(bookingId, selection.latitude, selection.longitude, selection.address, {
+        city: selection.city, area: selection.area, province: selection.province,
+        countryCode: selection.countryCode, source: selection.source,
+        accuracy: selection.accuracy, confirmedAt: selection.confirmedAt || new Date().toISOString(),
       });
-      if (!result.location) {
-        showToast("Could not get a usable location. Please check GPS and try again.");
-        return;
-      }
-      await api.updateCustomerLocation(bookingId, result.location.latitude, result.location.longitude);
-      showToast("Job location updated to your current position.");
+      showToast("Booked service location updated.");
       void loadBookings({ silent: true });
-    } catch {
-      showToast("Could not update location. Try again.");
+    } catch (error) {
+      showToast(apiErrorToMessage(error, "Could not update service location. Refresh and try again."));
     } finally {
+      release();
       setIsUpdatingJobLocation(false);
     }
   };
@@ -352,6 +333,7 @@ export default function BookingDetailScreen() {
     );
   }
 
+  const canEditJobLocation = ["pending", "accepted"].includes(booking.status) && !booking.providerArrivedAt && !booking.jobStartedAt;
   const status = getStatusConfig(theme)[booking.status];
   const providerName = booking.providerName || "Provider";
   // Show the route immediately after acceptance, including scheduled jobs.
@@ -493,6 +475,13 @@ export default function BookingDetailScreen() {
         </View>
       </View>
 
+      <LocationSearchPicker
+        visible={jobLocationPickerVisible && canEditJobLocation}
+        onClose={() => setJobLocationPickerVisible(false)}
+        onSelect={selection => void handleUpdateJobLocation(selection)}
+        bias={customerCoords}
+        title="Correct booked service location"
+      />
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 60 }]}
@@ -686,41 +675,40 @@ export default function BookingDetailScreen() {
                 </Pressable>
               ) : null}
 
-              {["pending", "accepted", "in_progress"].includes(booking.status) && (
+              {canEditJobLocation && (
                 <Pressable
                   style={[styles.trackActionBtn, isUpdatingJobLocation && { opacity: 0.5 }]}
-                  onPress={handleUpdateJobLocation}
+                  onPress={() => setJobLocationPickerVisible(true)}
                   disabled={isUpdatingJobLocation}
                 >
                   <Icon name="crosshair" size={15} color={theme.colors.primary} />
                   <Text style={styles.trackActionText}>
-                    {isUpdatingJobLocation ? "Updating..." : "My Location"}
+                    {isUpdatingJobLocation ? "Updating..." : "Correct pin"}
                   </Text>
                 </Pressable>
               )}
             </View>
 
             <Text style={styles.trackHint}>
-              Tap "My Location" to move the job-site pin to your current GPS position.
+              The provider travels to this saved address. Your phone can be elsewhere. Correct the pin only if the booked location is wrong.
             </Text>
           </View>
         )}
 
-        {booking.status === "accepted" && !customerCoords && (
+        {canEditJobLocation && !showTrackingMap && (
           <View style={styles.card}>
             <View style={styles.trackHeader}>
-              <Text style={styles.cardTitle}>Live Tracking</Text>
-              <View style={styles.trackBadge}>
+              <Text style={styles.cardTitle}>Service location</Text>
+              {!customerCoords && <View style={styles.trackBadge}>
                 <View style={[styles.trackDot, { backgroundColor: theme.colors.danger }]} />
-                <Text style={styles.trackBadgeText}>Location missing</Text>
-              </View>
+                <Text style={styles.trackBadgeText}>Pin missing</Text>
+              </View>}
             </View>
 
             <Text style={styles.trackHint}>
-              This booking does not have saved customer coordinates yet, so live tracking
-              cannot be shown for this older booking. Create a new booking with current or
-              picked location to use tracking.
+              Choose the actual job-site address or paste its coordinates. You do not need to be physically there.
             </Text>
+            <Button title={isUpdatingJobLocation ? "Updating..." : "Correct service pin"} onPress={() => setJobLocationPickerVisible(true)} disabled={isUpdatingJobLocation} fullWidth variant="outline" />
           </View>
         )}
 
@@ -789,13 +777,13 @@ export default function BookingDetailScreen() {
               <Text style={styles.pinDisplayTitle}>Provider Start Code</Text>
             </View>
             <Text style={styles.pinDisplayDesc}>
-              Share this code with your provider when they arrive to start the job:
+              Share this code when you have confirmed the provider reached the booked service address:
             </Text>
             <View style={styles.pinValueBox}>
               <Text style={styles.pinValue}>{booking.startPin.split("").join("  ")}</Text>
             </View>
             <Text style={styles.pinHint}>
-              Do not share this code until the provider is at your location.
+              You may share it remotely. Never share before confirming arrival at the booked address.
             </Text>
           </View>
         )}
@@ -846,7 +834,7 @@ export default function BookingDetailScreen() {
               </Text>
             </View>
             <Text style={[styles.pinHint, { color: theme.colors.success }]}>
-              Only share after the provider has finished all the work.
+              You may share remotely, but only after confirming all the work is finished.
             </Text>
           </View>
         )}

@@ -72,6 +72,7 @@ import { ADMIN_ROLES, validateAdminPermissions, hasAdminPermission } from "../li
 import { revokeAllUserSessions } from "../lib/session";
 import { emitToRole, emitToUser, emitToUsers } from "../lib/eventBus";
 import { getProviderActiveWorkBlock } from "../lib/businessRules";
+import { bookingJobSite } from "../domain/jobSite";
 import { getProviderSchedule, saveProviderSchedule, validateProviderSchedule, validateTravelRadius, providerScheduleAllows, providerWithinRadius } from "../lib/providerAvailability";
 import { buildMapTileUpstreamUrl, getMapConfigurationStatus, getMapProviderConfiguration } from "../lib/mapConfiguration";
 import { getRuntimeMapOverrides } from "../lib/mapRuntime";
@@ -1142,9 +1143,8 @@ router.patch("/bookings/:id/reassign", requirePermission("bookings.write"), asyn
     const block = await getProviderActiveWorkBlock(providerId, { slot: existing });
     if (block.blocked) return res.status(409).json({ error: block.message || "The replacement provider is busy" });
     if (!(await providerScheduleAllows(providerId, existing.scheduledDate, existing.scheduledTime))) return res.status(400).json({ error: "The replacement provider is unavailable at the scheduled time" });
-    const customerLat = Number(existing.customerLat ?? existing.pickedLat);
-    const customerLng = Number(existing.customerLng ?? existing.pickedLng);
-    if (Number.isFinite(customerLat) && Number.isFinite(customerLng) && !providerWithinRadius(provider, customerLat, customerLng).allowed) {
+    const site = bookingJobSite(existing);
+    if (site && !providerWithinRadius(provider, site.lat, site.lng).allowed) {
       return res.status(400).json({ error: "The booking address is outside the replacement provider's service radius" });
     }
     const admin = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });

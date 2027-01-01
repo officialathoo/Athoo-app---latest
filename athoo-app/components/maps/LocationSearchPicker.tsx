@@ -22,6 +22,7 @@ import { openExternalMapSearch } from "@/services/externalMaps";
 import { resolveLocationAddress, searchAddress, type PlaceSuggestion } from "@/services/maps";
 
 import { createLatestOperation } from "@/services/operationGate";
+import { parseCoordinateSearch } from "@/services/coordinateSearch";
 import { validCoordinatePair } from "@/services/addressDetails";
 
 const RECENTS_KEY = "athoo:recent-locations:v2";
@@ -106,7 +107,7 @@ export function LocationSearchPicker({
   bias,
   savedLocations = [],
   title = "Choose service location",
-  placeholder = "Search street, area or landmark",
+  placeholder = "House, street, place or coordinates",
 }: Props) {
   const insets = useSafeAreaInsets();
   const { theme } = useTheme();
@@ -158,6 +159,11 @@ export function LocationSearchPicker({
       setMessage("");
       return;
     }
+    if (parseCoordinateSearch(trimmed).kind === "invalid") {
+      setSearching(false); setResults([]);
+      setMessage(tr("Invalid coordinates. Enter latitude and longitude, e.g. 33.6844, 73.0479."));
+      return;
+    }
     const operation = searchOperation.begin();
     setResults([]);
     setSearching(true);
@@ -167,7 +173,7 @@ export function LocationSearchPicker({
         .then((items) => {
           if (!operation.isCurrent()) return;
           setResults(items);
-          setMessage(items.length ? "" : tr("No matching locations found. Try a street, area, landmark or city."));
+          setMessage(items.length ? "" : tr("No matching location. Try the house and street with the area or city, a landmark, or paste coordinates."));
         })
         .catch(() => {
           if (!operation.isCurrent()) return;
@@ -264,7 +270,7 @@ export function LocationSearchPicker({
         province: item.province,
         countryCode: item.countryCode,
         postcode: item.postcode,
-        source: "search",
+        source: item.source === "coordinates" ? "map" : "search",
       })}
       style={({ pressed }) => [
         styles.resultRow,
@@ -309,6 +315,7 @@ export function LocationSearchPicker({
             placeholderTextColor={theme.colors.textMuted}
             selectionColor={theme.colors.primary}
             returnKeyType="search"
+            maxLength={160}
             autoCorrect={false}
             style={[styles.input, { color: theme.colors.text, textAlign, writingDirection }]}
           />
@@ -383,7 +390,7 @@ export function LocationSearchPicker({
               <View style={styles.emptyPrompt}>
                 <Icon name="map-pin" size={32} color={theme.colors.primary} />
                 <Text style={[styles.emptyTitle, { color: theme.colors.text, textAlign, writingDirection }]}>{tr("Search anywhere in Pakistan")}</Text>
-                <Text style={[styles.emptyText, { color: theme.colors.textSecondary, textAlign, writingDirection }]}>{tr("Enter a street, area, landmark, housing society or city.")}</Text>
+                <Text style={[styles.emptyText, { color: theme.colors.textSecondary, textAlign, writingDirection }]}>{tr("Search a house, street, shop, landmark, area or city. Or paste latitude, longitude (e.g. 33.6844, 73.0479).")}</Text>
               </View>
             )}
             renderItem={({ item: entry }) => {

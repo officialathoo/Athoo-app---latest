@@ -37,6 +37,7 @@ import { shareBookingInvoice } from "@/utils/bookingInvoicePdf";
 import { OpenStreetMapPreview } from "@/components/maps/OpenStreetMapPreview";
 import { getFastForegroundLocation, cacheForegroundLocation } from "@/services/location";
 import { createOperationGate, parseWholeRupees } from "@/services/operationGate";
+import { getBookingJobSite } from "@/services/jobSite";
 import { apiErrorToMessage } from "@/lib/apiError";
 import { PrivateImage } from "@/services/storage";
 
@@ -64,30 +65,8 @@ function toNumber(value: unknown) {
 }
 
 function getBookingLatLng(booking: any) {
-  const latCandidates = [
-    booking?.customerLat,
-    booking?.customerLatitude,
-    booking?.lat,
-    booking?.latitude,
-    booking?.pickedLat,
-  ];
-
-  const lngCandidates = [
-    booking?.customerLng,
-    booking?.customerLongitude,
-    booking?.lng,
-    booking?.longitude,
-    booking?.pickedLng,
-  ];
-
-  const lat = latCandidates.map(toNumber).find((v) => typeof v === "number");
-  const lng = lngCandidates.map(toNumber).find((v) => typeof v === "number");
-
-  if (typeof lat === "number" && typeof lng === "number" && isValidLatLng(lat, lng)) {
-    return { lat: lat as number, lng: lng as number };
-  }
-
-  return null;
+  const site = getBookingJobSite(booking);
+  return site ? { lat: site.latitude, lng: site.longitude } : null;
 }
 
 function getProviderLatLng(booking: any) {
@@ -572,22 +551,31 @@ export default function JobDetailScreen() {
     setIsArriving(true);
 
     try {
-      const locationResult = await getFastForegroundLocation({
-        timeoutMs: 10_000,
-        requiredAccuracy: 250,
-        freshAccuracy: "highest",
-        rationaleTitle: "Verify arrival location",
-        rationaleBody: "Athoo confirms that you are within 1 km of the customer job pin before starting work.",
-      });
-      if (!locationResult.location) {
-        Alert.alert("Location Required", "Enable precise location and try again near the customer job address.");
-        return;
+      // A retry after confirmed arrival must not be blocked by GPS, network,
+      // or the customer being at another location.
+      if (!booking.providerArrivedAt) {
+        const locationResult = await getFastForegroundLocation({
+          timeoutMs: 10_000,
+          requiredAccuracy: 150,
+          maximumAcceptedAccuracy: 200,
+          preferFresh: true,
+          requireFresh: true,
+          fastAcquisition: true,
+          freshAccuracy: "highest",
+          rationaleTitle: "Verify arrival location",
+          rationaleBody: "Athoo verifies your GPS against the booked service location. The customer does not need to be nearby.",
+        });
+        if (!locationResult.location) {
+          Alert.alert("Location Required", "Enable precise location and retry near the booked service address.");
+          return;
+        }
+        const arrival = await api.markProviderArrived(booking.id, {
+          latitude: locationResult.location.latitude,
+          longitude: locationResult.location.longitude,
+          accuracy: locationResult.location.accuracy,
+        });
+        await syncBooking(arrival.booking as Booking);
       }
-      await api.markProviderArrived(booking.id, {
-        latitude: locationResult.location.latitude,
-        longitude: locationResult.location.longitude,
-        accuracy: locationResult.location.accuracy,
-      });
       const res = await api.generateStartPin(booking.id);
       const updated = res.booking as Booking;
       await syncBooking(updated);
@@ -595,8 +583,8 @@ export default function JobDetailScreen() {
       void loadBookings({ silent: true });
     } catch (e: any) {
       Alert.alert(
-        "Start Code Error",
-        apiErrorToMessage(e, "We couldn't prepare the start code for this booking.")
+        "Arrival or Start Code",
+        apiErrorToMessage(e, "We couldn't verify arrival or prepare the start code. Please retry.")
       );
     } finally {
       release();
@@ -1127,7 +1115,7 @@ export default function JobDetailScreen() {
             {hasLocation ? (
               <Pressable style={styles.locationBtn} onPress={handleOpenLocation}>
                 <Icon name="navigation" size={16} color={theme.colors.primary} />
-                <Text style={styles.locationBtnText}>Open Customer Location</Text>
+                <Text style={styles.locationBtnText}>Open Booked Location</Text>
               </Pressable>
             ) : null}
 
@@ -1274,12 +1262,11 @@ export default function JobDetailScreen() {
                   <View style={styles.otpInfo}>
                     <Icon name="shield" size={16} color={theme.colors.primary} />
                     <Text style={styles.otpInfoText}>
-                      Ask the customer for their 4-digit start code, then enter it to
-                      begin the job.
+                      Verify your arrival at the booked address. The customer can share the 4-digit start code remotely; their phone does not have to be nearby.
                     </Text>
                   </View>
                   <Button
-                    title={isArriving ? "Verifying arrival..." : "I've Arrived – Enter Start Code"}
+                    title={isArriving ? "Verifying arrival..." : booking.providerArrivedAt ? "Enter Start Code" : "I've Arrived – Enter Start Code"}
                     onPress={handleArrived}
                     disabled={isArriving || isVerifying}
                     fullWidth
@@ -1294,8 +1281,7 @@ export default function JobDetailScreen() {
               <View style={styles.otpInfo}>
                 <Icon name="shield" size={16} color={theme.colors.success} />
                 <Text style={[styles.otpInfoText, { color: theme.colors.success }]}>
-                  Job in progress. When done, get the completion code from the
-                  customer.
+                  Job in progress. When done, get the completion code from the customer, even if they are elsewhere.
                 </Text>
               </View>
 

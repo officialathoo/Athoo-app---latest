@@ -897,11 +897,14 @@ export const api = {
     });
   },
 
-  updateCustomerLocation(id: string, lat: number, lng: number, address?: string) {
+  updateCustomerLocation(id: string, lat: number, lng: number, address?: string, location?: {
+    city: string; area: string; province?: string; countryCode: string; source: string;
+    accuracy?: number | null; confirmedAt: string;
+  }) {
     return request<{ booking: any }>(`/api/bookings/${id}/customer-location`, {
       method: "PATCH",
       auth: true,
-      body: { lat, lng, ...(address ? { address } : {}) },
+      body: { lat, lng, ...(address ? { address } : {}), ...(location ? { location } : {}) },
     });
   },
 

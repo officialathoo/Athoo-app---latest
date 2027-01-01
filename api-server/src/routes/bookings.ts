@@ -20,7 +20,9 @@ import { activeWorkHttpPayload, getCustomerActiveWorkBlock, getProviderActiveWor
 import { boundedWholeAmount, MAX_HOURLY_OFFER_PKR, MAX_TRAVEL_CHARGE_PKR } from "../domain/bookingAmounts";
 import { canTransitionBookingStatus, isBookingStatus, type BookingStatus } from "../domain/booking-status";
 import { ReviewSubmissionError, submitBookingReview } from "../domain/reviews";
-import { distanceKm, providerScheduleAllows, providerWithinRadius } from "../lib/providerAvailability";
+import { bookingJobSite, jobCoordinatePair, boundedArrivalSetting } from "../domain/jobSite";
+import { haversineKm } from "../maps/utils";
+import { providerScheduleAllows, providerWithinRadius } from "../lib/providerAvailability";
 import { providerCommissionLimit, COMMISSION_LIMIT_REASON } from "../domain/commissionDeadline";
 import { recordCommissionThresholds } from "../lib/commissionLimits";
 import { calculateTimedInvoice } from "../domain/invoiceCalculation";
@@ -648,11 +650,16 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     // V2 canonical location snapshot. Free-text addresses are not accepted by
     // themselves because provider eligibility, maps and arrival checks depend
     // on the confirmed city/area and exact pin.
+    const confirmedPin = (pickedLat != null || pickedLng != null)
+      ? jobCoordinatePair(pickedLat, pickedLng)
+      : (latitude != null || longitude != null) ? jobCoordinatePair(latitude, longitude) : jobCoordinatePair(customerLat, customerLng);
+    if (!confirmedPin) throw new LocationIntegrityError(400, "LOCATION_COORDINATES_REQUIRED", "Confirm the complete service location pin before continuing.");
     const canonicalLocation = parseCanonicalLocation({
       ...req.body,
       address,
-      pickedLat: pickedLat ?? customerLat ?? latitude,
-      pickedLng: pickedLng ?? customerLng ?? longitude,
+      // Confirmed pin takes precedence over legacy customer-device coordinates.
+      latitude: confirmedPin.lat,
+      longitude: confirmedPin.lng,
     });
     await assertLocationInActiveServiceArea(canonicalLocation);
     const parsedPickedLat = canonicalLocation.latitude;
@@ -751,8 +758,8 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       else if (maxRate > 0) categorySuggestedRate = maxRate;
     }
     const parsedPrice = bodyPrice ?? provider.ratePerHour ?? categorySuggestedRate ?? null;
-    const parsedCustomerLat = toNumber(customerLat) ?? parsedPickedLat;
-    const parsedCustomerLng = toNumber(customerLng) ?? parsedPickedLng;
+    const parsedCustomerLat = parsedPickedLat;
+    const parsedCustomerLng = parsedPickedLng;
 
     const normalizedPromoCode = normalizePromoCode(promoCode);
     let promoSnapshot: {
@@ -1240,21 +1247,29 @@ router.patch("/:id/live-location", requireAuth, async (req: AuthRequest, res: Re
   }
 });
 
-// Customer can update the job-site pin to their current GPS (e.g. if they typed wrong address)
+// The customer may explicitly correct the booked service pin before arrival.
+// The selector is not a location tracking stream, and never follows the phone.
+function sameJobPin(booking: Pick<typeof bookingsTable.$inferSelect, "pickedLat" | "pickedLng" | "customerLat" | "customerLng">) {
+  return and(
+    sql`${bookingsTable.pickedLat} IS NOT DISTINCT FROM ${booking.pickedLat}`,
+    sql`${bookingsTable.pickedLng} IS NOT DISTINCT FROM ${booking.pickedLng}`,
+    sql`${bookingsTable.customerLat} IS NOT DISTINCT FROM ${booking.customerLat}`,
+    sql`${bookingsTable.customerLng} IS NOT DISTINCT FROM ${booking.customerLng}`,
+  );
+}
+
 router.patch("/:id/customer-location", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const id = req.params.id as string;
     const userId = req.user!.userId;
-    const role = req.user!.role;
-    if (role !== "customer") {
+    if (req.user!.role !== "customer") {
       res.status(403).json({ error: "Only customers can update job location" });
       return;
     }
-    const { lat, lng, address } = req.body as any;
-    const parsedLat = toNumber(lat);
-    const parsedLng = toNumber(lng);
-    if (parsedLat == null || parsedLng == null) {
-      res.status(400).json({ error: "lat and lng are required numbers" });
+    const { lat, lng, address, location } = req.body ?? {};
+    const pin = jobCoordinatePair(lat, lng);
+    if (!pin) {
+      res.status(400).json({ error: "Valid latitude and longitude are required", code: "JOB_LOCATION_INVALID" });
       return;
     }
     const existing = await getBookingOr404(id, res);
@@ -1263,36 +1278,52 @@ router.patch("/:id/customer-location", requireAuth, async (req: AuthRequest, res
       res.status(403).json({ error: "You can only update your own booking location" });
       return;
     }
-    if (!["pending", "accepted", "in_progress"].includes(existing.status)) {
+    if (existing.providerArrivedAt || existing.jobStartedAt || existing.status === "in_progress") {
+      res.status(409).json({ error: "Job location is locked after the provider arrives. Contact support if the address is unsafe or incorrect.", code: "JOB_LOCATION_LOCKED" });
+      return;
+    }
+    if (!["pending", "accepted"].includes(existing.status)) {
       res.status(400).json({ error: "Cannot update location for a completed or cancelled booking" });
       return;
     }
-    if (existing.providerArrivedAt || existing.jobStartedAt || existing.status === "in_progress") {
-      res.status(409).json({ error: "Job location is locked after the provider arrives. Contact support if the address is unsafe or incorrect." });
+
+    const updates: Partial<typeof bookingsTable.$inferInsert> = {
+      pickedLat: pin.lat, pickedLng: pin.lng, customerLat: pin.lat, customerLng: pin.lng, updatedAt: new Date(),
+    };
+    if (location !== undefined) {
+      if (!location || typeof location !== "object" || Array.isArray(location)) {
+        res.status(400).json({ error: "Invalid service location" }); return;
+      }
+      const confirmed = parseCanonicalLocation({ ...location, address, formattedAddress: address, latitude: pin.lat, longitude: pin.lng });
+      await assertLocationInActiveServiceArea(confirmed);
+      Object.assign(updates, locationColumns(confirmed));
+    } else if (address !== undefined && address !== null) {
+      // Compatibility with older clients that sent only coordinates/address.
+      if (typeof address !== "string" || address.trim().length > 300) {
+        res.status(400).json({ error: "Invalid job address" }); return;
+      }
+      if (address.trim()) updates.address = address.trim();
+    }
+    const [updated] = await db.update(bookingsTable).set(updates).where(and(
+      eq(bookingsTable.id, id), eq(bookingsTable.customerId, userId),
+      inArray(bookingsTable.status, ["pending", "accepted"]),
+      isNull(bookingsTable.providerArrivedAt), isNull(bookingsTable.jobStartedAt),
+      sameJobPin(existing),
+      eq(bookingsTable.address, existing.address),
+    )).returning();
+    if (!updated) {
+      res.status(409).json({ error: "The booking location or status changed. Refresh the booking before trying again.", code: "JOB_LOCATION_CHANGED" });
       return;
     }
-    const updates: Record<string, any> = {
-      pickedLat: parsedLat,
-      pickedLng: parsedLng,
-      customerLat: parsedLat,
-      customerLng: parsedLng,
-      updatedAt: new Date(),
-    };
-    if (typeof address === "string" && address.trim()) {
-      updates.address = address.trim();
-    }
-    await db.update(bookingsTable).set(updates).where(eq(bookingsTable.id, id));
-    const updated = await db.query.bookingsTable.findFirst({ where: eq(bookingsTable.id, id) });
-    if (updated?.providerId) {
+    if (updated.providerId) {
       emitToUser(updated.providerId, "booking:location-updated", {
-        bookingId: id,
-        customerLat: parsedLat,
-        customerLng: parsedLng,
-        address: updates.address ?? existing.address,
+        bookingId: id, customerLat: updated.pickedLat, customerLng: updated.pickedLng, address: updated.address,
       });
     }
-    res.json({ booking: sanitizeBookingForViewer(updated as any, req.user!.role, req.user!.userId) });
+    broadcastBookingUpdate(updated);
+    res.json({ booking: sanitizeBookingForViewer(updated, req.user!.role, userId) });
   } catch (e) {
+    if (e instanceof LocationIntegrityError) { res.status(e.status).json({ error: e.message, code: e.code }); return; }
     logger.error({ err: e }, "booking customer location update error");
     res.status(500).json({ error: "Failed to update job location" });
   }
@@ -1300,7 +1331,8 @@ router.patch("/:id/customer-location", requireAuth, async (req: AuthRequest, res
 
 router.post("/:id/arrived", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const booking = await getBookingOr404(req.params.id as string, res);
+    const id = req.params.id as string;
+    const booking = await getBookingOr404(id, res);
     if (!booking) return;
     const userId = req.user!.userId;
     const role = req.user!.role;
@@ -1312,30 +1344,34 @@ router.post("/:id/arrived", requireAuth, async (req: AuthRequest, res: Response)
       res.status(400).json({ error: "Only accepted or in-progress bookings can be marked arrived" });
       return;
     }
-
-    const providerLat = toNumber(req.body?.latitude ?? req.body?.providerLat);
-    const providerLng = toNumber(req.body?.longitude ?? req.body?.providerLng);
-    const providerAccuracy = toNumber(req.body?.accuracy ?? req.body?.providerAccuracy);
-    const jobLat = toNumber(booking.customerLat ?? booking.pickedLat);
-    const jobLng = toNumber(booking.customerLng ?? booking.pickedLng);
-    const arrivalRadiusKm = Math.max(0.1, Math.min(5, Number(process.env.BOOKING_ARRIVAL_RADIUS_KM || 1)));
-    const maxArrivalAccuracyMeters = Math.max(25, Math.min(1000, Number(process.env.BOOKING_ARRIVAL_MAX_ACCURACY_METERS || 250)));
-    if (providerLat == null || providerLng == null) {
-      res.status(400).json({ error: "A fresh provider GPS location is required to mark arrival", code: "ARRIVAL_LOCATION_REQUIRED" });
+    // A repeated request never moves an already verified arrival or requires
+    // the customer to share their device's current location.
+    if (booking.providerArrivedAt) {
+      res.json({ booking: sanitizeBookingForViewer(booking, role, userId), duplicate: true });
       return;
     }
-    if (providerAccuracy != null && providerAccuracy > maxArrivalAccuracyMeters) {
-      res.status(409).json({ error: "GPS accuracy is too low. Move outdoors, enable precise location, and try again.", code: "ARRIVAL_LOCATION_INACCURATE" });
+    const provider = jobCoordinatePair(req.body?.latitude ?? req.body?.providerLat, req.body?.longitude ?? req.body?.providerLng);
+    const rawAccuracy = req.body?.accuracy ?? req.body?.providerAccuracy;
+    const providerAccuracy = toNumber(rawAccuracy);
+    const arrivalRadiusKm = boundedArrivalSetting(process.env.BOOKING_ARRIVAL_RADIUS_KM, 1, 0.1, 5);
+    const maxArrivalAccuracyMeters = boundedArrivalSetting(process.env.BOOKING_ARRIVAL_MAX_ACCURACY_METERS, 250, 25, 1000);
+    if (!provider) {
+      res.status(400).json({ error: "A valid, fresh provider GPS location is required to mark arrival", code: "ARRIVAL_LOCATION_REQUIRED" });
       return;
     }
-    if (jobLat == null || jobLng == null) {
-      res.status(409).json({ error: "The customer job pin is missing. Ask the customer to update the job location before arrival.", code: "JOB_LOCATION_REQUIRED" });
+    if ((rawAccuracy != null && (providerAccuracy == null || providerAccuracy < 0)) || (providerAccuracy != null && providerAccuracy > maxArrivalAccuracyMeters)) {
+      res.status(409).json({ error: "GPS accuracy is invalid or too low. Enable precise location and try again near the booked service address.", code: "ARRIVAL_LOCATION_INACCURATE" });
       return;
     }
-    const arrivalDistanceKm = distanceKm(providerLat, providerLng, jobLat, jobLng);
-    if (arrivalDistanceKm > arrivalRadiusKm) {
+    const site = bookingJobSite(booking);
+    if (!site) {
+      res.status(409).json({ error: "The booking has no saved service pin. Ask the customer to confirm the booked address or contact support.", code: "JOB_LOCATION_REQUIRED" });
+      return;
+    }
+    const arrivalDistanceKm = haversineKm(provider.lat, provider.lng, site.lat, site.lng);
+    if (!Number.isFinite(arrivalDistanceKm) || arrivalDistanceKm > arrivalRadiusKm) {
       res.status(409).json({
-        error: `You can mark arrival only within ${arrivalRadiusKm} km of the customer job pin. You are about ${arrivalDistanceKm.toFixed(1)} km away.`,
+        error: `Mark arrival within ${arrivalRadiusKm} km of the booked service location. You are about ${arrivalDistanceKm.toFixed(1)} km away.`,
         code: "OUTSIDE_ARRIVAL_RADIUS",
         distanceKm: Math.round(arrivalDistanceKm * 10) / 10,
         allowedRadiusKm: arrivalRadiusKm,
@@ -1345,47 +1381,34 @@ router.post("/:id/arrived", requireAuth, async (req: AuthRequest, res: Response)
 
     const [updated] = await db.update(bookingsTable)
       .set({
-        providerArrivedAt: new Date(),
-        providerLat,
-        providerLng,
-        providerAccuracy,
-        providerUpdatedAt: new Date(),
-        updatedAt: new Date(),
+        providerArrivedAt: new Date(), providerLat: provider.lat, providerLng: provider.lng,
+        providerAccuracy, providerUpdatedAt: new Date(), updatedAt: new Date(),
       })
       .where(and(
-        eq(bookingsTable.id, req.params.id as string),
+        eq(bookingsTable.id, id), eq(bookingsTable.providerId, userId),
         isNull(bookingsTable.providerArrivedAt),
         inArray(bookingsTable.status, ["accepted", "in_progress"]),
+        sameJobPin(booking),
       ))
       .returning();
 
     if (!updated) {
-      const current = await db.query.bookingsTable.findFirst({
-        where: eq(bookingsTable.id, req.params.id as string),
-      });
-      res.json({
-        booking: sanitizeBookingForViewer(current as any, req.user!.role, req.user!.userId),
-        duplicate: true,
-      });
+      const current = await db.query.bookingsTable.findFirst({ where: eq(bookingsTable.id, id) });
+      if (current?.providerId === userId && current.providerArrivedAt && ["accepted", "in_progress"].includes(current.status)) {
+        res.json({ booking: sanitizeBookingForViewer(current, role, userId), duplicate: true });
+      } else {
+        res.status(409).json({ error: "The booked location or status changed. Refresh the booking and verify arrival again.", code: "JOB_LOCATION_CHANGED" });
+      }
       return;
     }
-
     broadcastBookingUpdate(updated, "booking:arrived");
     notifyUser({
-      userId: updated.customerId,
-      title: "Provider arrived",
-      body: `${updated.providerName} has arrived at your location`,
-      type: "booking",
-      link: `/bookings/${updated.id}`,
-      data: { bookingId: updated.id },
-    
+      userId: updated.customerId, title: "Provider arrived",
+      body: `${updated.providerName} has arrived at the booked service location`,
+      type: "booking", link: `/bookings/${updated.id}`, data: { bookingId: updated.id },
       email: { category: "booking" },
     }).catch(() => undefined);
-
-    res.json({
-      booking: sanitizeBookingForViewer(updated as any, req.user!.role, req.user!.userId),
-      duplicate: false,
-    });
+    res.json({ booking: sanitizeBookingForViewer(updated, role, userId), duplicate: false });
   } catch (e) {
     logger.error({ err: e }, "booking arrived error");
     res.status(500).json({ error: "Failed to mark provider arrival" });
@@ -1455,6 +1478,10 @@ router.post("/:id/verify-start-pin", requireAuth, bookingPinVerifyLimiter, async
       res.status(400).json({ error: "Only accepted bookings can be started" });
       return;
     }
+    if (!booking.providerArrivedAt) {
+      res.status(409).json({ error: "Verify arrival at the booked service location before starting the job.", code: "ARRIVAL_REQUIRED" });
+      return;
+    }
     if (!booking.startPin) {
       res.status(400).json({ error: "No active PIN. Tap 'Generate PIN' to ask the customer for a new code." });
       return;
@@ -1489,6 +1516,8 @@ router.post("/:id/verify-start-pin", requireAuth, bookingPinVerifyLimiter, async
         .where(and(
           eq(bookingsTable.id, req.params.id as string),
           eq(bookingsTable.status, "accepted"),
+          eq(bookingsTable.providerId, userId),
+          sql`${bookingsTable.providerArrivedAt} IS NOT NULL`,
           eq(bookingsTable.startPin, String(pin || "").trim()),
           gte(bookingsTable.startPinExpiresAt, new Date()),
         ))
@@ -1925,8 +1954,8 @@ router.post("/:id/counter", requireAuth, async (req: AuthRequest, res: Response)
       status: "provider_counter",
       bookingId: booking.id,
       address: booking.address,
-      latitude: booking.pickedLat ?? booking.customerLat,
-      longitude: booking.pickedLng ?? booking.customerLng,
+      latitude: bookingJobSite(booking)?.lat ?? null,
+      longitude: bookingJobSite(booking)?.lng ?? null,
       locationCity: booking.locationCity,
       locationArea: booking.locationArea,
       locationProvince: booking.locationProvince,
