@@ -12,7 +12,7 @@ import { usersTable, otpsTable, loginHistoryTable, adminBlacklistTable, emailPre
 import { eq, and, or, desc, sql, ne, isNull, lte } from "drizzle-orm";
 import { isCommissionRestricted } from "../domain/commissionDeadline";
 import { signAccessToken, signPurposeToken, verifyToken, requireAuth, requireAuthAllowCommissionRecovery, type AuthRequest } from "../middlewares/auth";
-import { createSession, SessionCredentialsChangedError, rotateSession, lockActiveSession, logoutSession, revokeAllUserSessions, normalizeSessionDeviceId } from "../lib/session";
+import { createSession, SessionCredentialsChangedError, rotateSession, lockActiveSession, lockAccountSessionChanges, logoutSession, commitAccountPasswordChange, validNewAccountPassword, normalizeSessionDeviceId } from "../lib/session";
 import { getPlatformSettings, toPublicProvider } from "../lib/admin";
 import { LEGAL_VERSION } from "../lib/legal";
 import { normalizeStoredObjectPath } from "../lib/storageSecurity";
@@ -25,7 +25,6 @@ import { accountUnavailableResponse, cleanOtpPurpose, otpHashMatches, OTP_TTL_SE
 import { getEmailOtpPolicy, hasSeenDevice, markCurrentEmailVerified, normalizeEmailAddress, queueNewDeviceEmail, queuePasswordChangedEmail, queueWelcomeEmail, sendEmailChallenge, verifyEmailChallenge } from "../lib/emailAuth";
 import { commitPasswordReset } from "../lib/passwordReset";
 import { sealResetChallenge, openResetChallenge, isSealedResetChallenge, GENERIC_RESET_CODE_ERROR, GENERIC_PASSWORD_LOGIN_ERROR } from "../lib/resetChallenge";
-import { disconnectUserSessions } from "../lib/sessionConnections";
 import { reserveAuthenticationOtp } from "../lib/otpReservation";
 import { deliverAuthenticationOtp } from "../lib/otpDelivery";
 import { recordUserActivity } from "../lib/inactivityLifecycle";
@@ -413,6 +412,7 @@ router.post("/verify-otp", async (req, res) => {
       isNewUser: false,
     });
   } catch (e) {
+    if (e instanceof SessionCredentialsChangedError) return res.status(409).json({ error: "Account details changed. Request a new code and try again.", code: "ACCOUNT_CHANGED" });
     logger.error({ err: e }, "verify-otp error");
     return res.status(500).json({ error: "We could not verify the code. Please request a new code and try again.", code: "OTP_VERIFY_FAILED" });
   }
@@ -872,6 +872,7 @@ router.patch("/push-token", requireAuth, async (req: AuthRequest, res: Response)
     // ownership atomically so a reused device cannot remain attached to a
     // previous account and receive that account's private notifications.
     const saved = await db.transaction(async (tx) => {
+      await lockAccountSessionChanges(tx, req.user!.userId);
       if (!await lockActiveSession(tx, req.user!.sessionId!, req.user!.userId)) return false;
 
       if (expoPushToken) {
@@ -1322,13 +1323,13 @@ router.post("/login", async (req, res) => {
 // POST /auth/set-password — set or change password (authenticated)
 router.post("/set-password", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const { currentPassword, newPassword } = req.body as {
+    const { currentPassword, newPassword } = (req.body ?? {}) as {
       currentPassword?: string;
       newPassword: string;
     };
 
-    if (!newPassword || newPassword.length < 8) {
-      res.status(400).json({ error: "Password must be at least 8 characters" });
+    if (!validNewAccountPassword(newPassword)) {
+      res.status(400).json({ error: "Password must be at least 8 characters and at most 72 UTF-8 bytes", code: "INVALID_PASSWORD" });
       return;
     }
 
@@ -1342,7 +1343,7 @@ router.post("/set-password", requireAuth, async (req: AuthRequest, res: Response
     }
 
     if (user.password) {
-      if (!currentPassword) {
+      if (typeof currentPassword !== "string" || !currentPassword || currentPassword.length > 1024) {
         res
           .status(400)
           .json({ error: "Current password is required to set a new password" });
@@ -1359,11 +1360,13 @@ router.post("/set-password", requireAuth, async (req: AuthRequest, res: Response
 
     const hashed = await bcrypt.hash(newPassword, 10);
 
-    await db
-      .update(usersTable)
-      .set({ password: hashed, biometricEnabled: false, updatedAt: new Date() })
-      .where(eq(usersTable.id, req.user!.userId));
-    await revokeAllUserSessions(req.user!.userId, "password_changed");
+    const changed = await commitAccountPasswordChange({
+      userId: user.id, sessionId: req.user!.sessionId!, expectedPassword: user.password ?? null, passwordHash: hashed,
+    });
+    if (!changed) {
+      res.status(409).json({ error: "Your sign-in or password changed. Please sign in again before changing your password.", code: "PASSWORD_CHANGE_CONFLICT" });
+      return;
+    }
     void queuePasswordChangedEmail(user, "changed").catch((error) =>
       logger.warn({ err: error, userId: user.id }, "password changed email queue failed"),
     );
@@ -1654,7 +1657,6 @@ router.post("/forgot-password/reset", async (req, res) => {
     if (!reset) {
       return res.status(400).json({ error: "Reset token is invalid or expired. Please start over." });
     }
-    disconnectUserSessions(user.id, undefined, "password_reset");
     void queuePasswordChangedEmail(user, "reset").catch((error) =>
       logger.warn({ err: error, userId: user.id }, "password reset confirmation email queue failed"),
     );

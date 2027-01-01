@@ -1,7 +1,7 @@
 import { toSelfUser } from "../lib/selfUser";
 import { parsePlainText } from "../lib/contentSecurity";
 import { UPLOADED_IMAGE_TYPES } from "../lib/uploadContentPolicy";
-import { revokeAllUserSessions } from "../lib/session";
+import { revokeAllUserSessions, commitAccountPasswordChange, validNewAccountPassword } from "../lib/session";
 import { lockEmailClaim, postgresFailure } from "../lib/emailClaimLock";
 import { normalizeEmailAddress, queuePasswordChangedEmail, sendEmailChallenge, verifyEmailChallenge } from "../lib/emailAuth";
 import { queueEmail } from "../lib/emailDelivery";
@@ -330,18 +330,21 @@ router.patch("/profile", async (req: AuthRequest, res) => {
 router.post("/password", async (req: AuthRequest, res) => {
   try {
     const { oldPassword, newPassword } = req.body ?? {};
-    if (!newPassword || String(newPassword).length < 8) {
-      return res.status(400).json({ error: "New password must be at least 8 characters" });
+    if (!validNewAccountPassword(newPassword)) {
+      return res.status(400).json({ error: "Password must be at least 8 characters and at most 72 UTF-8 bytes", code: "INVALID_PASSWORD" });
     }
     const user = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
     if (!user) return res.status(404).json({ error: "User not found" });
     if (user.password) {
-      const ok = await bcrypt.compare(String(oldPassword ?? ""), user.password);
+      if (typeof oldPassword !== "string" || oldPassword.length > 1024) return res.status(400).json({ error: "Current password is required" });
+      const ok = await bcrypt.compare(oldPassword, user.password);
       if (!ok) return res.status(401).json({ error: "Old password is incorrect" });
     }
-    const hashed = await bcrypt.hash(String(newPassword), 10);
-    await db.update(usersTable).set({ password: hashed, biometricEnabled: false, updatedAt: new Date() }).where(eq(usersTable.id, user.id));
-    await revokeAllUserSessions(user.id, "password_changed");
+    const hashed = await bcrypt.hash(newPassword, 10);
+    const changed = await commitAccountPasswordChange({
+      userId: user.id, sessionId: req.user!.sessionId!, expectedPassword: user.password ?? null, passwordHash: hashed,
+    });
+    if (!changed) return res.status(409).json({ error: "Your sign-in or password changed. Please sign in again before changing your password.", code: "PASSWORD_CHANGE_CONFLICT" });
     void queuePasswordChangedEmail(user, "changed").catch(() => undefined);
     void recordUserEvent({
       actorId: user.id,

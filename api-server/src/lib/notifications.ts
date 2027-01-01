@@ -5,7 +5,7 @@ import {
   pushTokensTable,
   usersTable,
 } from "@workspace/db/schema";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { categoryForType, removeInvalidPushTokens, sendExpoPushMessages, sendExpoPushNotifications } from "./push";
 import { logger } from "./logger";
 import { emitToUser } from "./eventBus";
@@ -136,32 +136,27 @@ function signalPushFallback(
   });
 }
 
-/**
- * Resolve every registered Expo push token for a user. The push_tokens
- * registry supports multiple devices per account; users.expo_push_token keeps
- * mirroring the latest registration so legacy readers and pre-registry rows
- * continue to work during rollout.
- */
-async function resolveUserPushTokens(userId: string, legacyToken: string | null | undefined): Promise<string[]> {
-  let registryTokens: string[] = [];
+/** Resolve the registry and legacy mirror from the same current database
+ * snapshot. Never fall back to an earlier user record after revocation. */
+export async function resolveCurrentPushTokens(userIds: string[]): Promise<Map<string, Set<string>>> {
+  const result = new Map(userIds.map(id => [id, new Set<string>()]));
+  if (!userIds.length) return result;
   try {
-    const rows = await db
-      .select({ token: pushTokensTable.token })
-      .from(pushTokensTable)
-      .where(eq(pushTokensTable.userId, userId));
-    registryTokens = rows.map((row) => row.token);
+    const rows = await db.select({
+      userId: usersTable.id, legacyToken: usersTable.expoPushToken, token: pushTokensTable.token,
+    }).from(usersTable).leftJoin(pushTokensTable, eq(pushTokensTable.userId, usersTable.id))
+      .where(inArray(usersTable.id, userIds));
+    for (const row of rows) {
+      const bucket = result.get(row.userId);
+      for (const value of [row.token, row.legacyToken]) {
+        if (typeof value === "string" && value.trim()) bucket?.add(value.trim());
+      }
+    }
   } catch (error) {
-    logger.warn({ err: error, userId }, "push token registry lookup failed");
+    // No native delivery on a failed ownership read; realtime/inbox remains.
+    logger.warn({ err: error, requested: userIds.length }, "push token ownership lookup failed");
   }
-
-  const tokens = new Set<string>();
-  for (const token of registryTokens) {
-    const trimmed = String(token || "").trim();
-    if (trimmed) tokens.add(trimmed);
-  }
-  const legacy = typeof legacyToken === "string" ? legacyToken.trim() : "";
-  if (legacy) tokens.add(legacy);
-  return [...tokens];
+  return result;
 }
 
 export async function notifyUser(input: NotifyInput): Promise<NotifyResult> {
@@ -229,7 +224,7 @@ export async function notifyUser(input: NotifyInput): Promise<NotifyResult> {
   if (input.suppressNativeAlert) result.pushAllowed = false;
 
   const tokens = result.pushAllowed
-    ? await resolveUserPushTokens(input.userId, user?.expoPushToken)
+    ? [...((await resolveCurrentPushTokens([input.userId])).get(input.userId) || [])]
     : [];
   result.hasToken = tokens.length > 0;
 
@@ -275,7 +270,7 @@ export async function notifyUser(input: NotifyInput): Promise<NotifyResult> {
           await db
             .update(usersTable)
             .set({ expoPushToken: null, updatedAt: new Date() })
-            .where(eq(usersTable.id, input.userId));
+            .where(and(eq(usersTable.id, input.userId), eq(usersTable.expoPushToken, legacyToken)));
         } catch (error) {
           logger.warn({ err: error, userId: input.userId, notificationId: id }, "invalid legacy push token cleanup failed");
         }
@@ -403,27 +398,7 @@ export async function notifyUsers(
     logger.warn({ err: error, requested: ids.length }, "bulk notification preference lookup failed");
   }
 
-  const tokensByUserId = new Map<string, Set<string>>(
-    ids.map((id) => [id, new Set<string>()]),
-  );
-  try {
-    const registryRows = await db
-      .select({ userId: pushTokensTable.userId, token: pushTokensTable.token })
-      .from(pushTokensTable)
-      .where(inArray(pushTokensTable.userId, ids));
-    for (const entry of registryRows) {
-      const bucket = tokensByUserId.get(entry.userId);
-      const token = String(entry.token || "").trim();
-      if (bucket && token) bucket.add(token);
-    }
-  } catch (error) {
-    logger.warn({ err: error, requested: ids.length }, "bulk push token registry lookup failed");
-  }
-  for (const recipient of recipients) {
-    const bucket = tokensByUserId.get(recipient.id);
-    const legacy = typeof recipient.expoPushToken === "string" ? recipient.expoPushToken.trim() : "";
-    if (bucket && legacy) bucket.add(legacy);
-  }
+  const tokensByUserId = await resolveCurrentPushTokens(ids);
 
   for (const row of rows) {
     const pushAllowed = pushDeliveryAllowed(row.userId, row.type, allowance);

@@ -13,7 +13,7 @@ test("single-device login is serialized and revokes every older active session",
   assert.match(session, /pg_advisory_xact_lock/);
   assert.match(session, /replaced_by_new_login/);
   assert.match(session, /expoPushToken: null/);
-  assert.match(session, /disconnectUserSessions\(user\.id, sessionId/);
+  assert.match(session, /disconnectSessions\(replacedSessionIds, "replaced_by_new_login"\)/);
   assert.match(session, /const singleDeviceEnforced = true/);
 });
 
