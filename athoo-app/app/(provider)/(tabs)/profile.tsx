@@ -486,7 +486,9 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   container: { flex: 1, backgroundColor: theme.colors.background },
   content: { width: "100%", maxWidth: redesign.layout.maxContentWidth, alignSelf: "center", paddingBottom: 120 },
   headerGrad: {
-    backgroundColor: theme.colors.surface,
+    backgroundColor: theme.colors.brandSurface,
+    borderBottomWidth: 3,
+    borderBottomColor: theme.colors.brandHero,
     paddingHorizontal: redesign.layout.horizontalPadding,
     paddingBottom: redesign.layout.sectionGap,
   },
@@ -496,7 +498,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     justifyContent: "space-between",
     marginBottom: redesign.layout.fieldGap,
   },
-  headerTitle: { ...theme.typography.h1, color: theme.colors.text },
+  headerTitle: { ...theme.typography.h1, color: theme.colors.brandHeading },
   editBtn: {
     width: redesign.control.iconButtonSize,
     height: redesign.control.iconButtonSize,
@@ -527,7 +529,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderWidth: 2, borderColor: theme.colors.surface,
   },
   userInfo: { flex: 1, minWidth: 0, gap: 4 },
-  userName: { fontSize: 18, fontWeight: "800", color: theme.colors.text },
+  userName: { fontSize: 18, fontWeight: "800", color: theme.colors.brandHeading },
   verifiedRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
   userRole: { fontSize: 13, color: theme.colors.textSecondary },
   verifiedBadge: {

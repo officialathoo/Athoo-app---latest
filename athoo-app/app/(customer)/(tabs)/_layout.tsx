@@ -27,23 +27,23 @@ export default function CustomerTabLayout() {
   const tabHeight = redesign.control.tabBarContentHeight + safeBottom;
   const tabPadBottom = safeBottom;
   const activeTabStyle = {
-    backgroundColor: theme.colors.navigationActive,
+    backgroundColor: theme.colors.brandAccent,
     borderRadius: theme.radius.md,
     borderWidth: 1,
-    borderColor: theme.colors.primary + "22",
+    borderColor: theme.colors.brandAccent,
   };
 
   return (
     <Tabs
       screenOptions={{
-        tabBarActiveTintColor: theme.colors.primary,
-        tabBarInactiveTintColor: theme.colors.textSecondary,
+        tabBarActiveTintColor: theme.colors.brandAccent,
+        tabBarInactiveTintColor: theme.colors.brandHeroMuted,
         headerShown: false,
         tabBarHideOnKeyboard: true,
         tabBarStyle: {
-          backgroundColor: theme.colors.surface,
+          backgroundColor: theme.colors.brandNavigation,
           borderTopWidth: redesign.visual.cardBorderWidth,
-          borderTopColor: theme.colors.divider,
+          borderTopColor: theme.colors.brandHero,
           height: tabHeight,
           paddingBottom: tabPadBottom,
           paddingTop: 6,
@@ -63,20 +63,20 @@ export default function CustomerTabLayout() {
       }}
     >
       <Tabs.Screen name="home" options={{ title: t.home, tabBarIcon: ({ color, focused }) => (
-        <View style={[styles.iconWrap, focused && activeTabStyle]}><Icon name="home" size={theme.iconSize.md} color={focused ? theme.colors.onBrand : color} /></View>
+        <View style={[styles.iconWrap, focused && activeTabStyle]}><Icon name="home" size={theme.iconSize.md} color={focused ? theme.colors.brandAccentInk : color} /></View>
       ) }} />
       <Tabs.Screen name="search" options={{ title: t.search, tabBarIcon: ({ color, focused }) => (
-        <View style={[styles.iconWrap, focused && activeTabStyle]}><Icon name="search" size={theme.iconSize.md} color={focused ? theme.colors.onBrand : color} /></View>
+        <View style={[styles.iconWrap, focused && activeTabStyle]}><Icon name="search" size={theme.iconSize.md} color={focused ? theme.colors.brandAccentInk : color} /></View>
       ) }} />
       <Tabs.Screen name="bookings" options={{ title: t.bookings, tabBarIcon: ({ color, focused }) => (
-        <View style={[styles.iconWrap, focused && activeTabStyle]}><Icon name="calendar" size={theme.iconSize.md} color={focused ? theme.colors.onBrand : color} /></View>
+        <View style={[styles.iconWrap, focused && activeTabStyle]}><Icon name="calendar" size={theme.iconSize.md} color={focused ? theme.colors.brandAccentInk : color} /></View>
       ) }} />
       <Tabs.Screen name="chat" options={{ title: t.chat, tabBarIcon: ({ color, focused }) => (
-        <View style={[styles.iconWrap, focused && activeTabStyle]}><Icon name="message-circle" size={theme.iconSize.md} color={focused ? theme.colors.onBrand : color} /></View>
+        <View style={[styles.iconWrap, focused && activeTabStyle]}><Icon name="message-circle" size={theme.iconSize.md} color={focused ? theme.colors.brandAccentInk : color} /></View>
       ) }} />
       <Tabs.Screen name="profile" options={{ title: t.profile, tabBarIcon: ({ color, focused }) => (
         <View style={[styles.iconWrap, focused && activeTabStyle]}>
-          <Icon name="user" size={theme.iconSize.md} color={focused ? theme.colors.onBrand : color} />
+          <Icon name="user" size={theme.iconSize.md} color={focused ? theme.colors.brandAccentInk : color} />
         </View>
       ) }} />
     </Tabs>

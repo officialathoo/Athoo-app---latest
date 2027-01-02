@@ -448,7 +448,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   container: { flex: 1, backgroundColor: theme.colors.background },
   content: { width: "100%", maxWidth: redesign.layout.maxContentWidth, alignSelf: "center", paddingBottom: 120 },
 
-  profileHeader: { backgroundColor: theme.colors.surface, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border, marginBottom: 20 },
+  profileHeader: { backgroundColor: theme.colors.brandSurface, borderBottomWidth: 3, borderBottomColor: theme.colors.brandHero, marginBottom: 20 },
   headerGrad: {
     paddingHorizontal: redesign.layout.horizontalPadding,
     paddingBottom: 26,
@@ -462,7 +462,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     marginBottom: 20,
   },
 
-  headerTitle: { ...theme.typography.h1, color: theme.colors.text, letterSpacing: -0.3 },
+  headerTitle: { ...theme.typography.h1, color: theme.colors.brandHeading, letterSpacing: -0.3 },
 
   logoutTopBtn: {
     width: redesign.control.iconButtonSize,
@@ -508,7 +508,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
 
   profileInfo: { flex: 1, minWidth: 0, gap: 4 },
 
-  profileName: { ...theme.typography.h2, color: theme.colors.text, letterSpacing: -0.25 },
+  profileName: { ...theme.typography.h2, color: theme.colors.brandHeading, letterSpacing: -0.25 },
 
   nameEdit: {
     fontSize: 19,

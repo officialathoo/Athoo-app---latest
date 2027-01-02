@@ -186,7 +186,7 @@ export default function BookingsScreen() {
 
   return (
     <View style={[styles.container, { paddingTop: topPad, backgroundColor: theme.colors.background }]}>
-      <View style={[styles.header, { backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
+      <View style={[styles.header, { backgroundColor: theme.colors.brandHero, borderBottomColor: theme.colors.brandAccent }]}>
         <View>
           <Text style={[styles.title, isUrdu && styles.urduText]}>{mainTab === "bookings" ? t.myBookings : t.myOffers}</Text>
           <Text style={[styles.subtitle, isUrdu && styles.urduText]}>
@@ -197,7 +197,7 @@ export default function BookingsScreen() {
           style={styles.newBtn}
           onPress={() => router.push("/(customer)/(tabs)/search")}
         >
-          <Icon name="plus" size={18} color={theme.colors.onBrand} />
+          <Icon name="plus" size={18} color={theme.colors.brandAccentInk} />
         </Pressable>
       </View>
 
@@ -540,17 +540,17 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     paddingTop: 12,
     paddingBottom: 12,
     backgroundColor: theme.colors.surface,
-    borderBottomWidth: redesign.visual.cardBorderWidth,
+    borderBottomWidth: 3,
     borderBottomColor: theme.colors.border,
     ...theme.shadows.sm,
   },
-  title: { ...theme.typography.h2, color: theme.colors.text, letterSpacing: -0.3 },
-  subtitle: { ...theme.typography.caption, color: theme.colors.textSecondary, marginTop: 2 },
+  title: { ...theme.typography.h2, color: theme.colors.brandHeroText, letterSpacing: -0.3 },
+  subtitle: { ...theme.typography.caption, color: theme.colors.brandHeroMuted, marginTop: 2 },
   newBtn: {
     width: redesign.control.iconButtonSize,
     height: redesign.control.iconButtonSize,
     borderRadius: theme.radius.md,
-    backgroundColor: theme.colors.primary,
+    backgroundColor: theme.colors.brandAccent,
     alignItems: "center",
     justifyContent: "center",
     ...theme.shadows.sm,

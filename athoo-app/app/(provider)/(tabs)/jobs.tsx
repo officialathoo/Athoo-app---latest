@@ -106,8 +106,8 @@ export default function ProviderJobsScreen() {
 
   return (
     <View style={[styles.container, { paddingTop: topPad, backgroundColor: theme.colors.background }]}>
-      <View style={[styles.header, { backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
-        <AppText variant="h2" style={{ flex: 1 }}>{t.myJobs}</AppText>
+      <View style={[styles.header, { backgroundColor: theme.colors.brandHero, borderBottomColor: theme.colors.brandAccent }]}>
+        <AppText variant="h2" style={{ flex: 1, color: theme.colors.brandHeroText }}>{t.myJobs}</AppText>
         {pendingCount + negCount > 0 && (
           <View style={styles.alertBadge}>
             <Text style={styles.alertText}>{pendingCount + negCount} {tr("new")}</Text>
@@ -391,7 +391,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     paddingTop: 12,
     paddingBottom: 10,
     backgroundColor: theme.colors.surface,
-    borderBottomWidth: redesign.visual.cardBorderWidth,
+    borderBottomWidth: 3,
     borderBottomColor: theme.colors.border,
     ...theme.shadows.sm,
   },

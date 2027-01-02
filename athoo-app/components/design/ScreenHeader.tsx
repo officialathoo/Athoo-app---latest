@@ -35,7 +35,7 @@ export function ScreenHeader({
           paddingTop: topPadding + theme.spacing.sm,
           paddingBottom: theme.spacing.sm,
           backgroundColor: theme.colors.brandSurface,
-          borderBottomColor: theme.colors.divider,
+          borderBottomColor: theme.colors.brandHero,
         },
       ]}
     >
@@ -47,12 +47,12 @@ export function ScreenHeader({
           style={({ pressed }) => [
             styles.back,
             {
-              backgroundColor: pressed ? theme.colors.infoSoft : theme.colors.surface,
-              borderColor: theme.colors.border,
+              backgroundColor: pressed ? theme.colors.brandHeroControl : theme.colors.brandHero,
+              borderColor: theme.colors.brandHero,
             },
           ]}
         >
-          <Icon name={language?.isUrdu ? "arrow-right" : "arrow-left"} size={19} color={theme.colors.brandHeading} strokeWidth={2.2} />
+          <Icon name={language?.isUrdu ? "arrow-right" : "arrow-left"} size={19} color={theme.colors.brandHeroText} strokeWidth={2.2} />
         </Pressable>
 
         <View style={styles.copy}>
@@ -80,7 +80,7 @@ export const responsiveContent = {
 
 const styles = StyleSheet.create({
   shell: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: 3,
     paddingHorizontal: 16,
   },
   inner: {

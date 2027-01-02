@@ -669,7 +669,7 @@ export default function SearchScreen() {
           <Text style={{ color: theme.colors.danger, fontSize: 12, fontWeight: "700" }}>{locationError}</Text>
         </View>
       ) : null}
-      <View style={[styles.header, { backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
+      <View style={[styles.header, { backgroundColor: theme.colors.brandSurface, borderBottomColor: theme.colors.brandHero }]}>
         <View style={styles.searchRow}>
           <View style={[styles.searchBar, { backgroundColor: theme.colors.input, borderColor: theme.colors.border }]}>
             <Icon name="search" size={17} color={theme.colors.textMuted} />
@@ -694,7 +694,7 @@ export default function SearchScreen() {
             accessibilityLabel={showMap ? tr("Show provider list") : tr("Show provider map")}
             accessibilityState={{ selected: showMap }}
           >
-            <Icon name="map" size={20} color={theme.colors.primary} />
+            <Icon name="map" size={20} color={showMap ? theme.colors.brandAccentInk : theme.colors.brandHeroText} />
           </Pressable>
         </View>
 
@@ -1183,7 +1183,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     backgroundColor: theme.colors.surface,
     paddingHorizontal: redesign.layout.horizontalPadding,
     paddingBottom: 14,
-    borderBottomWidth: redesign.visual.cardBorderWidth,
+    borderBottomWidth: 3,
     borderBottomColor: theme.colors.border,
     zIndex: 10,
     paddingTop: 12,
@@ -1212,22 +1212,22 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     width: redesign.control.standardHeight,
     minHeight: redesign.control.standardHeight,
     borderRadius: theme.radius.md,
-    backgroundColor: theme.colors.surfaceAlt,
+    backgroundColor: theme.colors.brandHero,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 1,
     borderColor: theme.colors.primary,
   },
 
-  mapToggleActive: { backgroundColor: theme.colors.infoSoft },
+  mapToggleActive: { backgroundColor: theme.colors.brandAccent },
 
   filterToolbar: { flexDirection: "row", alignItems: "center", gap: 12 },
   filtersTrigger: {
     flexDirection: "row", alignItems: "center", gap: 8, minHeight: redesign.control.compactHeight,
     paddingHorizontal: 12, borderRadius: theme.radius.sm, borderColor: theme.colors.border,
-    borderWidth: StyleSheet.hairlineWidth, backgroundColor: theme.colors.surfaceAlt,
+    borderWidth: StyleSheet.hairlineWidth, backgroundColor: theme.colors.surface,
   },
-  activeFilterTrigger: { borderColor: theme.colors.primary, backgroundColor: theme.colors.infoSoft },
+  activeFilterTrigger: { borderColor: theme.colors.brandAccent, backgroundColor: theme.colors.brandAccentSoft },
   filtersTriggerText: { ...theme.typography.label, color: theme.colors.primary },
   filterToolbarCopy: { ...theme.typography.body, color: theme.colors.textSecondary, flex: 1, minWidth: 0 },
   filterOverlay: { flex: 1, justifyContent: "flex-end", alignItems: "center", backgroundColor: theme.colors.overlay },
