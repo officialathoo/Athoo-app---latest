@@ -21,3 +21,11 @@ export function boundedArrivalSetting(value: string | undefined, fallback: numbe
   const number = value?.trim() ? Number(value) : NaN;
   return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
 }
+
+/** Arrival is intentionally a small job-site geofence, even if a legacy
+ * deployment still has the previous 1 km / 250 m environment values. */
+export function bookingArrivalPolicy(radiusKm?: string, accuracyMeters?: string) {
+  const radiusMeters = Math.round(boundedArrivalSetting(radiusKm, 0.1, 0.05, 0.1) * 1000);
+  const maxAccuracyMeters = Math.round(boundedArrivalSetting(accuracyMeters, 50, 25, 50));
+  return { radiusMeters, maxAccuracyMeters };
+}

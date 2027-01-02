@@ -556,8 +556,8 @@ export default function JobDetailScreen() {
       if (!booking.providerArrivedAt) {
         const locationResult = await getFastForegroundLocation({
           timeoutMs: 10_000,
-          requiredAccuracy: 150,
-          maximumAcceptedAccuracy: 200,
+          requiredAccuracy: 35,
+          maximumAcceptedAccuracy: 50,
           preferFresh: true,
           requireFresh: true,
           fastAcquisition: true,
@@ -1262,7 +1262,7 @@ export default function JobDetailScreen() {
                   <View style={styles.otpInfo}>
                     <Icon name="shield" size={16} color={theme.colors.primary} />
                     <Text style={styles.otpInfoText}>
-                      Verify your arrival at the booked address. The customer can share the 4-digit start code remotely; their phone does not have to be nearby.
+                      Verify your arrival within 100 meters of the booked address. The customer can share the 4-digit start code remotely; their phone does not have to be nearby.
                     </Text>
                   </View>
                   <Button

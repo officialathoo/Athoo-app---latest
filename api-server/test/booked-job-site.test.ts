@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bookingJobSite, jobCoordinatePair, boundedArrivalSetting } from "../src/domain/jobSite.ts";
+import { bookingJobSite, jobCoordinatePair, boundedArrivalSetting, bookingArrivalPolicy } from "../src/domain/jobSite.ts";
 import { getBookingJobSite } from "../../athoo-app/services/jobSite.ts";
 import { parseCoordinateSearch, exactCoordinateSuggestion } from "../../athoo-app/services/coordinateSearch.ts";
 
@@ -46,4 +46,11 @@ test("server and navigation agree on saved site over customer-device coordinates
   assert.equal(boundedArrivalSetting("bad",1,.1,5),1);
   assert.equal(boundedArrivalSetting("99",1,.1,5),5);
   assert.equal(boundedArrivalSetting("",1,.1,5),1);
+});
+
+test("arrival policy defaults to 100m and caps legacy 1km/250m configuration", () => {
+  assert.deepEqual(bookingArrivalPolicy(), { radiusMeters: 100, maxAccuracyMeters: 50 });
+  assert.deepEqual(bookingArrivalPolicy("1", "250"), { radiusMeters: 100, maxAccuracyMeters: 50 });
+  assert.deepEqual(bookingArrivalPolicy("0.075", "35"), { radiusMeters: 75, maxAccuracyMeters: 35 });
+  assert.deepEqual(bookingArrivalPolicy("invalid", ""), { radiusMeters: 100, maxAccuracyMeters: 50 });
 });

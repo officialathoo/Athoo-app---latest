@@ -513,9 +513,9 @@ services:
       - key: BOOKING_TIME_ZONE
         value: Asia/Karachi
       - key: BOOKING_ARRIVAL_RADIUS_KM
-        value: "1"
+        value: "0.1"
       - key: BOOKING_ARRIVAL_MAX_ACCURACY_METERS
-        value: "250"
+        value: "50"
       - key: SERVICE_COUNTRY_CODE
         value: PK
       - key: SERVICE_COUNTRY_MIN_LAT

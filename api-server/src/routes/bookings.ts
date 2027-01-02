@@ -20,7 +20,7 @@ import { activeWorkHttpPayload, getCustomerActiveWorkBlock, getProviderActiveWor
 import { boundedWholeAmount, MAX_HOURLY_OFFER_PKR, MAX_TRAVEL_CHARGE_PKR } from "../domain/bookingAmounts";
 import { canTransitionBookingStatus, isBookingStatus, type BookingStatus } from "../domain/booking-status";
 import { ReviewSubmissionError, submitBookingReview } from "../domain/reviews";
-import { bookingJobSite, jobCoordinatePair, boundedArrivalSetting } from "../domain/jobSite";
+import { bookingJobSite, jobCoordinatePair, bookingArrivalPolicy } from "../domain/jobSite";
 import { haversineKm } from "../maps/utils";
 import { providerScheduleAllows, providerWithinRadius } from "../lib/providerAvailability";
 import { providerCommissionLimit, COMMISSION_LIMIT_REASON } from "../domain/commissionDeadline";
@@ -1353,14 +1353,14 @@ router.post("/:id/arrived", requireAuth, async (req: AuthRequest, res: Response)
     const provider = jobCoordinatePair(req.body?.latitude ?? req.body?.providerLat, req.body?.longitude ?? req.body?.providerLng);
     const rawAccuracy = req.body?.accuracy ?? req.body?.providerAccuracy;
     const providerAccuracy = toNumber(rawAccuracy);
-    const arrivalRadiusKm = boundedArrivalSetting(process.env.BOOKING_ARRIVAL_RADIUS_KM, 1, 0.1, 5);
-    const maxArrivalAccuracyMeters = boundedArrivalSetting(process.env.BOOKING_ARRIVAL_MAX_ACCURACY_METERS, 250, 25, 1000);
+    const { radiusMeters, maxAccuracyMeters } = bookingArrivalPolicy(process.env.BOOKING_ARRIVAL_RADIUS_KM, process.env.BOOKING_ARRIVAL_MAX_ACCURACY_METERS);
+    const arrivalRadiusKm = radiusMeters / 1000;
     if (!provider) {
       res.status(400).json({ error: "A valid, fresh provider GPS location is required to mark arrival", code: "ARRIVAL_LOCATION_REQUIRED" });
       return;
     }
-    if ((rawAccuracy != null && (providerAccuracy == null || providerAccuracy < 0)) || (providerAccuracy != null && providerAccuracy > maxArrivalAccuracyMeters)) {
-      res.status(409).json({ error: "GPS accuracy is invalid or too low. Enable precise location and try again near the booked service address.", code: "ARRIVAL_LOCATION_INACCURATE" });
+    if (providerAccuracy == null || providerAccuracy < 0 || providerAccuracy > maxAccuracyMeters) {
+      res.status(409).json({ error: "GPS accuracy is missing or too low. Enable precise location and retry near the booked service address.", code: "ARRIVAL_LOCATION_INACCURATE" });
       return;
     }
     const site = bookingJobSite(booking);
@@ -1371,10 +1371,12 @@ router.post("/:id/arrived", requireAuth, async (req: AuthRequest, res: Response)
     const arrivalDistanceKm = haversineKm(provider.lat, provider.lng, site.lat, site.lng);
     if (!Number.isFinite(arrivalDistanceKm) || arrivalDistanceKm > arrivalRadiusKm) {
       res.status(409).json({
-        error: `Mark arrival within ${arrivalRadiusKm} km of the booked service location. You are about ${arrivalDistanceKm.toFixed(1)} km away.`,
+        error: `Mark arrival within ${radiusMeters} meters of the booked service location. You are about ${Math.round(arrivalDistanceKm * 1000)} meters away.`,
         code: "OUTSIDE_ARRIVAL_RADIUS",
-        distanceKm: Math.round(arrivalDistanceKm * 10) / 10,
+        distanceKm: Math.round(arrivalDistanceKm * 1000) / 1000,
         allowedRadiusKm: arrivalRadiusKm,
+        distanceMeters: Math.round(arrivalDistanceKm * 1000),
+        allowedRadiusMeters: radiusMeters,
       });
       return;
     }

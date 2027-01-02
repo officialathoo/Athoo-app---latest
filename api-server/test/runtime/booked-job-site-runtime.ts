@@ -12,6 +12,7 @@ import { startRateLimitStore, stopRateLimitStore } from "../../src/lib/rateLimit
 
 const target = new URL(process.env.DATABASE_URL || "");
 assert.equal(target.hostname,"127.0.0.1"); assert.equal(target.pathname,"/athoo_queue_ci");
+// Deliberately set legacy values to verify the enforced small safety cap.
 process.env.BOOKING_ARRIVAL_RADIUS_KM="1";
 process.env.BOOKING_ARRIVAL_MAX_ACCURACY_METERS="250";
 after(async()=>{ stopRateLimitStore(); await pool.end(); });
@@ -58,9 +59,11 @@ test("only the provider GPS at the saved site enables arrival, remote PIN lifecy
     assert.equal((await expect(provider,booking,"/arrived",409,elsewhere)).code,"OUTSIDE_ARRIVAL_RADIUS");
     assert.equal((await expect(provider,booking,"/arrived",409,{latitude:33.71,longitude:73.05,accuracy:15})).code,"OUTSIDE_ARRIVAL_RADIUS");
     for(const data of [{latitude:91,longitude:73},{latitude:33,longitude:181},{latitude:null,longitude:73},{latitude:"",longitude:73},{latitude:[],longitude:73}])await expect(provider,booking,"/arrived",400,data);
-    for(const accuracy of [-1,999,"bad"])await expect(provider,booking,"/arrived",409,{...site,accuracy});
+    for(const accuracy of [null,-1,51,999,"bad"])await expect(provider,booking,"/arrived",409,{...site,accuracy});
+    const outside=await expect(provider,booking,"/arrived",409,{latitude:33.701,longitude:73.05,accuracy:15});
+    assert.equal(outside.code,"OUTSIDE_ARRIVAL_RADIUS"); assert.equal(outside.allowedRadiusMeters,100); assert.ok(outside.distanceMeters>100);
     assert.equal((await get(booking)).providerArrivedAt,null);
-    const burst=await Promise.all(Array.from({length:20},()=>request(provider,booking,"/arrived",{latitude:33.704,longitude:73.05,accuracy:15})));
+    const burst=await Promise.all(Array.from({length:20},()=>request(provider,booking,"/arrived",{latitude:33.7005,longitude:73.05,accuracy:15})));
     assert.ok(burst.every(r=>r.status===200),JSON.stringify(burst.map(r=>r.status)));
     assert.equal(burst.filter(r=>r.body.duplicate===false).length,1);
     const arrival=(await get(booking)).providerArrivedAt?.toISOString();assert.ok(arrival);
@@ -103,6 +106,6 @@ test("only the provider GPS at the saved site enables arrival, remote PIN lifecy
       assert.ok(Math.abs(final.pickedLat!-site.latitude)<.00001);
       assert.equal(raced.slice(1).filter(r=>r.body.duplicate===false).length,1);
     }
-    console.log(JSON.stringify({requests,arrivalBurst:20,arrivalWinners:1,raceRequests:13,pinArrivalRaceSafe:true,customerGPSNotRequired:true,wrongSiteRejected:true,remoteStartAndCompletion:true,singleInvoice:true,legacyFallback:true,missingPinCorrection:true}));
+    console.log(JSON.stringify({requests,arrivalBurst:20,arrivalWinners:1,raceRequests:13,pinArrivalRaceSafe:true,customerGPSNotRequired:true,wrongSiteRejected:true,smallRadius100m:true,remoteStartAndCompletion:true,singleInvoice:true,legacyFallback:true,missingPinCorrection:true}));
   }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });
