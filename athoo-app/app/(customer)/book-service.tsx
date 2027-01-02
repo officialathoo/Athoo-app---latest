@@ -31,7 +31,8 @@ import { uploadPickedImage, type UploadProgress } from "@/services/storage";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { createLatestOperation } from "@/services/operationGate";
-import { hasUsableStreetDetail, isCoordinateAddress, type ResolvedAddress } from "@/services/addressDetails";
+import { hasUsableStreetDetail, isCoordinateAddress, validCoordinatePair, type ResolvedAddress } from "@/services/addressDetails";
+import { coordinateLabel } from "@/services/coordinateSearch";
 import { resolveLocationAddress } from "@/services/maps";
 import { LocationSearchPicker, type LocationSelection } from "@/components/maps/LocationSearchPicker";
 import { getFastForegroundLocation } from "@/services/location";
@@ -121,14 +122,13 @@ export default function BookServiceScreen() {
     if (found) setSelectedCategory(found as ServiceCategory);
   }, [paramServiceId, paramServiceName, categories, getCategoryBySlug, selectedCategory]);
 
-  const initialAddress = paramPickedAddress || paramPrefillAddress || "";
+  const initialPin = validCoordinatePair(paramPickedLat, paramPickedLng) ? { latitude: Number(paramPickedLat), longitude: Number(paramPickedLng) } : null;
+  const initialAddress = paramPickedAddress || paramPrefillAddress || (initialPin ? coordinateLabel(initialPin.latitude, initialPin.longitude) : "");
   const [address, setAddress] = useState(initialAddress);
   const [loadingAddress, setLoadingAddress] = useState(false);
   const [locationPickerVisible, setLocationPickerVisible] = useState(false);
   const [userLocation, setUserLocation] = useState<{ latitude: number; longitude: number } | null>(
-    paramPickedLat && paramPickedLng
-      ? { latitude: parseFloat(paramPickedLat), longitude: parseFloat(paramPickedLng) }
-      : null
+    initialPin
   );
   const [savedAddresses, setSavedAddresses] = useState<Array<{
     id: string;
@@ -252,7 +252,7 @@ export default function BookServiceScreen() {
     setLoadingAddress(false);
     setReversingGeo(true);
     setLocationMeta(null);
-    setAddress(selection.address);
+    setAddress(selection.address?.trim() || coordinateLabel(selection.latitude, selection.longitude));
     setUserLocation({ latitude: selection.latitude, longitude: selection.longitude });
     const supplied = selection.city?.trim() && selection.area?.trim() && selection.countryCode?.trim()
       ? {
@@ -311,7 +311,7 @@ export default function BookServiceScreen() {
       setUserLocation(coords);
 
       setLocationMeta(null);
-      setAddress(`${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}`);
+      setAddress(coordinateLabel(coords.latitude, coords.longitude));
       setLoadingAddress(false);
       setReversingGeo(true);
       const details = await resolveLocationAddress(coords.latitude, coords.longitude, operation.signal, true, true, partial => {
@@ -335,7 +335,7 @@ export default function BookServiceScreen() {
     setLoadingAddress(false);
     setUserLocation({ latitude, longitude });
     setLocationMeta(null);
-    setAddress("");
+    setAddress(coordinateLabel(latitude, longitude));
     setReversingGeo(true);
     try {
       const details = await resolveLocationAddress(latitude, longitude, operation.signal, true, false, partial => { if (operation.isCurrent()) setAddress(partial.label); });
@@ -343,7 +343,7 @@ export default function BookServiceScreen() {
       setAddress(details.label);
       setLocationMeta(locationMetaFromDetails(details, "pin"));
     } catch {
-      if (operation.isCurrent()) setAddress(`${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
+      if (operation.isCurrent()) setAddress(coordinateLabel(latitude, longitude));
     } finally {
       if (operation.isCurrent()) { setReversingGeo(false); operation.cancel(); }
     }
@@ -374,7 +374,7 @@ export default function BookServiceScreen() {
 
   const canProceed = () => {
     if (step === 0) return !!selectedCategory;
-    if (step === 1) return address.trim().length > 5;
+    if (step === 1) return !!userLocation && validCoordinatePair(userLocation.latitude, userLocation.longitude);
     return true;
   };
 
@@ -843,7 +843,7 @@ export default function BookServiceScreen() {
                     </Text>
                     <Text style={styles.addrText}>{address}</Text>
                     <Text style={styles.coordsText}>
-                      {userLocation.latitude.toFixed(5)}, {userLocation.longitude.toFixed(5)}
+                      {coordinateLabel(userLocation.latitude, userLocation.longitude)}
                     </Text>
                   </View>
                 </View>
@@ -876,7 +876,7 @@ export default function BookServiceScreen() {
                   <View style={styles.cityOnlyWarn}>
                     <Icon name="alert-triangle" size={12} color={theme.colors.warning} />
                     <Text style={styles.cityOnlyWarnText}>
-                      The map only supplied an area or incomplete address. Add the house, street or landmark so the provider can find you.
+                      Your location pin is saved. Add the house, street or landmark if the map address is incomplete.
                     </Text>
                   </View>
                 )}

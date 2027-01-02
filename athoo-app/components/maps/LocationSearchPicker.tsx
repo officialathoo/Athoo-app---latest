@@ -22,8 +22,8 @@ import { openExternalMapSearch } from "@/services/externalMaps";
 import { resolveLocationAddress, searchAddress, type PlaceSuggestion } from "@/services/maps";
 
 import { createLatestOperation } from "@/services/operationGate";
-import { parseCoordinateSearch } from "@/services/coordinateSearch";
-import { validCoordinatePair } from "@/services/addressDetails";
+import { coordinateLabel, parseCoordinateSearch } from "@/services/coordinateSearch";
+import { validCoordinatePair, type ResolvedAddress } from "@/services/addressDetails";
 
 const RECENTS_KEY = "athoo:recent-locations:v2";
 const MAX_RECENTS = 6;
@@ -228,9 +228,11 @@ export function LocationSearchPicker({
         return;
       }
       setGpsStatus(tr("GPS pin found. Looking up the address…"));
-      const details = await resolveLocationAddress(result.location.latitude, result.location.longitude, operation.signal, true, true, partial => {
+      const pin = result.location;
+      const fallback: ResolvedAddress = { label: coordinateLabel(pin.latitude, pin.longitude), hasStreetDetail: false };
+      const details = await resolveLocationAddress(pin.latitude, pin.longitude, operation.signal, true, true, partial => {
         if (operation.isCurrent()) setGpsStatus(partial.label);
-      });
+      }).catch(() => fallback);
       if (!operation.isCurrent()) return;
       const { city, area } = details;
       // Keep a valid GPS pin even when reverse geocoding is incomplete.
