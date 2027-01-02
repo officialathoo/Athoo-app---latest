@@ -264,7 +264,7 @@ export default function ProviderDashboard() {
         </View>
       </Modal>
 
-      <View style={[styles.header, { backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
+      <View style={[styles.header, { backgroundColor: theme.colors.brandSurface, borderBottomColor: theme.colors.border }]}>
         <View style={styles.headerCopy}>
           <Text accessibilityRole="header" style={[styles.greeting, localizedText]}>{t.dashboard}</Text>
           <Text style={[styles.subGreeting, localizedText]}>{user?.name}</Text>
@@ -517,7 +517,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     ...theme.shadows.sm,
   },
   headerCopy: { flex: 1, minWidth: 0 },
-  greeting: { ...theme.typography.h1, color: theme.colors.text },
+  greeting: { ...theme.typography.h1, color: theme.colors.brandHeading },
   subGreeting: {
     fontSize: 13,
     color: theme.colors.textSecondary,

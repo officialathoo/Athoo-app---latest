@@ -102,7 +102,7 @@ export default function ProviderTabLayout() {
       <Tabs
         screenOptions={{
           tabBarActiveTintColor: theme.colors.primary,
-          tabBarInactiveTintColor: theme.colors.textMuted,
+          tabBarInactiveTintColor: theme.colors.textSecondary,
           headerShown: false,
           tabBarHideOnKeyboard: true,
           tabBarStyle: {
@@ -132,8 +132,8 @@ export default function ProviderTabLayout() {
           options={{
             title: t.dashboard,
             tabBarIcon: ({ color, focused }) => (
-              <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.infoSoft, borderRadius: theme.radius.sm }]}>
-                <Icon name="grid" size={theme.iconSize.md} color={color} />
+              <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.navigationActive, borderRadius: theme.radius.sm }]}>
+                <Icon name="grid" size={theme.iconSize.md} color={focused ? theme.colors.onBrand : color} />
                 {openBroadcastCount > 0 && (
                   <BroadcastBadge count={openBroadcastCount} backgroundColor={theme.colors.danger} />
                 )}
@@ -150,8 +150,8 @@ export default function ProviderTabLayout() {
                 (b) => b.status === "pending"
               ).length;
               return (
-                <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.infoSoft, borderRadius: theme.radius.sm }]}>
-                  <Icon name="briefcase" size={theme.iconSize.md} color={color} />
+                <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.navigationActive, borderRadius: theme.radius.sm }]}>
+                  <Icon name="briefcase" size={theme.iconSize.md} color={focused ? theme.colors.onBrand : color} />
                   {pendingCount > 0 && <UnreadBadge count={pendingCount} backgroundColor={theme.colors.danger} />}
                 </View>
               );
@@ -163,8 +163,8 @@ export default function ProviderTabLayout() {
           options={{
             title: t.earnings,
             tabBarIcon: ({ color, focused }) => (
-              <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.infoSoft, borderRadius: theme.radius.sm }]}>
-                <Icon name="dollar-sign" size={theme.iconSize.md} color={color} />
+              <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.navigationActive, borderRadius: theme.radius.sm }]}>
+                <Icon name="dollar-sign" size={theme.iconSize.md} color={focused ? theme.colors.onBrand : color} />
               </View>
             ),
           }}
@@ -174,8 +174,8 @@ export default function ProviderTabLayout() {
           options={{
             title: t.chat,
             tabBarIcon: ({ color, focused }) => (
-              <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.infoSoft, borderRadius: theme.radius.sm }]}>
-                <Icon name="message-circle" size={theme.iconSize.md} color={color} />
+              <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.navigationActive, borderRadius: theme.radius.sm }]}>
+                <Icon name="message-circle" size={theme.iconSize.md} color={focused ? theme.colors.onBrand : color} />
                 {unreadMessageCount > 0 && <UnreadBadge count={unreadMessageCount} backgroundColor={theme.colors.danger} />}
               </View>
             ),
@@ -186,8 +186,8 @@ export default function ProviderTabLayout() {
           options={{
             title: t.profile,
             tabBarIcon: ({ color, focused }) => (
-              <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.infoSoft, borderRadius: theme.radius.sm }]}>
-                <Icon name="user" size={theme.iconSize.md} color={color} />
+              <View style={[styles.iconWrap, focused && { backgroundColor: theme.colors.navigationActive, borderRadius: theme.radius.sm }]}>
+                <Icon name="user" size={theme.iconSize.md} color={focused ? theme.colors.onBrand : color} />
               </View>
             ),
           }}

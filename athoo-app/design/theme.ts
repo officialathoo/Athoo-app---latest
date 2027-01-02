@@ -23,15 +23,15 @@ const brand = {
 
 const lightColors = {
   ...brand,
-  background: "#F6F8FC",
+  background: "#E9F1FC",
   surface: "#FFFFFF",
-  surfaceAlt: "#EEF3FA",
+  surfaceAlt: "#DFEBFC",
   elevated: "#FFFFFF",
   text: "#0F172A",
   textSecondary: "#475569",
-  textMuted: "#94A3B8",
-  border: "#DCE4EF",
-  divider: "#E7EDF5",
+  textMuted: "#64748B",
+  border: "#C8D9F0",
+  divider: "#D5E3F5",
   overlay: "rgba(15, 23, 42, 0.52)",
   input: "#FFFFFF",
   focusRing: "rgba(26, 110, 224, 0.18)",
@@ -42,7 +42,10 @@ const lightColors = {
   successSoft: "#DCFCE7",
   warningSoft: "#FEF3C7",
   dangerSoft: "#FEE2E2",
-  infoSoft: "#DBEAFE",
+  infoSoft: "#D5E7FF",
+  brandSurface: "#DCEAFF",
+  brandHeading: "#164B96",
+  navigationActive: "#1558B4",
 } as const;
 
 const darkColors = {
@@ -71,6 +74,9 @@ const darkColors = {
   warningSoft: "#493211",
   dangerSoft: "#4A1F24",
   infoSoft: "#152F52",
+  brandSurface: "#142D50",
+  brandHeading: "#A8CFFF",
+  navigationActive: "#1558B4",
 } as const;
 
 export type AthooTheme = {

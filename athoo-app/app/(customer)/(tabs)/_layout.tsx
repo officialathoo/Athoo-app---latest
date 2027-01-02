@@ -27,7 +27,7 @@ export default function CustomerTabLayout() {
   const tabHeight = redesign.control.tabBarContentHeight + safeBottom;
   const tabPadBottom = safeBottom;
   const activeTabStyle = {
-    backgroundColor: theme.colors.infoSoft,
+    backgroundColor: theme.colors.navigationActive,
     borderRadius: theme.radius.md,
     borderWidth: 1,
     borderColor: theme.colors.primary + "22",
@@ -37,7 +37,7 @@ export default function CustomerTabLayout() {
     <Tabs
       screenOptions={{
         tabBarActiveTintColor: theme.colors.primary,
-        tabBarInactiveTintColor: theme.colors.textMuted,
+        tabBarInactiveTintColor: theme.colors.textSecondary,
         headerShown: false,
         tabBarHideOnKeyboard: true,
         tabBarStyle: {
@@ -63,20 +63,20 @@ export default function CustomerTabLayout() {
       }}
     >
       <Tabs.Screen name="home" options={{ title: t.home, tabBarIcon: ({ color, focused }) => (
-        <View style={[styles.iconWrap, focused && activeTabStyle]}><Icon name="home" size={theme.iconSize.md} color={color} /></View>
+        <View style={[styles.iconWrap, focused && activeTabStyle]}><Icon name="home" size={theme.iconSize.md} color={focused ? theme.colors.onBrand : color} /></View>
       ) }} />
       <Tabs.Screen name="search" options={{ title: t.search, tabBarIcon: ({ color, focused }) => (
-        <View style={[styles.iconWrap, focused && activeTabStyle]}><Icon name="search" size={theme.iconSize.md} color={color} /></View>
+        <View style={[styles.iconWrap, focused && activeTabStyle]}><Icon name="search" size={theme.iconSize.md} color={focused ? theme.colors.onBrand : color} /></View>
       ) }} />
       <Tabs.Screen name="bookings" options={{ title: t.bookings, tabBarIcon: ({ color, focused }) => (
-        <View style={[styles.iconWrap, focused && activeTabStyle]}><Icon name="calendar" size={theme.iconSize.md} color={color} /></View>
+        <View style={[styles.iconWrap, focused && activeTabStyle]}><Icon name="calendar" size={theme.iconSize.md} color={focused ? theme.colors.onBrand : color} /></View>
       ) }} />
       <Tabs.Screen name="chat" options={{ title: t.chat, tabBarIcon: ({ color, focused }) => (
-        <View style={[styles.iconWrap, focused && activeTabStyle]}><Icon name="message-circle" size={theme.iconSize.md} color={color} /></View>
+        <View style={[styles.iconWrap, focused && activeTabStyle]}><Icon name="message-circle" size={theme.iconSize.md} color={focused ? theme.colors.onBrand : color} /></View>
       ) }} />
       <Tabs.Screen name="profile" options={{ title: t.profile, tabBarIcon: ({ color, focused }) => (
         <View style={[styles.iconWrap, focused && activeTabStyle]}>
-          <Icon name="user" size={theme.iconSize.md} color={color} />
+          <Icon name="user" size={theme.iconSize.md} color={focused ? theme.colors.onBrand : color} />
         </View>
       ) }} />
     </Tabs>

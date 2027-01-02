@@ -7,6 +7,8 @@ interface TomTomAddress {
   streetNumber?: string;
   streetName?: string;
   municipalitySubdivision?: string;
+  municipalitySecondarySubdivision?: string;
+  neighbourhood?: string;
   municipality?: string;
   countrySecondarySubdivision?: string;
   countrySubdivision?: string;
@@ -85,7 +87,7 @@ export function toReverseAddress(address: TomTomAddress): GeoReverseAddress | nu
   const street = cleanPart(address.streetName);
   const streetNumber = cleanPart(address.streetNumber);
   const city = cleanPart(address.municipality);
-  const area = cleanPart(address.municipalitySubdivision) || cleanPart(address.countrySecondarySubdivision);
+  const area = cleanPart(address.neighbourhood) || cleanPart(address.municipalitySubdivision) || cleanPart(address.municipalitySecondarySubdivision) || cleanPart(address.countrySecondarySubdivision);
   const province = cleanPart(address.countrySubdivision);
   const postcode = cleanPart(address.postalCode);
   const rawCountry = cleanPart(address.countryCode).toUpperCase();
@@ -122,7 +124,9 @@ export function toResult(result: TomTomSearchResult): GeoResult | null {
   const primary = String(placeName || [address.streetNumber, address.streetName].filter(Boolean).join(" ") || address.municipalitySubdivision || address.municipality || "").trim();
   if (label.length < 3 || primary.length < 1) return null;
   const secondary = [
+    address.neighbourhood,
     address.municipalitySubdivision,
+    address.municipalitySecondarySubdivision,
     address.municipality,
     address.countrySecondarySubdivision,
     address.countrySubdivision,
@@ -138,19 +142,48 @@ export function toResult(result: TomTomSearchResult): GeoResult | null {
     lat,
     lng,
     city: address.municipality,
-    area: address.municipalitySubdivision || address.countrySecondarySubdivision,
+    area: address.neighbourhood || address.municipalitySubdivision || address.municipalitySecondarySubdivision || address.countrySecondarySubdivision,
     province: address.countrySubdivision,
     countryCode: String(address.countryCode || process.env.MAP_COUNTRY_CODE || "PK").toUpperCase(),
     postcode: address.postalCode,
-    precision: precisionFromText(result.type),
+    precision: address.streetName && address.streetNumber ? "building" : address.streetName && result.type !== "POI" ? "street" : result.type === "POI" ? precisionFromText(result.type) : toReverseAddress(address)?.precision || precisionFromText(result.type),
     source: "tomtom",
     ...(Number.isFinite(result.dist) ? { distanceKm: Math.round((Number(result.dist) / 1000) * 10) / 10 } : {}),
   };
 }
 
+// Explicit house and street queries are not generic POI queries.
+export function structuredHouseAddress(query: string): Record<string, string> | null {
+  const parts = query.split(",").map(part => part.trim()).filter(Boolean);
+  const house = parts[0]?.match(/^(?:house|h(?:ouse)?\.?\s*no\.?|makan)\s*#?\s*([\p{L}\d/-]+)$/iu);
+  const street = parts[1]?.match(/^(?:(?:street|st\.?|gali|lane|road)\s+.+)$/iu);
+  if (!house || !street || parts.length < 3) return null;
+  const locality = parts.slice(2).filter(part => !/^pakistan$/i.test(part));
+  if (!locality.length) return null;
+  const municipality = locality[locality.length - 1];
+  const subdivision = locality.slice(0, -1).join(", ");
+  return { streetNumber: house[1], streetName: street[0], municipality,
+    ...(subdivision ? { municipalitySubdivision: subdivision } : {}) };
+}
+
 async function search(request: SearchRequest): Promise<GeoResult[]> {
   const key = apiKey();
   if (!key) return [];
+  const structured = structuredHouseAddress(request.query);
+  if (structured) {
+    const addressUrl = new URL(`${baseUrl("TOMTOM_BASE_URL", "https://api.tomtom.com")}/search/2/structuredGeocode.json`);
+    for (const [param, value] of Object.entries({ ...structured, key, countryCode: countrySet().split(",")[0], language: language(), limit: String(Math.min(12, Math.max(1, request.limit))) })) addressUrl.searchParams.set(param, value);
+    try {
+      const response = await fetchWithTimeout(addressUrl.toString(), { headers: { Accept: "application/json" } }, 2500);
+      if (response.ok) {
+        const data = await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES) as TomTomSearchResponse;
+        const exact = (data.results || []).filter(result => cleanPart(result.address?.streetNumber).toLowerCase() === structured.streetNumber.toLowerCase()
+          && cleanPart(result.address?.streetName).toLowerCase() === structured.streetName.toLowerCase())
+          .map(toResult).filter((result): result is GeoResult => Boolean(result));
+        if (exact.length) return exact;
+      } else await discardUpstreamBody(response);
+    } catch { /* Bounded fuzzy fallback retains landmark and partial-street results. */ }
+  }
   const url = new URL(`${baseUrl("TOMTOM_BASE_URL", "https://api.tomtom.com")}/search/2/search/${encodeURIComponent(request.query)}.json`);
   url.searchParams.set("key", key);
   url.searchParams.set("countrySet", countrySet());

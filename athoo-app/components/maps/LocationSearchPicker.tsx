@@ -3,6 +3,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ActivityIndicator,
   FlatList,
+  Keyboard,
+  ScrollView,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -13,13 +15,14 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { AthooInteractiveMap } from "@/components/maps/AthooInteractiveMap";
 import { Icon } from "@/components/ui/Icon";
 import { useTheme } from "@/context/ThemeContext";
 import { useLang } from "@/context/LanguageContext";
 import { getFastForegroundLocation } from "@/services/location";
 import { foregroundLocationMessage } from "@/services/fastForegroundFix";
 import { openExternalMapSearch } from "@/services/externalMaps";
-import { resolveLocationAddress, searchAddress, type PlaceSuggestion } from "@/services/maps";
+import { resolveLocationAddress, searchAddress, type PlaceSuggestion, type AddressPrecision } from "@/services/maps";
 
 import { createLatestOperation } from "@/services/operationGate";
 import { coordinateLabel, parseCoordinateSearch } from "@/services/coordinateSearch";
@@ -119,18 +122,26 @@ export function LocationSearchPicker({
   const [locating, setLocating] = useState(false);
   const [gpsStatus, setGpsStatus] = useState("");
   const [message, setMessage] = useState("");
+  const [review, setReview] = useState<(LocationSelection & { precision: AddressPrecision }) | null>(null);
+  const [reviewFocus, setReviewFocus] = useState<Coordinate | null>(null);
+  const [manualAddress, setManualAddress] = useState("");
+  const [needsPin, setNeedsPin] = useState(false);
+  const [resolvingPin, setResolvingPin] = useState(false);
+  const pinOperation = useRef(createLatestOperation()).current;
   const searchOperation = useRef(createLatestOperation()).current;
   const gpsOperation = useRef(createLatestOperation()).current;
   const selecting = useRef(false);
   const gpsBusy = useRef(false);
   const cancelPending = useCallback(() => {
     searchOperation.cancel();
+    pinOperation.cancel();
+    setResolvingPin(false);
     gpsOperation.cancel();
     gpsBusy.current = false;
     setSearching(false);
     setLocating(false);
     setGpsStatus("");
-  }, [searchOperation, gpsOperation]);
+  }, [searchOperation, gpsOperation, pinOperation]);
   const close = useCallback(() => { selecting.current = true; cancelPending(); onClose(); }, [cancelPending, onClose]);
   const changeQuery = useCallback((value: string) => {
     searchOperation.cancel();
@@ -143,6 +154,9 @@ export function LocationSearchPicker({
     if (!visible) { cancelPending(); return; }
     selecting.current = false;
     setQuery("");
+    setReview(null);
+    setManualAddress("");
+    setNeedsPin(false);
     setResults([]);
     setMessage("");
     let active = true;
@@ -151,7 +165,7 @@ export function LocationSearchPicker({
   }, [visible, cancelPending, searchOperation, gpsOperation]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || review) return;
     const trimmed = query.replace(/\s+/g, " ").trim();
     if (trimmed.length < 3) {
       setSearching(false);
@@ -183,9 +197,9 @@ export function LocationSearchPicker({
         .finally(() => {
           if (operation.isCurrent()) setSearching(false);
         });
-    }, 350);
+    }, 600);
     return () => { clearTimeout(timer); operation.cancel(); };
-  }, [bias, query, tr, visible, searchOperation]);
+  }, [bias, query, tr, visible, searchOperation, Boolean(review)]);
 
   const savedOptions = useMemo(
     () => savedLocations.filter((item) => validCoordinatePair(item.latitude, item.longitude)).slice(0, 8),
@@ -257,11 +271,46 @@ export function LocationSearchPicker({
     }
   }, [commit, gpsOperation, tr]);
 
+  const openReview = (selection: LocationSelection, precision: AddressPrecision, requirePin = false, entered = "") => {
+    cancelPending();
+    Keyboard.dismiss();
+    setReview({ ...selection, precision });
+    setReviewFocus({ latitude: selection.latitude, longitude: selection.longitude });
+    setManualAddress(entered);
+    setNeedsPin(requirePin);
+  };
+  const leaveReview = () => {
+    pinOperation.cancel();
+    setResolvingPin(false);
+    setReview(null);
+    setNeedsPin(false);
+    setManualAddress("");
+  };
+  const movePin = (latitude: number, longitude: number) => {
+    if (!validCoordinatePair(latitude, longitude)) return;
+    const operation = pinOperation.begin();
+    const pin = { latitude, longitude, source: "map" as const };
+    const fallback = coordinateLabel(latitude, longitude);
+    setNeedsPin(false);
+    setResolvingPin(true);
+    setReview({ ...pin, address: fallback, precision: "coordinate" });
+    void resolveLocationAddress(latitude, longitude, operation.signal, true, true)
+      .then(details => {
+        if (!operation.isCurrent()) return;
+        setReview({ ...pin, address: details.label, city: details.city, area: details.area,
+          province: details.province, postcode: details.postcode, countryCode: details.countryCode,
+          precision: details.hasStreetDetail ? "street" : details.area ? "area" : details.city ? "city" : "coordinate" });
+      }).catch(() => {}).finally(() => { if (operation.isCurrent()) setResolvingPin(false); });
+  };
+  const precisionText = (precision: AddressPrecision) => precision === "building" ? tr("Building-level result")
+    : precision === "street" ? tr("Street-level result") : precision === "coordinate" ? tr("Coordinate pin")
+    : tr("Approximate area: check the exact pin");
+
   const renderSearchResult = ({ item }: { item: PlaceSuggestion }) => (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`${item.primary}. ${item.secondary || item.label}`}
-      onPress={() => commit({
+      onPress={() => openReview({
         latitude: item.lat,
         longitude: item.lng,
         address: item.label,
@@ -273,7 +322,7 @@ export function LocationSearchPicker({
         countryCode: item.countryCode,
         postcode: item.postcode,
         source: item.source === "coordinates" ? "map" : "search",
-      })}
+      }, item.precision, ["area", "city", "region"].includes(item.precision) && /\b(house|makan|street|gali)\b/i.test(query), item.precision !== "building" && /\b(house|makan|street|gali)\b/i.test(query) ? query.trim() : "")}
       style={({ pressed }) => [
         styles.resultRow,
         { borderBottomColor: theme.colors.border, backgroundColor: pressed ? theme.colors.surfaceAlt : theme.colors.surface },
@@ -284,7 +333,8 @@ export function LocationSearchPicker({
       </View>
       <View style={styles.resultText}>
         <Text numberOfLines={2} style={[styles.primaryText, { color: theme.colors.text, textAlign, writingDirection }]}>{item.primary}</Text>
-        <Text numberOfLines={3} style={[styles.secondaryText, { color: theme.colors.textSecondary, textAlign, writingDirection }]}>{item.secondary || item.label}</Text>
+        <Text numberOfLines={3} style={[styles.secondaryText, { color: theme.colors.textSecondary, textAlign, writingDirection }]}>{item.label}</Text>
+        <Text style={[styles.distanceText, { color: theme.colors.primary }]}>{precisionText(item.precision)}</Text>
         {item.distanceKm != null ? (
           <Text style={[styles.distanceText, { color: theme.colors.primary, textAlign, writingDirection }]}>{item.distanceKm.toFixed(1)} km {tr("away")}</Text>
         ) : null}
@@ -294,19 +344,43 @@ export function LocationSearchPicker({
   );
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={close}>
+    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={review ? leaveReview : close}>
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         style={[styles.screen, { backgroundColor: theme.colors.background, paddingTop: Math.max(insets.top, 12) }]}
       >
-        <View style={[styles.header, { borderBottomColor: theme.colors.border }]}> 
-          <Pressable accessibilityRole="button" accessibilityLabel={tr("Close")} onPress={close} style={styles.headerButton}>
+        <View style={[styles.header, { borderBottomColor: theme.colors.border, backgroundColor: theme.colors.brandSurface }]}> 
+          <Pressable accessibilityRole="button" accessibilityLabel={tr("Close")} onPress={review ? leaveReview : close} style={styles.headerButton}>
             <Icon name="arrow-left" size={22} color={theme.colors.text} />
           </Pressable>
-          <Text style={[styles.title, { color: theme.colors.text, textAlign, writingDirection }]}>{tr(title)}</Text>
+          <Text style={[styles.title, { color: theme.colors.text, textAlign, writingDirection }]}>{review ? tr("Confirm service address") : tr(title)}</Text>
           <View style={styles.headerButton} />
         </View>
 
+        {review ? (
+          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, paddingBottom: Math.max(32, insets.bottom + 12), gap: 12 }}>
+            <View style={{ height: 320, borderRadius: 14, overflow: "hidden", borderWidth: 1, borderColor: theme.colors.border }}>
+              <AthooInteractiveMap height={320} editable focusCoordinate={reviewFocus} selectedCoordinate={review} onCoordinateChange={movePin} />
+            </View>
+            <View style={{ backgroundColor: theme.colors.surface, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 14, padding: 14, gap: 7 }}>
+              <Text style={{ color: theme.colors.brandHeading, fontWeight: "800" }}>{resolvingPin ? tr("Looking up address…") : precisionText(review.precision)}</Text>
+              <Text style={{ color: theme.colors.text, fontWeight: "700", fontSize: 15 }}>{review.address}</Text>
+              <Text selectable style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{coordinateLabel(review.latitude, review.longitude)}</Text>
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>{tr("Tap the map to move the pin to your entrance. If the map does not know your house, enter the details below.")}</Text>
+            </View>
+            <Text style={{ color: theme.colors.text, fontWeight: "700" }}>{tr("House, street and landmark (optional)")}</Text>
+            <TextInput value={manualAddress} onChangeText={setManualAddress} maxLength={160} multiline placeholder={tr("House 7, Street 5, Burma Town")} placeholderTextColor={theme.colors.textMuted}
+              style={{ color: theme.colors.text, backgroundColor: theme.colors.surface, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 12, padding: 12, minHeight: 64, textAlignVertical: "top" }} />
+            <Pressable accessibilityRole="button" disabled={needsPin || resolvingPin} onPress={() => {
+              const { precision: _precision, ...selection } = review;
+              const entered = manualAddress.trim();
+              const address = entered && !selection.address.toLowerCase().includes(entered.toLowerCase()) ? entered + ", " + selection.address : selection.address;
+              commit({ ...selection, address, primary: address });
+            }} style={{ backgroundColor: needsPin || resolvingPin ? theme.colors.textMuted : theme.colors.navigationActive, borderRadius: 14, padding: 16, alignItems: "center" }}>
+              <Text style={{ color: theme.colors.onBrand, fontWeight: "800" }}>{needsPin ? tr("Tap the map to confirm your pin") : tr("Use this address and pin")}</Text>
+            </Pressable>
+          </ScrollView>
+        ) : <>
         <View style={[styles.searchBox, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}> 
           <Icon name="search" size={19} color={theme.colors.textMuted} />
           <TextInput
@@ -365,12 +439,15 @@ export function LocationSearchPicker({
             keyExtractor={(item) => item.placeId}
             renderItem={renderSearchResult}
             ListFooterComponent={!searching ? (
+              <View>
+              {bias && validCoordinatePair(bias.latitude, bias.longitude) ? <Pressable accessibilityRole="button" style={{ padding: 16, alignItems: "center", backgroundColor: theme.colors.infoSoft, borderRadius: 12 }} onPress={() => openReview({ ...bias, address: coordinateLabel(bias.latitude, bias.longitude), source: "map" }, "coordinate", true, query.trim())}><Text style={{ color: theme.colors.brandHeading, fontWeight: "800" }}>{tr("Enter address and place pin manually")}</Text></Pressable> : null}
               <Pressable accessibilityRole="button" style={{ padding: 16, alignItems: "center" }} onPress={async () => {
                 if (!await openExternalMapSearch(query.trim())) setMessage(tr("Could not open Google Maps. Try again."));
               }}>
                 <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>{tr("Search in Google Maps")}</Text>
                 <Text style={{ color: theme.colors.textSecondary, fontSize: 12, marginTop: 4 }}>{tr("Confirm your service location back in Athoo.")}</Text>
               </Pressable>
+              </View>
             ) : null}
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={styles.listContent}
@@ -436,6 +513,7 @@ export function LocationSearchPicker({
             contentContainerStyle={styles.listContent}
           />
         )}
+        </>}
       </KeyboardAvoidingView>
     </Modal>
   );

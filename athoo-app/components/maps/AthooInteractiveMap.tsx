@@ -233,7 +233,7 @@ export function AthooInteractiveMap({
       }
       cameraRef.current?.easeTo({
         center: [resolvedFocus.longitude, resolvedFocus.latitude],
-        zoom: 15,
+        zoom: editable ? 18 : 15,
         duration: 450,
         easing: "ease",
       });
@@ -251,7 +251,7 @@ export function AthooInteractiveMap({
     return () => clearTimeout(timer);
   }, [NativeMapLibre, selectedCoordinate?.latitude, selectedCoordinate?.longitude, userCoordinate?.latitude, userCoordinate?.longitude, theme.colors.danger, theme.colors.primary]);
 
-  const moveCameraTo = (coordinate: AthooMapCoordinate, zoom = 16) => {
+  const moveCameraTo = (coordinate: AthooMapCoordinate, zoom = editable ? 18 : 16) => {
     cameraRef.current?.easeTo({
       center: [coordinate.longitude, coordinate.latitude],
       zoom,
@@ -262,7 +262,7 @@ export function AthooInteractiveMap({
 
   const fallbackNotice = !tileConfigured
     ? "Map tiles are temporarily unavailable. Your selected location remains saved."
-    : "This installed Athoo version is using the compatible map preview. Update the native app for full pan, pinch zoom and draggable pins.";
+    : "Tap the map to set your pin and pinch or use +/− to zoom.";
 
   const fallbackMap = (
     <View style={{ height: fallbackHeight }}>
@@ -275,11 +275,11 @@ export function AthooInteractiveMap({
         interactive={editable}
         onCoordinateChange={onCoordinateChange}
       />
-      <View pointerEvents="none" style={[styles.nativeNotice, { backgroundColor: theme.colors.surface }]}>
+      {!tileConfigured ? <View pointerEvents="none" style={[styles.nativeNotice, { backgroundColor: theme.colors.surface }]}>
         <Text style={[styles.nativeNoticeText, { color: theme.colors.textSecondary }]}>
           {fallbackNotice}
         </Text>
-      </View>
+      </View> : null}
     </View>
   );
 
@@ -353,11 +353,11 @@ export function AthooInteractiveMap({
         <Camera
           ref={cameraRef}
           minZoom={3}
-          maxZoom={19}
+          maxZoom={20}
           initialViewState={{
             center: [resolvedFocus.longitude, resolvedFocus.latitude],
             zoom: validCoordinate(focusCoordinate) || validCoordinate(selectedCoordinate) || validCoordinate(userCoordinate)
-              ? 15
+              ? (editable ? 18 : 15)
               : 5,
           }}
         />
@@ -367,7 +367,7 @@ export function AthooInteractiveMap({
           tiles={[tileUrl]}
           tileSize={tileSize}
           minzoom={1}
-          maxzoom={19}
+          maxzoom={20}
           attribution={attribution}
         >
           <Layer
