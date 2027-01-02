@@ -189,13 +189,13 @@ export function ConversationListScreen({
             style={({ pressed }) => [
               styles.composeButton,
               {
-                backgroundColor: accentSoft,
-                borderColor: theme.colors.focusRing,
+                backgroundColor: theme.colors.brandAccent,
+                borderColor: theme.colors.brandAccent,
                 opacity: pressed ? 0.72 : 1,
               },
             ]}
           >
-            <Icon name="call" size={18} color={accent} />
+            <Icon name="call" size={18} color={theme.colors.brandAccentInk} />
           </Pressable>
           {isCustomer ? (
             <Pressable
@@ -207,13 +207,13 @@ export function ConversationListScreen({
               style={({ pressed }) => [
                 styles.composeButton,
                 {
-                  backgroundColor: accentSoft,
-                  borderColor: theme.colors.focusRing,
+                  backgroundColor: theme.colors.brandAccent,
+                  borderColor: theme.colors.brandAccent,
                   opacity: pressed ? 0.72 : 1,
                 },
               ]}
             >
-              <Icon name="edit" size={18} color={accent} />
+              <Icon name="edit" size={18} color={theme.colors.brandAccentInk} />
             </Pressable>
           ) : null}
         </View>
@@ -604,9 +604,9 @@ function createStyles(theme: AthooTheme) {
       paddingHorizontal: redesign.layout.compactHorizontalPadding,
       paddingTop: 10,
       paddingBottom: 11,
-      backgroundColor: theme.colors.surface,
-      borderBottomWidth: redesign.visual.cardBorderWidth,
-      borderBottomColor: theme.colors.border,
+      backgroundColor: theme.colors.brandHero,
+      borderBottomWidth: 3,
+      borderBottomColor: theme.colors.brandAccent,
     },
     headerCopy: {
       flex: 1,
@@ -614,10 +614,10 @@ function createStyles(theme: AthooTheme) {
     },
     title: {
       ...theme.typography.h1,
-      color: theme.colors.text,
+      color: theme.colors.brandHeroText,
       letterSpacing: -0.4,
     },
-    headerMetaText: { ...theme.typography.caption, color: theme.colors.textSecondary },
+    headerMetaText: { ...theme.typography.caption, color: theme.colors.brandHeroMuted },
     headerActions: {
       flexDirection: "row",
       alignItems: "center",

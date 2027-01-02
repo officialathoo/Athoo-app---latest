@@ -43,9 +43,18 @@ const lightColors = {
   warningSoft: "#FEF3C7",
   dangerSoft: "#FEE2E2",
   infoSoft: "#D5E7FF",
-  brandSurface: "#DCEAFF",
+  brandSurface: "#BDD9FF",
   brandHeading: "#164B96",
   navigationActive: "#1558B4",
+  brandHero: "#1558B4",
+  brandHeroText: "#FFFFFF",
+  brandHeroMuted: "#DEEBFF",
+  brandHeroControl: "#0D4491",
+  brandNavigation: "#102F62",
+  brandAccent: "#F97316",
+  brandAccentInk: "#172334",
+  brandAccentSoft: "#FFE2CF",
+  brandAccentText: "#8A3608",
 } as const;
 
 const darkColors = {
@@ -74,9 +83,18 @@ const darkColors = {
   warningSoft: "#493211",
   dangerSoft: "#4A1F24",
   infoSoft: "#152F52",
-  brandSurface: "#142D50",
+  brandSurface: "#193A66",
   brandHeading: "#A8CFFF",
   navigationActive: "#1558B4",
+  brandHero: "#1558B4",
+  brandHeroText: "#FFFFFF",
+  brandHeroMuted: "#DEEBFF",
+  brandHeroControl: "#0D4491",
+  brandNavigation: "#102F62",
+  brandAccent: "#F97316",
+  brandAccentInk: "#172334",
+  brandAccentSoft: "#452712",
+  brandAccentText: "#FFB779",
 } as const;
 
 export type AthooTheme = {

@@ -264,7 +264,7 @@ export default function ProviderDashboard() {
         </View>
       </Modal>
 
-      <View style={[styles.header, { backgroundColor: theme.colors.brandSurface, borderBottomColor: theme.colors.border }]}>
+      <View style={[styles.header, { backgroundColor: theme.colors.brandHero, borderBottomColor: theme.colors.brandAccent }]}>
         <View style={styles.headerCopy}>
           <Text accessibilityRole="header" style={[styles.greeting, localizedText]}>{t.dashboard}</Text>
           <Text style={[styles.subGreeting, localizedText]}>{user?.name}</Text>
@@ -276,7 +276,7 @@ export default function ProviderDashboard() {
           accessibilityLabel={t.notifications}
           onPress={() => router.push("/(provider)/notifications")}
         >
-          <Icon name="bell" size={20} color={theme.colors.text} />
+          <Icon name="bell" size={20} color={theme.colors.brandHeroText} />
           {unreadCount > 0 && (
             <View style={styles.notifBadge}>
               <Text style={styles.notifBadgeText}>
@@ -352,7 +352,7 @@ export default function ProviderDashboard() {
         >
           <View style={styles.broadcastBannerLeft}>
             <View style={styles.broadcastBannerIcon}>
-              <Icon name="radio" size={20} color={theme.colors.primary} />
+              <Icon name="radio" size={20} color={theme.colors.brandAccentInk} />
             </View>
             <View style={styles.statusCopy}>
               <Text style={[styles.broadcastBannerTitle, localizedText]}>{t.nearbyJobRequests}</Text>
@@ -365,7 +365,7 @@ export default function ProviderDashboard() {
               ) : null}
             </View>
           </View>
-          <Icon name={writingDirection === "rtl" ? "chevron-left" : "chevron-right"} size={18} color={theme.colors.primary} />
+          <Icon name={writingDirection === "rtl" ? "chevron-left" : "chevron-right"} size={18} color={theme.colors.brandHeroText} />
         </Pressable>
 
         {pending.length > 0 && (
@@ -512,26 +512,26 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     paddingTop: 12,
     paddingBottom: 10,
     backgroundColor: theme.colors.surface,
-    borderBottomWidth: redesign.visual.cardBorderWidth,
+    borderBottomWidth: 3,
     borderBottomColor: theme.colors.border,
     ...theme.shadows.sm,
   },
   headerCopy: { flex: 1, minWidth: 0 },
-  greeting: { ...theme.typography.h1, color: theme.colors.brandHeading },
+  greeting: { ...theme.typography.h1, color: theme.colors.brandHeroText },
   subGreeting: {
     fontSize: 13,
-    color: theme.colors.textSecondary,
+    color: theme.colors.brandHeroMuted,
     marginTop: 2,
   },
   notifBtn: {
     width: redesign.control.iconButtonSize,
     height: redesign.control.iconButtonSize,
     borderRadius: radius.md,
-    backgroundColor: theme.colors.surfaceAlt,
+    backgroundColor: theme.colors.brandHeroControl,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: redesign.visual.cardBorderWidth,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.brandHeroMuted,
   },
   notifBadge: {
     position: "absolute",
@@ -592,7 +592,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
   },
   statsGrid: { flexDirection: "row", flexWrap: "wrap", rowGap: 4, backgroundColor: theme.colors.surface, borderRadius: radius.md, paddingVertical: 6, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border },
   statCard: { flex: 1, minWidth: "45%", padding: 10, alignItems: "center", gap: 4 },
-  statVal: { ...theme.typography.h3, color: theme.colors.text, textAlign: "center" },
+  statVal: { ...theme.typography.h3, color: theme.colors.brandHeading, textAlign: "center" },
   statLabel: {
     fontSize: 11,
     fontWeight: "600",
@@ -673,25 +673,25 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    backgroundColor: theme.colors.surface,
+    backgroundColor: theme.colors.brandHero,
     borderRadius: radius.lg,
     gap: 8,
     padding: redesign.layout.cardGap,
     borderWidth: redesign.visual.cardBorderWidth,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.brandHero,
   },
   broadcastBannerLeft: { flexDirection: "row", alignItems: "center", gap: 12, flex: 1, minWidth: 0 },
   broadcastBannerIcon: {
     width: redesign.control.compactHeight,
     height: redesign.control.compactHeight,
     borderRadius: radius.md,
-    backgroundColor: theme.colors.infoSoft,
+    backgroundColor: theme.colors.brandAccent,
     flexShrink: 0,
     alignItems: "center",
     justifyContent: "center",
   },
-  broadcastBannerTitle: { ...theme.typography.bodyStrong, color: theme.colors.text },
-  broadcastBannerSub: { ...theme.typography.caption, color: theme.colors.textSecondary, marginTop: 2 },
+  broadcastBannerTitle: { ...theme.typography.bodyStrong, color: theme.colors.brandHeroText },
+  broadcastBannerSub: { ...theme.typography.caption, color: theme.colors.brandHeroMuted, marginTop: 2 },
 
   popupOverlay: {
     flex: 1,

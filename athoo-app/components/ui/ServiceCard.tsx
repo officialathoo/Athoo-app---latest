@@ -49,8 +49,8 @@ export function ServiceCard({
           paddingVertical: isSmall ? theme.spacing.sm : theme.spacing.md,
           borderRadius: theme.radius.md,
           gap: theme.spacing.xs,
-          backgroundColor: pressed ? theme.colors.surfaceAlt : directory ? "transparent" : theme.colors.surface,
-          borderColor: pressed ? theme.colors.primary : directory ? "transparent" : theme.colors.border,
+          backgroundColor: pressed ? appearance.selectedBackground : directory ? appearance.selectedBackground : theme.colors.surface,
+          borderColor: pressed ? appearance.accent : directory ? appearance.accent + "55" : theme.colors.border,
         },
         pressed && styles.pressed,
       ]}
@@ -62,14 +62,14 @@ export function ServiceCard({
             width: isSmall ? 38 : 44,
             height: isSmall ? 38 : 44,
             borderRadius: theme.radius.sm,
-            backgroundColor: directory ? appearance.background : theme.colors.surface,
+            backgroundColor: appearance.accent,
           },
         ]}
       >
         <Icon
           name={service.icon as any}
           size={isSmall ? 17 : 20}
-          color={appearance.accent}
+          color={appearance.onAccent}
           strokeWidth={2.2}
         />
       </View>

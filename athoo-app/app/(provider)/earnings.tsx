@@ -171,7 +171,7 @@ export default function ProviderEarningsScreen() {
       </View>
 
       <ScrollView style={styles.scroll} contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 60 }]}>
-        <LinearGradient colors={[theme.colors.primary, theme.colors.primaryPressed]} style={styles.earningsCard}>
+        <LinearGradient colors={[theme.colors.brandHero, theme.colors.brandNavigation]} style={styles.earningsCard}>
           <Text style={styles.earningsLabel}>{tr("Net Earnings")}</Text>
           <Text style={styles.earningsAmount}>{formatCurrency(summary.providerNet)}</Text>
           <View style={styles.earningsRow} accessibilityRole="summary">
@@ -333,9 +333,9 @@ function createStyles(theme: AthooTheme, isUrdu: boolean) {
       paddingHorizontal: redesign.layout.horizontalPadding,
       paddingTop: 12,
       paddingBottom: 12,
-      backgroundColor: theme.colors.surface,
-      borderBottomWidth: redesign.visual.cardBorderWidth,
-      borderBottomColor: theme.colors.border,
+      backgroundColor: theme.colors.brandSurface,
+      borderBottomWidth: 3,
+      borderBottomColor: theme.colors.brandHero,
       ...theme.shadows.sm,
     },
     backBtn: {
@@ -351,7 +351,7 @@ function createStyles(theme: AthooTheme, isUrdu: boolean) {
     title: {
       flex: 1,
       ...theme.typography.h2,
-      color: theme.colors.text,
+      color: theme.colors.brandHeading,
       textAlign: isUrdu ? "right" : "left",
       writingDirection: isUrdu ? "rtl" : "ltr",
     },

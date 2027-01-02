@@ -1,4 +1,4 @@
-name: ATHOO existing Android theme and detailed location OTA
+name: ATHOO existing Android vivid brand theme OTA
 
 on:
   push:
@@ -26,11 +26,11 @@ jobs:
       APP_VERSION: "2.2.0"
       EXPO_PUBLIC_RELEASE_VERSION: "2.2.0"
       EXPO_PUBLIC_RELEASE_COMMIT_SHA: ${{ github.sha }}
-      EXPECTED_API_COMMIT: 129ecf3e8917d1bb23db627aa633c73c4f7d2244
-      PREVIOUS_OTA_SOURCE_COMMIT: 14abbd21dcf6cd257425702817191624c10f4ec2
-      AUDITED_MOBILE_COMMIT: 129ecf3e8917d1bb23db627aa633c73c4f7d2244
-      PREVIOUS_UPDATE_ID: 01a2d55c-563f-7101-a9b9-7f358c81e1b5
-      PREVIOUS_UPDATE_GROUP: 149362bb-db19-40a2-8a51-d015fbbbd296
+      EXPECTED_API_COMMIT: 830305ae16c724a33faf5baa7d081c5c8097d150
+      PREVIOUS_OTA_SOURCE_COMMIT: ad084cfa03513f2283c4cfd76250743fa4418790
+      AUDITED_MOBILE_COMMIT: 830305ae16c724a33faf5baa7d081c5c8097d150
+      PREVIOUS_UPDATE_ID: 01a2d6a7-1ba8-761d-a181-27d1bfdca9d7
+      PREVIOUS_UPDATE_GROUP: 8befc71c-acc7-49ee-9b4c-f800f9135b58
       EXPO_PUBLIC_API_BASE_URL: https://athoo-api.onrender.com
       API_BASE_URL: https://athoo-api.onrender.com
       EXPO_NO_TELEMETRY: "1"
@@ -170,7 +170,7 @@ jobs:
           if len(bundles) != 1:
               raise SystemExit("Expected exactly one standalone Android launch bundle")
           raw = bundles[0].read_bytes()
-          markers = ("https://athoo-api.onrender.com", "chat:view-end", "getTicket", "openSocket", "onUnauthorized", "Request cancelled", "athoo-live-user-dot", "Open in Google Maps", "This selected file could not be opened.", "clientRequestId", "Ticket submitted", "Your phone has not returned a new GPS fix yet.", "Refining address", "House, street, place or coordinates", "Correct booked service location", "Location pin ready", "search-selected-pin-coordinates", "within 100 meters of the booked address", "Change phone number", "Verify new number", "Verify account and send code", "Phone number updated", "Confirm service address", "Use this address and pin", "Enter address and place pin manually", "Building-level result")
+          markers = ("https://athoo-api.onrender.com", "chat:view-end", "getTicket", "openSocket", "onUnauthorized", "Request cancelled", "athoo-live-user-dot", "Open in Google Maps", "This selected file could not be opened.", "clientRequestId", "Ticket submitted", "Your phone has not returned a new GPS fix yet.", "Refining address", "House, street, place or coordinates", "Correct booked service location", "Location pin ready", "search-selected-pin-coordinates", "within 100 meters of the booked address", "Change phone number", "Verify new number", "Verify account and send code", "Phone number updated", "Confirm service address", "Use this address and pin", "Enter address and place pin manually", "Building-level result", "#102F62", "#F97316", "#1558B4", "#BDD9FF")
           if not all(m.encode("utf-8") in raw or m.encode("utf-16le") in raw for m in markers):
               raise SystemExit("Expected production realtime lifecycle markers missing before publication")
           print("Android standalone export verified:", bundles[0].name, len(raw), "bytes")
@@ -181,7 +181,7 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EAS_TOKEN || secrets.EXPO_ACCESS_TOKEN }}
         run: |
           id_file="$RUNNER_TEMP/athoo-published-update.json"
-          npx --yes eas-cli@21.8.0 update --channel production --platform android --environment production --message "ATHOO brand theme and detailed location ${EXPO_PUBLIC_RELEASE_COMMIT_SHA::7}" --non-interactive --json > "$id_file"
+          npx --yes eas-cli@21.8.0 update --channel production --platform android --environment production --message "ATHOO vivid blue and orange brand theme ${EXPO_PUBLIC_RELEASE_COMMIT_SHA::7}" --non-interactive --json > "$id_file"
           node -e 'const updates = require(process.argv[1]); if (!Array.isArray(updates) || updates.length!==1 || updates[0].platform!=="android" || updates[0].runtimeVersion!=="2.2.0" || !updates[0].id) throw new Error("Unexpected EAS publish result."); console.log("Published Android production update:", JSON.stringify({id:updates[0].id,group:updates[0].group,runtimeVersion:updates[0].runtimeVersion}));' "$id_file"
       - name: Verify the Android update and launch bundle
         run: |
@@ -245,7 +245,7 @@ jobs:
                                  "Request timed out", "Request cancelled",
                                  "This request was already submitted with different details. Refresh your history before submitting another request.",
                                  "You keep your Premium benefits until the current period ends.", "View details", "login-email-verification", "If the email is eligible, a verification code will arrive.", "If these details are eligible, a verification code will arrive.", "REGISTRATION_CREATED_SIGN_IN", "Your account was created. Please sign in with your phone number instead of registering again.", "Loading pending service and rate requests...", "Could not load your pending service and rate requests. Retry before saving changes.", "Profile details were saved. Service and rate changes were sent to Athoo for approval.",
-                                 "chat:view-end", "getTicket", "openSocket", "onUnauthorized", "athoo-live-user-dot", "Open in Google Maps", "This selected file could not be opened.", "clientRequestId", "Ticket submitted", "Your phone has not returned a new GPS fix yet.", "Refining address", "House, street, place or coordinates", "Correct booked service location", "Location pin ready", "search-selected-pin-coordinates", "within 100 meters of the booked address", "Change phone number", "Verify new number", "Verify account and send code", "Phone number updated", "Confirm service address", "Use this address and pin", "Enter address and place pin manually", "Building-level result")
+                                 "chat:view-end", "getTicket", "openSocket", "onUnauthorized", "athoo-live-user-dot", "Open in Google Maps", "This selected file could not be opened.", "clientRequestId", "Ticket submitted", "Your phone has not returned a new GPS fix yet.", "Refining address", "House, street, place or coordinates", "Correct booked service location", "Location pin ready", "search-selected-pin-coordinates", "within 100 meters of the booked address", "Change phone number", "Verify new number", "Verify account and send code", "Phone number updated", "Confirm service address", "Use this address and pin", "Enter address and place pin manually", "Building-level result", "#102F62", "#F97316", "#1558B4", "#BDD9FF")
                   if (not all(marker in bundle for marker in markers)
                       or not all(marker.encode("utf-8") in bundle or marker.encode("utf-16le") in bundle for marker in new_markers)
                       or b"athoo-android-verification.onrender.com" in bundle):

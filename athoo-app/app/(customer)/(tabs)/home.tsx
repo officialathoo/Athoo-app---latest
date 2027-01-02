@@ -285,23 +285,24 @@ export default function HomeScreen() {
   return (
     <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
 
-      <View style={[styles.header, { paddingTop: topPad + 10, backgroundColor: theme.colors.brandSurface, borderBottomColor: theme.colors.border }]}>
+      <View style={{ height: topPad, backgroundColor: theme.colors.background }} />
+      <View style={[styles.header, { paddingTop: 14, backgroundColor: theme.colors.brandHero, borderBottomColor: theme.colors.brandAccent }]}>
         <View style={styles.headerTop}>
           <View style={styles.headerCopy}>
             <Text accessibilityRole="header" style={[styles.greeting, localizedText]}>{t.findServices}</Text>
             <View style={styles.locationRow}>
-              <Icon name="map-pin" size={14} color={theme.colors.primary} />
-              <Text style={[styles.location, { color: theme.colors.textSecondary }]}>{locationLabel}</Text>
+              <Icon name="map-pin" size={14} color={theme.colors.brandAccent} />
+              <Text style={[styles.location, { color: theme.colors.brandHeroMuted }]}>{locationLabel}</Text>
             </View>
           </View>
 
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t.notifications}
-            style={[styles.notifBtn, { backgroundColor: theme.colors.surfaceAlt }]}
+            style={[styles.notifBtn, { backgroundColor: theme.colors.brandHeroControl, borderColor: theme.colors.brandHeroMuted }]}
             onPress={() => router.push("/(customer)/notifications")}
           >
-            <Icon name="bell" size={20} color={theme.colors.text} />
+            <Icon name="bell" size={20} color={theme.colors.brandHeroText} />
             {unreadCount > 0 && (
               <View style={styles.notifBadge}>
                 <Text style={styles.notifBadgeText}>
@@ -315,7 +316,7 @@ export default function HomeScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t.searchPlaceholder}
-          style={[styles.searchBar, { backgroundColor: theme.colors.background, borderColor: theme.colors.border }]}
+          style={[styles.searchBar, { backgroundColor: theme.colors.surface, borderColor: theme.colors.brandHeroMuted }]}
           onPress={() => router.push("/(customer)/(tabs)/search")}
         >
           <Icon name="search" size={19} color={theme.colors.primary} />
@@ -388,9 +389,9 @@ export default function HomeScreen() {
               style={({ pressed }) => [styles.actionCard, styles.broadcastAction, pressed && styles.actionPressed]}
               onPress={() => router.push("/(customer)/book-service")}
             >
-              <Icon name="send" size={20} color={theme.colors.primary} />
+              <Icon name="send" size={20} color={theme.colors.brandHeroText} />
               <Text style={[styles.broadcastActionTitle, localizedText]}>{tr("Broadcast a Job")}</Text>
-              <Text style={[styles.actionSubtitle, localizedText]}>{tr("Get offers from nearby providers")}</Text>
+              <Text style={[styles.actionSubtitle, { color: theme.colors.brandHeroMuted }, localizedText]}>{tr("Get offers from nearby providers")}</Text>
             </Pressable>
           ) : null}
           <Pressable
@@ -401,7 +402,7 @@ export default function HomeScreen() {
               params: { serviceId: "all" },
             })}
           >
-            <Icon name="trending-down" size={20} color={theme.colors.primary} />
+            <Icon name="trending-down" size={20} color={theme.colors.brandAccentText} />
             <Text style={[styles.actionTitle, localizedText]}>{t.negotiatePrice}</Text>
             <Text style={[styles.actionSubtitle, localizedText]}>{tr("Pick a provider and discuss price")}</Text>
           </Pressable>
@@ -581,7 +582,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     backgroundColor: theme.colors.surface,
     paddingHorizontal: redesign.layout.horizontalPadding,
     paddingBottom: 14,
-    borderBottomWidth: redesign.visual.cardBorderWidth,
+    borderBottomWidth: 3,
     borderBottomColor: theme.colors.border,
     ...theme.shadows.sm,
     zIndex: 10,
@@ -593,7 +594,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     marginBottom: 10,
   },
   headerCopy: { flex: 1, minWidth: 0 },
-  greeting: { ...theme.typography.h2, color: theme.colors.brandHeading, letterSpacing: -0.35 },
+  greeting: { ...theme.typography.h2, color: theme.colors.brandHeroText, letterSpacing: -0.35 },
   locationRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -665,7 +666,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     borderColor: theme.colors.border,
   },
   statCard: { flex: 1, minWidth: 0, paddingHorizontal: 6, alignItems: "center", gap: 4 },
-  statValue: { ...theme.typography.h3, color: theme.colors.text },
+  statValue: { ...theme.typography.h3, color: theme.colors.brandHeading },
   statLabel: { ...theme.typography.caption, fontFamily: theme.typography.label.fontFamily, textAlign: "center" },
   providerList: { gap: 8 },
   emergencyCard: {
@@ -745,14 +746,14 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     gap: 5,
     padding: 12,
     borderRadius: theme.radius.md,
-    backgroundColor: theme.colors.surface,
+    backgroundColor: theme.colors.brandAccentSoft,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.brandAccent,
   },
-  broadcastAction: { backgroundColor: theme.colors.infoSoft, borderColor: theme.colors.primary },
+  broadcastAction: { backgroundColor: theme.colors.brandHero, borderColor: theme.colors.brandHero },
   actionPressed: { opacity: 0.78 },
-  actionTitle: { ...theme.typography.bodyStrong, color: theme.colors.text },
-  broadcastActionTitle: { ...theme.typography.bodyStrong, color: theme.colors.primary },
+  actionTitle: { ...theme.typography.bodyStrong, color: theme.colors.brandAccentText },
+  broadcastActionTitle: { ...theme.typography.bodyStrong, color: theme.colors.brandHeroText },
   actionSubtitle: { ...theme.typography.caption, color: theme.colors.textSecondary },
   shortcutCopy: { flex: 1, minWidth: 0, gap: 4 },
 
