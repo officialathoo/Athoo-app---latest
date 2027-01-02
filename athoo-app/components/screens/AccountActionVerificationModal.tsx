@@ -19,7 +19,7 @@ import { radius } from "@/design/tokens";
 import { api } from "@/services/api";
 import { apiErrorToMessage } from "@/lib/apiError";
 
-type AccountAction = "deactivate" | "delete";
+type AccountAction = "deactivate" | "delete" | "phone_change";
 type VerificationMethod = "password" | "phone" | "email";
 type Credential = { password: string } | { verificationToken: string };
 type Options = Awaited<ReturnType<typeof api.getAccountStepUpOptions>>;
@@ -178,7 +178,7 @@ export function AccountActionVerificationModal({
                 <AppText variant="caption" tone="secondary" style={styles.description}>
                   {action === "delete"
                     ? tr("Permanent deletion requires fresh verification for your protection.")
-                    : tr("Temporary deactivation requires fresh verification for your protection.")}
+                    : action === "phone_change" ? tr("Changing your phone number requires fresh verification.") : tr("Temporary deactivation requires fresh verification for your protection.")}
                 </AppText>
               </View>
               <Pressable accessibilityRole="button" accessibilityLabel={tr("Close")} disabled={loading} onPress={onClose} hitSlop={12}>

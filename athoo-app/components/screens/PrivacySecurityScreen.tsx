@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AppCard, AppText, ScreenHeader, responsiveContent } from "@/components/design";
+import { AppCard, AppInput, AppText, ScreenHeader, responsiveContent } from "@/components/design";
 import { Button } from "@/components/ui/Button";
 import { Icon } from "@/components/ui/Icon";
 import { useAuth } from "@/context/AuthContext";
@@ -24,7 +24,12 @@ export function PrivacySecurityScreen({ role }: { role: Role }) {
   const { logout } = useAuth();
   const insets = useSafeAreaInsets();
   const [processing, setProcessing] = useState(false);
-  const [accountAction, setAccountAction] = useState<"deactivate" | "delete" | null>(null);
+  const [accountAction, setAccountAction] = useState<"deactivate" | "delete" | "phone_change" | null>(null);
+  const [phoneOpen, setPhoneOpen] = useState(false);
+  const [newPhone, setNewPhone] = useState("");
+  const [phoneRequest, setPhoneRequest] = useState<string | null>(null);
+  const [phoneCode, setPhoneCode] = useState("");
+  const [phoneError, setPhoneError] = useState("");
   const group = role === "provider" ? "(provider)" : "(customer)";
 
   const items = useMemo<PrivacyItem[]>(() => [
@@ -121,6 +126,14 @@ export function PrivacySecurityScreen({ role }: { role: Role }) {
     if (!accountAction) return;
     setProcessing(true);
     try {
+      if (accountAction === "phone_change") {
+        const result = await api.requestPhoneChange(newPhone, credential);
+        setPhoneRequest(result.requestId);
+        setPhoneCode("");
+        setPhoneError("");
+        setAccountAction(null);
+        return;
+      }
       if (accountAction === "deactivate") {
         await api.deactivateAccount(credential);
       } else {
@@ -130,10 +143,28 @@ export function PrivacySecurityScreen({ role }: { role: Role }) {
       await logout();
     } catch (caught) {
       Alert.alert(
-        accountAction === "delete" ? tr("Unable to delete account") : tr("Unable to deactivate account"),
+        accountAction === "phone_change" ? tr("Unable to change phone number") : accountAction === "delete" ? tr("Unable to delete account") : tr("Unable to deactivate account"),
         tr(apiErrorToMessage(caught, "We couldn't complete this account action. Please try again or contact support.")),
       );
       throw caught;
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const verifyNewPhone = async () => {
+    if (!phoneRequest || !/^\d{6}$/.test(phoneCode) || processing) return;
+    setProcessing(true);
+    setPhoneError("");
+    try {
+      await api.verifyPhoneChange(phoneRequest, phoneCode);
+      setPhoneRequest(null);
+      setPhoneCode("");
+      setNewPhone("");
+      Alert.alert(tr("Phone number updated"), tr("Please sign in again using your new phone number."));
+      await logout();
+    } catch (caught) {
+      setPhoneError(tr(apiErrorToMessage(caught, "Unable to verify the code. Please try again.")));
     } finally {
       setProcessing(false);
     }
@@ -144,6 +175,7 @@ export function PrivacySecurityScreen({ role }: { role: Role }) {
       <ScreenHeader title={tr("Privacy & security")} />
       <ScrollView
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={[styles.content, responsiveContent, { paddingBottom: insets.bottom + 44 }]}
       >
         <AppCard elevated={false} style={{ backgroundColor: theme.colors.infoSoft }}>
@@ -178,6 +210,7 @@ export function PrivacySecurityScreen({ role }: { role: Role }) {
         <AppCard elevated={false}>
           <AppText variant="h3">{tr("Security and policy controls")}</AppText>
           <View style={styles.links}>
+            <PolicyLink icon="smartphone" label={tr("Change phone number")} onPress={() => { if (!processing) setPhoneOpen(true); }} />
             <PolicyLink icon="lock" label={tr("Change password")} onPress={() => router.push(`/${group}/change-password` as any)} />
             <PolicyLink icon="book-open-check" label={tr("Policy center")} onPress={() => router.push("/legal" as any)} />
             <PolicyLink icon="file-text" label={tr("Privacy policy")} onPress={() => router.push("/legal/privacy" as any)} />
@@ -185,6 +218,23 @@ export function PrivacySecurityScreen({ role }: { role: Role }) {
             <PolicyLink icon="headphones" label={tr("Contact support")} onPress={() => router.push(`/${group}/contact-support` as any)} />
           </View>
         </AppCard>
+
+        {phoneOpen ? (
+          <AppCard elevated={false} style={{ gap: 12 }}>
+            <AppText variant="h3">{tr("Change phone number")}</AppText>
+            <AppText tone="secondary" variant="caption">{tr("Verify your account, then enter the code sent to your new mobile number. You will be signed out after changing it.")}</AppText>
+            <AppInput label={tr("New mobile number")} value={newPhone} onChangeText={value => { setNewPhone(value); setPhoneError(""); }} keyboardType="phone-pad" maxLength={32} editable={!phoneRequest && !processing} />
+            {phoneRequest ? (
+              <>
+                <AppInput label={tr("6-digit code")} value={phoneCode} onChangeText={value => setPhoneCode(value.replace(/\D/g, "").slice(0, 6))} keyboardType="number-pad" textContentType="oneTimeCode" maxLength={6} editable={!processing} />
+                <Button title={tr("Verify new number")} onPress={verifyNewPhone} disabled={phoneCode.length !== 6} loading={processing} fullWidth />
+                <Button title={tr("Request a new code")} variant="outline" onPress={() => setAccountAction("phone_change")} disabled={processing} fullWidth />
+              </>
+            ) : <Button title={tr("Verify account and send code")} onPress={() => setAccountAction("phone_change")} disabled={processing || newPhone.trim().length < 10} fullWidth />}
+            {phoneError ? <AppText tone="danger">{phoneError}</AppText> : null}
+            <Button title={tr("Cancel")} variant="outline" disabled={processing} onPress={() => { setPhoneOpen(false); setNewPhone(""); setPhoneRequest(null); setPhoneCode(""); setPhoneError(""); }} fullWidth />
+          </AppCard>
+        ) : null}
 
         <AppCard elevated={false} style={{ backgroundColor: theme.colors.dangerSoft, borderColor: theme.colors.danger }}>
           <View style={styles.dangerHeader}>

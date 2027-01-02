@@ -10,7 +10,7 @@ export interface AuthenticationOtpDeliveryArgs {
   otpId: string;
   phone: string;
   code: string;
-  purpose: "login" | "registration" | "password_reset" | "account_deactivate" | "account_delete";
+  purpose: "login" | "registration" | "password_reset" | "account_deactivate" | "account_delete" | "account_phone_change" | "phone_change_new";
   role: "customer" | "provider";
   expiresMinutes: number;
   email?: string | null;
@@ -475,7 +475,7 @@ export async function deliverAuthenticationOtp(
   // Registration must prove phone possession. Login through the mobile/phone OTP route
   // must also stay on the selected mobile channel; email login uses /auth/email/send-otp.
   const channelAllowedForPurpose = (channel: OtpDeliveryChannel) => {
-    if (args.purpose === "registration") return channel !== "email";
+    if (args.purpose === "registration" || args.purpose === "account_phone_change" || args.purpose === "phone_change_new") return channel !== "email";
     if (!hasExplicitChannels && args.purpose === "login") return channel !== "email";
     return true;
   };

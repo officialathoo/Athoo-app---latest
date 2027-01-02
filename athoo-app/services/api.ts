@@ -1439,13 +1439,13 @@ export const api = {
       maskedEmail: string | null;
     }>("/api/me/account/step-up/options", { method: "GET", auth: true });
   },
-  requestAccountStepUpCode(payload: { action: "deactivate" | "delete"; channel: "phone" | "email" }) {
+  requestAccountStepUpCode(payload: { action: "deactivate" | "delete" | "phone_change"; channel: "phone" | "email" }) {
     return request<{ success: boolean; destination?: string | null; expiresInSeconds: number; resendAfterSeconds: number; code?: string }>(
       "/api/me/account/step-up/request",
       { method: "POST", auth: true, body: payload },
     );
   },
-  verifyAccountStepUpCode(payload: { action: "deactivate" | "delete"; channel: "phone" | "email"; code: string }) {
+  verifyAccountStepUpCode(payload: { action: "deactivate" | "delete" | "phone_change"; channel: "phone" | "email"; code: string }) {
     return request<{ success: boolean; verificationToken: string; expiresInSeconds: number }>(
       "/api/me/account/step-up/verify",
       { method: "POST", auth: true, body: payload },
@@ -1500,18 +1500,18 @@ export const api = {
       body: { newEmail, code },
     });
   },
-  requestPhoneChange(newPhone: string) {
-    return request<{ success: boolean; code?: string }>("/api/me/account/phone/request", {
+  requestPhoneChange(newPhone: string, credential: { password: string } | { verificationToken: string }) {
+    return request<{ success: boolean; requestId: string; expiresInSeconds: number; resendAfterSeconds: number }>("/api/me/account/phone/request", {
       method: "POST",
       auth: true,
-      body: { newPhone },
+      body: { newPhone, ...credential },
     });
   },
-  verifyPhoneChange(code: string) {
-    return request<{ success: boolean }>("/api/me/account/phone/verify", {
+  verifyPhoneChange(requestId: string, code: string) {
+    return request<{ success: boolean; phone: string; signedOut: boolean }>("/api/me/account/phone/verify", {
       method: "POST",
       auth: true,
-      body: { code },
+      body: { requestId, code },
     });
   },
   requestServiceAdd(payload: {
