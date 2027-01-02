@@ -23,8 +23,9 @@ test("customer and provider tabs use the active theme", () => {
   const provider = read("athoo-app/app/(provider)/(tabs)/_layout.tsx");
   for (const source of [customer, provider]) {
     assert.match(source, /useTheme/);
-    assert.match(source, /theme\.colors\.surface/);
-    assert.match(source, /theme\.colors\.divider/);
+    assert.match(source, /backgroundColor: theme\.colors\.brandNavigation/);
+    assert.match(source, /borderTopColor: theme\.colors\.brandHero/);
+    assert.match(source, /tabBarActiveTintColor: theme\.colors\.brandAccent/);
     assert.doesNotMatch(source, /Colors\.white/);
   }
 });

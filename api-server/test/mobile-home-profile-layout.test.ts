@@ -29,5 +29,6 @@ test("Home places the broadcast and negotiation cards together directly after se
   assert.match(screen, /contentContainerStyle=\{styles\.servicesRow\}[\s\S]*?<\/ScrollView>\s*<\/View>\s*<\/AnimatedCard>\s*<View style=\{styles\.homeActions\}>/);
   assert.match(screen, /styles\.homeActions\}[\s\S]*?homeConfig\.showBroadcastCta[\s\S]*?styles\.broadcastAction[\s\S]*?router\.push\("\/\(customer\)\/book-service"\)[\s\S]*?pathname: "\/\(customer\)\/service-providers"[\s\S]*?t\.negotiatePrice/);
   assert.match(screen, /homeActions: \{[^}]*flexDirection: "row"/);
-  assert.match(screen, /broadcastAction: \{[^}]*borderColor: theme\.colors\.primary/);
+  assert.match(screen, /broadcastAction: \{[^}]*backgroundColor: theme\.colors\.brandHero, borderColor: theme\.colors\.brandHero/);
+  assert.match(screen, /broadcastActionTitle: \{[^}]*color: theme\.colors\.brandHeroText/);
 });
