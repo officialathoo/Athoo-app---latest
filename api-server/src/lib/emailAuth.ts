@@ -11,7 +11,8 @@ export type EmailChallengePurpose =
   | "login"
   | "email_change"
   | "account_deactivate"
-  | "account_delete";
+  | "account_delete"
+  | "account_phone_change";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -143,7 +144,7 @@ export async function sendEmailChallenge(args: {
     ? "temporarily deactivate your account"
     : args.purpose === "account_delete"
       ? "schedule permanent account deletion"
-      : null;
+      : args.purpose === "account_phone_change" ? "change your registered phone number" : null;
   const templateKey = accountAction
     ? "account_action_otp"
     : args.purpose === "login"

@@ -1,7 +1,11 @@
+import { normalizeNewPhone, newPhoneChangeId, isPhoneChangeIdFor, phoneChangeCodeHash, PHONE_CHANGE_TTL_SECONDS, PHONE_CHANGE_RESEND_SECONDS, PHONE_CHANGE_MAX_ATTEMPTS } from "../lib/phoneChangePolicy";
+import { otpHashMatches, accountUnavailableResponse } from "../lib/authOtpPolicy";
+import { deliverAuthenticationOtp, getOtpDeliveryChannels } from "../lib/otpDelivery";
+import { disconnectSessions } from "../lib/sessionConnections";
 import { toSelfUser } from "../lib/selfUser";
 import { parsePlainText } from "../lib/contentSecurity";
 import { UPLOADED_IMAGE_TYPES } from "../lib/uploadContentPolicy";
-import { revokeAllUserSessions, commitAccountPasswordChange, validNewAccountPassword } from "../lib/session";
+import { revokeAllUserSessions, commitAccountPasswordChange, validNewAccountPassword, lockAccountSessionChanges, lockActiveSession, revokeAccountSessionsInTransaction } from "../lib/session";
 import { lockEmailClaim, postgresFailure } from "../lib/emailClaimLock";
 import { normalizeEmailAddress, queuePasswordChangedEmail, sendEmailChallenge, verifyEmailChallenge } from "../lib/emailAuth";
 import { queueEmail } from "../lib/emailDelivery";
@@ -26,7 +30,7 @@ import {
   serviceCategoriesTable,
   auditLogTable,
 } from "@workspace/db/schema";
-import { and, desc, eq, gt, ne, sql } from "drizzle-orm";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
 import {
   requireAuth,
   requireAuthAllowDeactivated,
@@ -48,7 +52,7 @@ import {
 
 const router = Router();
 const id = () => crypto.randomUUID();
-const otp = () => crypto.randomInt(100000, 1000000).toString();
+
 
 // Endpoints that must remain reachable for soft-deactivated / pending-deletion users
 router.post("/reactivate", requireAuthAllowDeactivated, async (req: AuthRequest, res) => {
@@ -621,60 +625,98 @@ router.post("/email/verify", async (req: AuthRequest, res) => {
   }
 });
 
-// PHONE change — request OTP, then verify
-import { hashPhoneCode } from "../lib/accountStepUp";
-
+// PHONE change: verify the current account, then prove possession of the new number.
 router.post("/phone/request", async (req: AuthRequest, res) => {
-  const { newPhone } = req.body ?? {};
-  if (!newPhone || String(newPhone).replace(/\D/g, "").length < 10) {
-    return res.status(400).json({ error: "Valid new phone required" });
+  const newPhone = normalizeNewPhone(req.body?.newPhone);
+  if (!newPhone) return res.status(400).json({ error: "Enter a valid Pakistani mobile number.", code: "PHONE_INVALID" });
+  const { userId, sessionId } = req.user!;
+  if (!sessionId) return res.status(401).json({error: "Sign in again."});
+  try {
+    const user = await db.query.usersTable.findFirst({ where: eq(usersTable.id, userId) });
+    if (!user || !["customer", "provider"].includes(user.role)) return res.status(403).json({error: "Phone change unavailable."});
+    if (normalizeNewPhone(user.phone) === newPhone) return res.status(400).json({error: "Enter a different mobile number."});
+    if (!await requireAccountActionCredential(req, res, user, "phone_change")) return;
+    const code = crypto.randomInt(100000, 1000000).toString();
+    const requestId = newPhoneChangeId(user, sessionId);
+    const reserved = await db.transaction(async tx => {
+      await lockAccountSessionChanges(tx, userId);
+      if (!await lockActiveSession(tx, sessionId, userId)) return "stale";
+      const [current] = await tx.select().from(usersTable).where(eq(usersTable.id, userId)).for("update");
+      if (!current || accountUnavailableResponse(current) || !isPhoneChangeIdFor(requestId, current, sessionId)) return "stale";
+      const latest = await tx.query.phoneChangeRequestsTable.findFirst({
+        where: eq(phoneChangeRequestsTable.userId, userId), orderBy: desc(phoneChangeRequestsTable.createdAt),
+      });
+      if (latest?.createdAt && Date.now() - latest.createdAt.getTime() < PHONE_CHANGE_RESEND_SECONDS * 1000) return "cooldown";
+      if (await tx.query.usersTable.findFirst({where: eq(usersTable.phone, newPhone), columns: {id: true}})) return "claimed";
+      // Expire every previous challenge. New challenge stays unusable until delivery succeeds.
+      await tx.update(phoneChangeRequestsTable).set({ expiresAt: new Date(0) }).where(eq(phoneChangeRequestsTable.userId, userId));
+      await tx.insert(phoneChangeRequestsTable).values({
+        id: requestId, userId, newPhone, otpCode: phoneChangeCodeHash(requestId, newPhone, code),
+        expiresAt: new Date(0), attempts: 0, maxAttempts: PHONE_CHANGE_MAX_ATTEMPTS, verified: false,
+      });
+      return "reserved";
+    });
+    if (reserved === "stale") return res.status(401).json({error: "Your session changed. Sign in again."});
+    if (reserved === "claimed") return res.status(409).json({error: "This number is already registered.", code: "PHONE_IN_USE"});
+    if (reserved === "cooldown") return res.status(429).set("Retry-After", String(PHONE_CHANGE_RESEND_SECONDS)).json({error: "Wait 60 seconds before requesting another code.", code: "OTP_RESEND_COOLDOWN"});
+    const delivered = await deliverAuthenticationOtp({
+      otpId: requestId, phone: newPhone, code, purpose: "phone_change_new", role: user.role === "provider" ? "provider" : "customer",
+      expiresMinutes: PHONE_CHANGE_TTL_SECONDS / 60, userId, userName: user.name,
+      deliveryChannels: getOtpDeliveryChannels().filter(channel => channel !== "email"),
+    });
+    if (!delivered.delivered) return res.status(503).json({error: "Unable to deliver a code to the new number. Try again later.", code: "OTP_DELIVERY_UNAVAILABLE"});
+    const activated = await db.transaction(async tx => {
+      await lockAccountSessionChanges(tx, userId);
+      if (!await lockActiveSession(tx, sessionId, userId)) return false;
+      const [current] = await tx.select().from(usersTable).where(eq(usersTable.id, userId)).for("update");
+      if (!current || accountUnavailableResponse(current) || !isPhoneChangeIdFor(requestId, current, sessionId)) return false;
+      const latest = await tx.query.phoneChangeRequestsTable.findFirst({where: eq(phoneChangeRequestsTable.userId, userId), orderBy: desc(phoneChangeRequestsTable.createdAt)});
+      if (latest?.id !== requestId) return false;
+      await tx.update(phoneChangeRequestsTable).set({expiresAt: new Date(Date.now() + PHONE_CHANGE_TTL_SECONDS * 1000)}).where(eq(phoneChangeRequestsTable.id, requestId));
+      return true;
+    });
+    if (!activated) return res.status(409).json({error: "Account details changed. Request a new code."});
+    return res.json({success: true, requestId, expiresInSeconds: PHONE_CHANGE_TTL_SECONDS, resendAfterSeconds: PHONE_CHANGE_RESEND_SECONDS});
+  } catch (error) {
+    logger.error({err: error}, "account.phone-change request failed");
+    return res.status(500).json({error: "Unable to request phone change."});
   }
-  const phone = String(req.user!.phone || "").trim();
-  const code = otp();
-  const otpHash = hashPhoneCode(phone, "phone-change", code);
-  const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
-  // TODO: TS type sync — schema columns attempts/maxAttempts not yet reflected in insert type;
-  // runtime values are correct. Using values cast to satisfy type checker.
-await db.insert(phoneChangeRequestsTable).values({
-    userId: req.user!.userId,
-    newPhone: String(newPhone).trim(),
-    otpCode: otpHash,
-    expiresAt,
-    attempts: 0,
-    maxAttempts: 3,
-  } as any);
-  return res.json({ success: true });
 });
 
 router.post("/phone/verify", async (req: AuthRequest, res) => {
-  const { code } = req.body ?? {};
-  const phone = String(req.user!.phone || "").trim();
-  const reqRow = await db.query.phoneChangeRequestsTable.findFirst({
-    where: and(
-      eq(phoneChangeRequestsTable.userId, req.user!.userId),
-      eq(phoneChangeRequestsTable.otpCode, hashPhoneCode(phone, "phone-change", code)),
-      eq(phoneChangeRequestsTable.verified, false),
-      gt(phoneChangeRequestsTable.expiresAt, new Date()),
-    ),
-    orderBy: desc(phoneChangeRequestsTable.createdAt),
-  });
-  if (!reqRow) {
-    // Check if we should provide a more specific error after max attempts
-    return res.status(400).json({ error: "Invalid or expired code" });
+  const { requestId, code } = req.body ?? {};
+  if (typeof requestId !== "string" || requestId.length > 110 || typeof code !== "string" || !/^\d{6}$/.test(code))
+    return res.status(400).json({error: "Enter the valid 6-digit code for your current request.", code: "OTP_INVALID"});
+  const { userId, sessionId } = req.user!;
+  if (!sessionId) return res.status(401).json({error: "Sign in again."});
+  try {
+    const outcome = await db.transaction(async tx => {
+      await lockAccountSessionChanges(tx, userId);
+      if (!await lockActiveSession(tx, sessionId, userId)) return {status: 401, body: {error: "Your session changed. Sign in again."}};
+      const [user] = await tx.select().from(usersTable).where(eq(usersTable.id, userId)).for("update");
+      if (!user || accountUnavailableResponse(user) || !isPhoneChangeIdFor(requestId, user, sessionId)) return {status: 400, body: {error: "Invalid or expired code.", code: "OTP_INVALID"}};
+      const [challenge] = await tx.select().from(phoneChangeRequestsTable).where(and(eq(phoneChangeRequestsTable.id, requestId), eq(phoneChangeRequestsTable.userId, userId))).for("update");
+      if (!challenge || challenge.verified || challenge.expiresAt.getTime() <= Date.now()) return {status: 400, body: {error: "Invalid or expired code.", code: "OTP_INVALID"}};
+      if (challenge.attempts >= challenge.maxAttempts) return {status: 429, body: {error: "Too many incorrect attempts. Request a new code.", code: "OTP_ATTEMPT_LIMIT", attemptsRemaining: 0}};
+      if (!otpHashMatches(challenge.otpCode, phoneChangeCodeHash(requestId, challenge.newPhone, code))) {
+        const attempts = challenge.attempts + 1;
+        await tx.update(phoneChangeRequestsTable).set({attempts}).where(eq(phoneChangeRequestsTable.id, requestId));
+        const remaining = Math.max(0, challenge.maxAttempts - attempts);
+        return {status: remaining ? 400 : 429, body: {error: remaining ? "Incorrect code." : "Too many incorrect attempts. Request a new code.", code: remaining ? "OTP_INCORRECT" : "OTP_ATTEMPT_LIMIT", attemptsRemaining: remaining}};
+      }
+      if (await tx.query.usersTable.findFirst({where: eq(usersTable.phone, challenge.newPhone), columns: {id: true}})) return {status: 409, body: {error: "This number is already registered.", code: "PHONE_IN_USE"}};
+      await tx.update(phoneChangeRequestsTable).set({verified: true}).where(eq(phoneChangeRequestsTable.id, requestId));
+      await tx.update(usersTable).set({phone: challenge.newPhone, updatedAt: new Date()}).where(eq(usersTable.id, userId));
+      const revoked = await revokeAccountSessionsInTransaction(tx, userId, "phone_changed");
+      return {status: 200, body: {success: true, phone: challenge.newPhone, signedOut: true}, revoked};
+    });
+    if (outcome.revoked) disconnectSessions(outcome.revoked, "phone_changed");
+    return res.status(outcome.status).json(outcome.body);
+  } catch (error) {
+    if (postgresFailure(error).code === "23505") return res.status(409).json({error: "This number is already registered.", code: "PHONE_IN_USE"});
+    logger.error({err: error}, "account.phone-change verification failed");
+    return res.status(500).json({error: "Unable to verify phone change."});
   }
-  // If code verified but row somehow not matching, still proceed
-  await db.transaction(async (tx) => {
-    await tx
-      .update(phoneChangeRequestsTable)
-      .set({ verified: true })
-      .where(eq(phoneChangeRequestsTable.id, reqRow.id));
-    await tx
-      .update(usersTable)
-      .set({ phone: reqRow.newPhone, updatedAt: new Date() })
-      .where(eq(usersTable.id, req.user!.userId));
-  });
-  await revokeAllUserSessions(req.user!.userId, "phone_changed");
-  return res.json({ success: true, phone: reqRow.newPhone });
 });
 
 // SERVICE add request — provider asks to be approved for a new category

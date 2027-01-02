@@ -4,11 +4,11 @@ import { otpsTable } from "@workspace/db/schema";
 import { and, desc, eq } from "drizzle-orm";
 import { normalizeEmailAddress, sendEmailChallenge, verifyEmailChallenge } from "./emailAuth";
 import { otpHashMatches } from "./authOtpPolicy";
-import { deliverAuthenticationOtp } from "./otpDelivery";
+import { deliverAuthenticationOtp, getOtpDeliveryChannels } from "./otpDelivery";
 import { getOtpDeliveryConfigurationStatus } from "./otpDelivery";
 import { getEmailConfigurationStatus } from "./email";
 
-export type AccountAction = "deactivate" | "delete";
+export type AccountAction = "deactivate" | "delete" | "phone_change";
 export type AccountStepUpChannel = "phone" | "email";
 
 type AccountUser = {
@@ -26,15 +26,15 @@ const RESEND_SECONDS = Math.max(30, Math.min(300, Number(process.env.ACCOUNT_STE
 const MAX_ATTEMPTS = Math.max(3, Math.min(10, Number(process.env.ACCOUNT_STEP_UP_MAX_ATTEMPTS || 5)));
 
 export function cleanAccountAction(value: unknown): AccountAction | null {
-  return value === "deactivate" || value === "delete" ? value : null;
+  return value === "deactivate" || value === "delete" || value === "phone_change" ? value : null;
 }
 
 export function cleanAccountStepUpChannel(value: unknown): AccountStepUpChannel | null {
   return value === "phone" || value === "email" ? value : null;
 }
 
-export function accountActionPurpose(action: AccountAction): "account_deactivate" | "account_delete" {
-  return action === "deactivate" ? "account_deactivate" : "account_delete";
+export function accountActionPurpose(action: AccountAction): "account_deactivate" | "account_delete" | "account_phone_change" {
+  return action === "phone_change" ? "account_phone_change" : action === "deactivate" ? "account_deactivate" : "account_delete";
 }
 
 export function hashPhoneCode(phone: string, purpose: string, code: string): string {
@@ -157,7 +157,7 @@ export async function requestAccountStepUpCode(args: {
     expiresMinutes: Math.ceil(TTL_SECONDS / 60),
     userId: args.user.id,
     userName: args.user.name,
-    deliveryChannels: ["whatsapp_cloud", "http_sms"],
+    ...(args.action === "phone_change" ? { deliveryChannels: getOtpDeliveryChannels().filter(channel => channel !== "email") } : { deliveryChannels: ["whatsapp_cloud", "http_sms"] as ("whatsapp_cloud" | "http_sms")[] }),
   });
   const exposeCode = process.env.NODE_ENV === "development" && process.env.ALLOW_DEV_OTP_RESPONSE === "true";
   if (!delivery.delivered && !exposeCode) {
@@ -202,7 +202,7 @@ export async function verifyAccountStepUpCode(args: {
     ),
     orderBy: desc(otpsTable.createdAt),
   });
-  if (!challenge) return { success: false, code: "OTP_INVALID" };
+  if (!challenge || (args.action === "phone_change" && !challenge.deliveredAt)) return { success: false, code: "OTP_INVALID" };
   if (new Date(challenge.expiresAt).getTime() <= Date.now()) {
     await db.update(otpsTable).set({ used: true, invalidatedReason: "expired" }).where(eq(otpsTable.id, challenge.id));
     return { success: false, code: "OTP_EXPIRED" };

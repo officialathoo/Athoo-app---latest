@@ -466,6 +466,14 @@ app.use(
   }),
 );
 
+for (const [path, max] of [["request", 5], ["verify", 10]] as const) {
+  app.use("/api/me/account/phone/" + path, rateLimit("account-phone-" + path, {
+    ...rateLimitConfig(req => sensitiveAccountKey("account-phone-" + path, req)),
+    max,
+    message: {error: "Too many phone-change attempts. Try again later.", code: "RATE_LIMITED"},
+  }));
+}
+
 for (const accountActionPath of ["/api/me/account/deactivate", "/api/me/account/delete-request"]) {
   app.use(
     accountActionPath,
