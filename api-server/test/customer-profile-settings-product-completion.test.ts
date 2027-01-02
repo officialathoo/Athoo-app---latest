@@ -29,7 +29,12 @@ test("deactivation and deletion revoke active sessions and duplicate deletion re
 test("identity changes prevent duplicate emails and revoke sessions", () => {
   assert.match(account, /Email address already in use/);
   assert.match(account, /revokeAllUserSessions\(req\.user!\.userId, "email_changed"\)/);
-  assert.match(account, /revokeAllUserSessions\(req\.user!\.userId, "phone_changed"\)/);
+  assert.match(account, /revokeAccountSessionsInTransaction\(tx, userId, "phone_changed"\)/);
+  assert.match(account, /disconnectSessions\(outcome\.revoked, "phone_changed"\)/);
+  assert.match(account, /requireAccountActionCredential\(req, res, user, "phone_change"\)/);
+  assert.match(account, /lockActiveSession\(tx, sessionId, userId\)/);
+  assert.match(account, /phoneChangeCodeHash\(requestId, challenge\.newPhone, code\)/);
+  assert.match(account, /attempts = challenge\.attempts \+ 1/);
 });
 
 test("saved addresses enforce limits, duplicate prevention, coordinate validation, and atomic default switching", () => {
