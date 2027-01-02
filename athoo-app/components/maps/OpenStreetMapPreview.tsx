@@ -92,12 +92,12 @@ function unproject(point: WorldPoint, zoom: number, tileSize: 256 | 512): Coordi
 }
 
 function chooseZoom(points: Coordinate[], size: Size, tileSize: 256 | 512, requested?: number): number {
-  if (Number.isFinite(requested)) return clamp(Math.round(requested as number), 3, 18);
+  if (Number.isFinite(requested)) return clamp(Math.round(requested as number), 3, 20);
   if (points.length <= 1) return 15;
 
   const safeWidth = Math.max(120, size.width - 72);
   const safeHeight = Math.max(120, size.height - 72);
-  for (let zoom = 18; zoom >= 3; zoom -= 1) {
+  for (let zoom = 20; zoom >= 3; zoom -= 1) {
     const projected = points.map((point) => project(point, zoom, tileSize));
     const xs = projected.map((point) => point.x);
     const ys = projected.map((point) => point.y);
@@ -148,6 +148,7 @@ export function OpenStreetMapPreview({
   const [refreshKey, setRefreshKey] = useState(0);
   const [manualCenter, setManualCenter] = useState<Coordinate | null>(null);
   const [manualZoom, setManualZoom] = useState<number | null>(null);
+  const initialTouch = useRef<{ x: number; y: number } | null>(null);
   const gestureRef = useRef<{
     distance: number;
     midpointX: number;
@@ -175,7 +176,7 @@ export function OpenStreetMapPreview({
   }, [explicitCenter, validMarkers, validPolyline]);
 
   const fittedZoom = useMemo(
-    () => chooseZoom(allPoints, size, tileSize, zoom ?? (interactive && explicitCenter ? 16 : undefined)),
+    () => chooseZoom(allPoints, size, tileSize, zoom ?? (interactive && explicitCenter ? 18 : undefined)),
     [allPoints, size, tileSize, zoom, interactive, explicitCenter],
   );
   const fittedCenter = useMemo<Coordinate>(() => {
@@ -250,19 +251,19 @@ export function OpenStreetMapPreview({
   };
 
   const zoomBy = (delta: number) => {
-    const nextZoom = clamp(resolvedZoom + delta, 3, 18);
+    const nextZoom = clamp(resolvedZoom + delta, 3, 20);
     setManualCenter(center);
     setManualZoom(nextZoom);
   };
 
   const beginGesture = (event: GestureResponderEvent) => {
     const touches = event.nativeEvent.touches;
-    if (!gesturesEnabled || touches.length < 2) return;
-    const [a, b] = touches;
+    if (!gesturesEnabled || !touches.length) return;
+    const [a, b = a] = touches;
     gestureRef.current = {
-      distance: Math.max(1, Math.hypot(a.locationX - b.locationX, a.locationY - b.locationY)),
-      midpointX: (a.locationX + b.locationX) / 2,
-      midpointY: (a.locationY + b.locationY) / 2,
+      distance: touches.length >= 2 ? Math.max(1, Math.hypot(a.pageX - b.pageX, a.pageY - b.pageY)) : 0,
+      midpointX: (a.pageX + b.pageX) / 2,
+      midpointY: (a.pageY + b.pageY) / 2,
       center,
       zoom: resolvedZoom,
     };
@@ -271,12 +272,13 @@ export function OpenStreetMapPreview({
   const moveGesture = (event: GestureResponderEvent) => {
     const start = gestureRef.current;
     const touches = event.nativeEvent.touches;
-    if (!start || touches.length < 2) return;
-    const [a, b] = touches;
-    const distance = Math.max(1, Math.hypot(a.locationX - b.locationX, a.locationY - b.locationY));
-    const midpointX = (a.locationX + b.locationX) / 2;
-    const midpointY = (a.locationY + b.locationY) / 2;
-    const nextZoom = clamp(Math.round(start.zoom + Math.log2(distance / start.distance)), 3, 18);
+    if (!start || !touches.length) return;
+    const [a, b = a] = touches;
+    const distance = Math.max(1, Math.hypot(a.pageX - b.pageX, a.pageY - b.pageY));
+    const midpointX = (a.pageX + b.pageX) / 2;
+    const midpointY = (a.pageY + b.pageY) / 2;
+    if ((start.distance > 0) !== (touches.length >= 2)) { beginGesture(event); return; }
+    const nextZoom = start.distance > 0 ? clamp(Math.round(start.zoom + Math.log2(distance / start.distance)), 3, 20) : start.zoom;
     const startWorldAtNextZoom = project(start.center, nextZoom, tileSize);
     const nextCenter = unproject({
       x: startWorldAtNextZoom.x - (midpointX - start.midpointX),
@@ -288,13 +290,18 @@ export function OpenStreetMapPreview({
 
   const endGesture = () => {
     gestureRef.current = null;
+    initialTouch.current = null;
   };
 
   const content = (
     <View
       onLayout={handleLayout}
       onStartShouldSetResponder={(event) => gesturesEnabled && event.nativeEvent.touches.length >= 2}
-      onMoveShouldSetResponder={(event) => gesturesEnabled && event.nativeEvent.touches.length >= 2}
+      onTouchStart={(event) => { const t = event.nativeEvent.touches[0]; if (t) initialTouch.current = { x: t.pageX, y: t.pageY }; }}
+      onMoveShouldSetResponderCapture={(event) => {
+        const t = event.nativeEvent.touches[0]; const start = initialTouch.current;
+        return gesturesEnabled && (event.nativeEvent.touches.length >= 2 || Boolean(interactive && t && start && Math.hypot(t.pageX - start.x, t.pageY - start.y) > 9));
+      }}
       onResponderGrant={beginGesture}
       onResponderMove={moveGesture}
       onResponderRelease={endGesture}
@@ -380,7 +387,7 @@ export function OpenStreetMapPreview({
 
       {interactive ? (
         <View pointerEvents="none" style={styles.tapHint}>
-          <Text style={styles.tapHintText}>Tap to move pin • pinch with two fingers to zoom</Text>
+          <Text style={styles.tapHintText}>Tap to set pin • drag to pan • pinch to zoom</Text>
         </View>
       ) : null}
 

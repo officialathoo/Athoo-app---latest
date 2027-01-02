@@ -285,7 +285,7 @@ export default function HomeScreen() {
   return (
     <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
 
-      <View style={[styles.header, { paddingTop: topPad + 10, backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
+      <View style={[styles.header, { paddingTop: topPad + 10, backgroundColor: theme.colors.brandSurface, borderBottomColor: theme.colors.border }]}>
         <View style={styles.headerTop}>
           <View style={styles.headerCopy}>
             <Text accessibilityRole="header" style={[styles.greeting, localizedText]}>{t.findServices}</Text>
@@ -593,7 +593,7 @@ const createStyles = (theme: AthooTheme) => StyleSheet.create({
     marginBottom: 10,
   },
   headerCopy: { flex: 1, minWidth: 0 },
-  greeting: { ...theme.typography.h2, color: theme.colors.text, letterSpacing: -0.35 },
+  greeting: { ...theme.typography.h2, color: theme.colors.brandHeading, letterSpacing: -0.35 },
   locationRow: {
     flexDirection: "row",
     alignItems: "center",
