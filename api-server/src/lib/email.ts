@@ -1,3 +1,4 @@
+import { discardUpstreamBody, readBoundedUpstreamText } from "./outboundHttp.ts";
 import nodemailer from "nodemailer";
 import SMTPPool from "nodemailer/lib/smtp-pool";
 import SMTPTransport from "nodemailer/lib/smtp-transport";
@@ -258,7 +259,7 @@ async function sendHttpJsonEmail(args: SendEmailArgs): Promise<SendEmailResult> 
       headers,
       body: JSON.stringify(payload),
     }, config.timeoutMs);
-    const text = await response.text();
+    const text = await readBoundedUpstreamText(response);
     if (!response.ok) {
       const authRejection = response.status === 401 || response.status === 403
         ? getHttpAuthRejection(text)
@@ -313,6 +314,7 @@ export async function verifyEmailTransport(): Promise<{ ok: boolean; configured:
           authPrefixEnv: "EMAIL_HTTP_AUTH_PREFIX",
         }),
       }, config.timeoutMs);
+      await discardUpstreamBody(response);
       return response.ok
         ? { ok: true, configured: true, provider }
         : { ok: false, configured: true, provider, error: `HTTP email healthcheck returned ${response.status}` };
@@ -344,7 +346,7 @@ export async function sendEmail(args: SendEmailArgs): Promise<SendEmailResult> {
     if (process.env.NODE_ENV === "production") {
       return { ok: false, channel: provider, provider: providerName, errorCode: "CONSOLE_EMAIL_FORBIDDEN_IN_PRODUCTION" };
     }
-    logger.debug({ to: args.to, subject: args.subject, body: args.text || args.html }, "[email:console] development delivery");
+    logger.debug({ provider: "console", count: 1 }, "[email:console] development delivery");
     return { ok: true, channel: provider, provider: providerName, messageId: `console-${Date.now()}` };
   }
   if (provider === "http_json") return sendHttpJsonEmail(args);

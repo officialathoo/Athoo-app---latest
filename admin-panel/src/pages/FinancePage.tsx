@@ -1,3 +1,4 @@
+import { FinanceReconciliationSection } from "./FinanceReconciliationSection";
 import { PromoReimbursementsSection } from "./PromoReimbursementsSection";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useSearch } from "wouter";
@@ -151,6 +152,8 @@ export function FinancePage() {
           </button>
         ))}
       </div>
+
+      <FinanceReconciliationSection />
 
       <PromoReimbursementsSection onRecorded={() => void load()} />
 

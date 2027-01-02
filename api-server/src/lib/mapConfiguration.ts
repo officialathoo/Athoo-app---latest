@@ -6,6 +6,7 @@
  * HTTP provider through the `MAP_CUSTOM_*` templates and response paths.
  */
 
+import { expandFixedOriginTemplate, fixedTemplateOrigin } from "./outboundHttp.ts";
 import { customGeocodingCacheable } from "../maps/providers/custom.ts";
 import { envBool, envInt, normalized } from "../maps/utils.ts";
 
@@ -125,21 +126,7 @@ function normalizeProvider(value: unknown, fallback: string): string {
 
 function isHttpsUrl(value: string): boolean {
   try {
-    return new URL(
-      value
-        .replaceAll("{z}", "0")
-        .replaceAll("{x}", "0")
-        .replaceAll("{y}", "0")
-        .replaceAll("{apiKey}", "test")
-        .replaceAll("{query}", "test")
-        .replaceAll("{limit}", "1")
-        .replaceAll("{lat}", "0")
-        .replaceAll("{lng}", "0")
-        .replaceAll("{originLat}", "0")
-        .replaceAll("{originLng}", "0")
-        .replaceAll("{destLat}", "0")
-        .replaceAll("{destLng}", "0"),
-    ).protocol === "https:";
+    return fixedTemplateOrigin(value).startsWith("https://");
   } catch {
     return false;
   }
@@ -248,7 +235,7 @@ function resolveTileTemplate(config: MapProviderConfiguration): {
   return { template: "", source: "missing" };
 }
 
-function operationCacheable(provider: MapSearchProvider, config: MapProviderConfiguration): boolean {
+export function operationCacheable(provider: MapSearchProvider, config: MapProviderConfiguration): boolean {
   if (provider === "mapbox") return config.mapbox.geocodingPermanent;
   if (provider === "custom") return config.custom.geocodingCacheable;
   return true;
@@ -487,11 +474,7 @@ export type MapTileUpstreamCandidate = { id: string; url: string };
 
 function materializeTileTemplate(template: string, apiKey: string, z: number, x: number, y: number): string {
   if (template.includes("{apiKey}") && !apiKey) throw new Error("An API key is required by the configured tile URL");
-  return template
-    .replaceAll("{z}", String(z))
-    .replaceAll("{x}", String(x))
-    .replaceAll("{y}", String(y))
-    .replaceAll("{apiKey}", encodeURIComponent(apiKey));
+  return expandFixedOriginTemplate(template, { z, x, y, apiKey });
 }
 
 export function buildMapTileUpstreamCandidates(
@@ -515,7 +498,7 @@ export function buildMapTileUpstreamCandidates(
   const seen = new Set<string>();
   return templates
     .filter((candidate) => {
-      if (!candidate.template || seen.has(candidate.template)) return false;
+      if (!candidate.template || seen.has(candidate.template) || !isHttpsUrl(candidate.template)) return false;
       seen.add(candidate.template);
       return true;
     })

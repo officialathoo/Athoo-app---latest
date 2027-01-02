@@ -1,11 +1,12 @@
 import { adminMfaPolicy } from "./adminMfa";
+import { accountUnavailableResponse } from "./authOtpPolicy";
 import crypto from "node:crypto";
 import { isCommissionRestricted } from "../domain/commissionDeadline";
-import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { authSessionsTable, pushTokensTable, usersTable } from "@workspace/db/schema";
 import { signAccessToken } from "../middlewares/auth";
-import { disconnectSessions, disconnectUserSessions } from "./sessionConnections";
+import { disconnectSessions } from "./sessionConnections";
 
 export const ACCESS_TOKEN_TTL = "15m";
 export const REFRESH_SESSION_DAYS = 30;
@@ -46,7 +47,7 @@ export function lockAccountSessionChanges(tx: Transaction, userId: string) {
 
 export class SessionCredentialsChangedError extends Error {}
 
-export async function createSession(user: any, meta: SessionMeta = {}, refreshDays = REFRESH_SESSION_DAYS, proof?: { passwordHash: string; adminMfaVerified?: boolean }) {
+export async function createSession(user: any, meta: SessionMeta = {}, refreshDays = REFRESH_SESSION_DAYS, proof?: { passwordHash: string; adminMfaVerified?: boolean } | { verifiedEmail: string; adminMfaVerified?: never }) {
   const sessionId = crypto.randomUUID();
   const refreshToken = newRefreshToken();
   const expiresAt = new Date(Date.now() + refreshDays * 24 * 60 * 60 * 1000);
@@ -61,12 +62,17 @@ export async function createSession(user: any, meta: SessionMeta = {}, refreshDa
     if (user.role === "admin" && adminMfaPolicy(user.id).required && !proof?.adminMfaVerified) {
       throw new SessionCredentialsChangedError();
     }
-    if (proof) {
-      const current = await tx.query.usersTable.findFirst({
-        where: and(eq(usersTable.id, user.id), eq(usersTable.role, user.role), eq(usersTable.password, proof.passwordHash)),
-        columns: { id: true },
-      });
-      if (!current) throw new SessionCredentialsChangedError("Credentials changed before sign-in finished");
+    const [current] = await tx.select().from(usersTable).where(eq(usersTable.id, user.id)).for("update");
+    if (!current || current.role !== user.role || accountUnavailableResponse(current) ||
+        current.phone !== user.phone) {
+      throw new SessionCredentialsChangedError("Account changed before sign-in finished");
+    }
+    if (proof && "verifiedEmail" in proof) {
+      if (!current.emailVerified || current.email?.trim().toLowerCase() !== proof.verifiedEmail) {
+        throw new SessionCredentialsChangedError("Verified email changed before sign-in finished");
+      }
+    } else if (proof && current.password !== proof.passwordHash) {
+      throw new SessionCredentialsChangedError("Credentials changed before sign-in finished");
     }
     let replacedIds: string[] = [];
     if (singleDeviceEnforced) {
@@ -100,7 +106,7 @@ export async function createSession(user: any, meta: SessionMeta = {}, refreshDa
   });
 
   if (singleDeviceEnforced) {
-    disconnectUserSessions(user.id, sessionId, "replaced_by_new_login");
+    disconnectSessions(replacedSessionIds, "replaced_by_new_login");
   }
 
   return {
@@ -177,14 +183,38 @@ function activeSessionCondition(sessionId: string, userId: string) {
   );
 }
 
+function sessionDeviceAndMfaAllowed(row: { adminMfaVerifiedAt: Date | null; deviceId: string | null }, userId: string, deviceId: unknown, role?: string) {
+  if (role === "admin" && adminMfaPolicy(userId).required && !row.adminMfaVerifiedAt) return false;
+  return !row.deviceId || row.deviceId === normalizeSessionDeviceId(deviceId);
+}
+
 export async function isSessionActive(sessionId: string, userId: string, deviceId?: unknown, role?: string): Promise<boolean> {
   const row = await db.query.authSessionsTable.findFirst({
     where: activeSessionCondition(sessionId, userId),
     columns: { adminMfaVerifiedAt: true, deviceId: true },
   });
-  if (!row || (role === "admin" && adminMfaPolicy(userId).required && !row.adminMfaVerifiedAt)) return false;
-  if (!row.deviceId) return true;
-  return row.deviceId === normalizeSessionDeviceId(deviceId);
+  return !!row && sessionDeviceAndMfaAllowed(row, userId, deviceId, role);
+}
+
+/** One parameterized SQL read for the current account and live session.
+ * Do not cache: logout, MFA enrollment, blocks and permissions must be
+ * effective immediately. Device and MFA checks use the current DB role. */
+export async function loadActiveSessionUser(sessionId: string, userId: string, deviceId?: unknown) {
+  const [row] = await db.select({
+    user: {
+      id: usersTable.id, role: usersTable.role, adminRole: usersTable.adminRole,
+      adminPermissions: usersTable.adminPermissions, accountStatus: usersTable.accountStatus,
+      isBlocked: usersTable.isBlocked, blockedReason: usersTable.blockedReason,
+      isDeactivated: usersTable.isDeactivated, inactivityState: usersTable.inactivityState,
+      pendingCommission: usersTable.pendingCommission,
+    },
+    session: { adminMfaVerifiedAt: authSessionsTable.adminMfaVerifiedAt, deviceId: authSessionsTable.deviceId },
+  }).from(authSessionsTable)
+    .innerJoin(usersTable, eq(authSessionsTable.userId, usersTable.id))
+    .where(activeSessionCondition(sessionId, userId))
+    .limit(1);
+  if (!row || !sessionDeviceAndMfaAllowed(row.session, userId, deviceId, row.user.role)) return null;
+  return row.user;
 }
 
 export async function lockActiveSession(tx: Transaction, sessionId: string, userId: string): Promise<boolean> {
@@ -199,7 +229,7 @@ export async function lockActiveSession(tx: Transaction, sessionId: string, user
 export async function logoutSession(
   sessionId: string,
   userId: string,
-  deviceId: string | null,
+  _deviceId: string | null,
   allDevices: boolean,
 ) {
   const reason = allDevices ? "logout_all" : "logout";
@@ -207,6 +237,7 @@ export async function logoutSession(
     // Token registration and session replacement acquire this row before they
     // touch push ownership. A request that already passed middleware must
     // still acquire a live session here before it can mutate anything.
+    await lockAccountSessionChanges(tx, userId);
     if (!await lockActiveSession(tx, sessionId, userId)) return [];
 
     const revoked = await tx
@@ -219,18 +250,10 @@ export async function logoutSession(
       ))
       .returning({ id: authSessionsTable.id });
 
-    const owner = eq(pushTokensTable.userId, userId);
-    const deviceFilter = !allDevices && deviceId ? eq(pushTokensTable.deviceId, deviceId) : undefined;
-    await tx.delete(pushTokensTable).where(and(owner, deviceFilter));
-
-    const [remaining] = await tx
-      .select({ token: pushTokensTable.token })
-      .from(pushTokensTable)
-      .where(owner)
-      .orderBy(desc(pushTokensTable.updatedAt))
-      .limit(1);
+    // Single-device policy: no registration can outlive its only session.
+    await tx.delete(pushTokensTable).where(eq(pushTokensTable.userId, userId));
     await tx.update(usersTable)
-      .set({ expoPushToken: remaining?.token ?? null, biometricEnabled: false, updatedAt: new Date() })
+      .set({ expoPushToken: null, biometricEnabled: false, updatedAt: new Date() })
       .where(eq(usersTable.id, userId));
 
     return revoked.map((session) => session.id);
@@ -239,18 +262,73 @@ export async function logoutSession(
   if (revokedIds.length) disconnectSessions(revokedIds, reason);
 }
 
+/** All account-wide security mutations acquire the account advisory lock
+ * before changing sessions or push ownership. Return exactly the revoked
+ * session IDs so a login that commits afterward cannot lose its socket. */
+export async function revokeAccountSessionsInTransaction(tx: Transaction, userId: string, reason: string): Promise<string[]> {
+  const now = new Date();
+  const revoked = await tx.update(authSessionsTable)
+    .set({ revokedAt: now, revokeReason: reason })
+    .where(and(eq(authSessionsTable.userId, userId), isNull(authSessionsTable.revokedAt)))
+    .returning({ id: authSessionsTable.id });
+  await clearRevokedDeviceOwnership(tx, userId, now);
+  return revoked.map(row => row.id);
+}
+
+async function clearRevokedDeviceOwnership(tx: Transaction, userId: string, now: Date) {
+  await tx.delete(pushTokensTable).where(eq(pushTokensTable.userId, userId));
+  await tx.update(usersTable).set({ expoPushToken: null, biometricEnabled: false, updatedAt: now })
+    .where(eq(usersTable.id, userId));
+}
+
 export async function revokeSession(sessionId: string, reason = "logout") {
-  await db
-    .update(authSessionsTable)
-    .set({ revokedAt: new Date(), revokeReason: reason })
-    .where(and(eq(authSessionsTable.id, sessionId), isNull(authSessionsTable.revokedAt)));
-  disconnectSessions([sessionId], reason);
+  const owner = await db.query.authSessionsTable.findFirst({
+    where: eq(authSessionsTable.id, sessionId), columns: { userId: true },
+  });
+  if (!owner) return;
+  const revoked = await db.transaction(async tx => {
+    await lockAccountSessionChanges(tx, owner.userId);
+    const [row] = await tx.update(authSessionsTable)
+      .set({ revokedAt: new Date(), revokeReason: reason })
+      .where(and(eq(authSessionsTable.id, sessionId), eq(authSessionsTable.userId, owner.userId), isNull(authSessionsTable.revokedAt)))
+      .returning({ id: authSessionsTable.id });
+    // A stale refresh from a replaced device must never clear the new device.
+    if (!row) return [];
+    await clearRevokedDeviceOwnership(tx, owner.userId, new Date());
+    return [row.id];
+  });
+  disconnectSessions(revoked, reason);
 }
 
 export async function revokeAllUserSessions(userId: string, reason: string) {
-  await db
-    .update(authSessionsTable)
-    .set({ revokedAt: new Date(), revokeReason: reason })
-    .where(and(eq(authSessionsTable.userId, userId), isNull(authSessionsTable.revokedAt)));
-  disconnectUserSessions(userId, undefined, reason);
+  const revoked = await db.transaction(async tx => {
+    await lockAccountSessionChanges(tx, userId);
+    return revokeAccountSessionsInTransaction(tx, userId, reason);
+  });
+  disconnectSessions(revoked, reason);
+}
+
+export function validNewAccountPassword(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 8 && Buffer.byteLength(value, "utf8") <= 72;
+}
+
+/** Password proof was compared outside the transaction. Re-check its exact
+ * hash and the live session under the same lock before changing credentials.
+ * Password and push/session revocation commit together or not at all. */
+export async function commitAccountPasswordChange(input: {
+  userId: string; sessionId: string; expectedPassword: string | null; passwordHash: string;
+}): Promise<boolean> {
+  const result = await db.transaction(async tx => {
+    await lockAccountSessionChanges(tx, input.userId);
+    if (!await lockActiveSession(tx, input.sessionId, input.userId)) return null;
+    const [current] = await tx.select().from(usersTable)
+      .where(eq(usersTable.id, input.userId)).for("update");
+    if (!current || (current.password ?? null) !== input.expectedPassword || accountUnavailableResponse(current)) return null;
+    await tx.update(usersTable).set({ password: input.passwordHash, updatedAt: new Date() })
+      .where(eq(usersTable.id, input.userId));
+    return revokeAccountSessionsInTransaction(tx, input.userId, "password_changed");
+  });
+  if (!result) return false;
+  disconnectSessions(result, "password_changed");
+  return true;
 }

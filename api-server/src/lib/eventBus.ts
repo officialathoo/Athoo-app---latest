@@ -11,14 +11,31 @@ type Subscriber = {
   viewingChatId?: string | null;
 };
 
-const subscribers = new Set<Subscriber>();
+// Indexed by authenticated user and role. A direct event inspects only the
+// recipient's sockets, not every connected account. Delete empty sets on close.
+const byUser = new Map<string, Set<Subscriber>>();
+const byRole = new Map<string, Set<Subscriber>>();
+
+function indexAdd(index: Map<string, Set<Subscriber>>, key: string, sub: Subscriber) {
+  let entries = index.get(key);
+  if (!entries) index.set(key, entries = new Set());
+  entries.add(sub);
+}
+function indexRemove(index: Map<string, Set<Subscriber>>, key: string, sub: Subscriber) {
+  const entries = index.get(key);
+  if (!entries) return;
+  entries.delete(sub);
+  if (!entries.size) index.delete(key);
+}
 
 export function addSubscriber(sub: Subscriber): void {
-  subscribers.add(sub);
+  indexAdd(byUser, sub.userId, sub);
+  indexAdd(byRole, sub.role, sub);
 }
 
 export function removeSubscriber(sub: Subscriber): void {
-  subscribers.delete(sub);
+  indexRemove(byUser, sub.userId, sub);
+  indexRemove(byRole, sub.role, sub);
 }
 
 /**
@@ -28,8 +45,8 @@ export function removeSubscriber(sub: Subscriber): void {
  */
 export function setSubscriberViewingChat(userId: string, ws: WebSocket, chatId: unknown): void {
   const normalized = typeof chatId === "string" ? chatId.trim().slice(0, MAX_VIEWING_CHAT_ID_LENGTH) : "";
-  for (const sub of subscribers) {
-    if (sub.ws === ws && sub.userId === userId) {
+  for (const sub of byUser.get(userId) ?? []) {
+    if (sub.ws === ws) {
       sub.viewingChatId = normalized || null;
       return;
     }
@@ -39,8 +56,8 @@ export function setSubscriberViewingChat(userId: string, ws: WebSocket, chatId: 
 /** True when at least one live connection of this user is viewing chatId. */
 export function isUserViewingChat(userId: string, chatId: string): boolean {
   if (!userId || !chatId) return false;
-  for (const sub of subscribers) {
-    if (sub.ws.readyState === 1 && sub.userId === userId && sub.viewingChatId === chatId) return true;
+  for (const sub of byUser.get(userId) ?? []) {
+    if (sub.ws.readyState === 1 && sub.viewingChatId === chatId) return true;
   }
   return false;
 }
@@ -104,10 +121,8 @@ export function emitToUser(userId: string, event: EventName, payload: EventPaylo
   if (!userId) return 0;
   const message = JSON.stringify({ event, type: event, payload, ts: Date.now() });
   let count = 0;
-  for (const sub of subscribers) {
-    if (sub.userId === userId) {
-      if (safeSend(sub.ws, message)) count += 1;
-    }
+  for (const sub of byUser.get(userId) ?? []) {
+    if (safeSend(sub.ws, message)) count += 1;
   }
   return count;
 }
@@ -117,15 +132,13 @@ export function emitToUsers(userIds: string[], event: EventName, payload: EventP
   const ids = new Set(userIds.filter(Boolean));
   if (ids.size === 0) return;
   const message = JSON.stringify({ event, type: event, payload, ts: Date.now() });
-  for (const sub of subscribers) {
-    if (ids.has(sub.userId)) safeSend(sub.ws, message);
+  for (const id of ids) {
+    for (const sub of byUser.get(id) ?? []) safeSend(sub.ws, message);
   }
 }
 
 export function emitToRole(role: "customer" | "provider" | "admin", event: EventName, payload: EventPayload): void {
   const message = JSON.stringify({ event, type: event, payload, ts: Date.now() });
-  for (const sub of subscribers) {
-    if (sub.role === role) safeSend(sub.ws, message);
-  }
+  for (const sub of byRole.get(role) ?? []) safeSend(sub.ws, message);
 }
 

@@ -119,7 +119,7 @@ test("database migration and storage routes enforce quarantine before serving", 
 
 test("all current media persistence paths require a clean owner-bound record", () => {
   for (const route of ["account", "auth", "me", "refunds", "payments", "subscriptions", "support", "chat", "bookings", "broadcast"]) {
-    const source = read(`api-server/src/routes/${route}.ts`);
+    const source = read(`api-server/src/routes/${route}.ts`) + (route === "subscriptions" ? read("api-server/src/lib/subscriptionRequests.ts") : "");
     assert.match(source, /isCleanOwnedUploadObjectPath|validateCleanOwnedUploadObjectPaths/, `${route} must verify clean uploads`);
   }
 });
@@ -138,8 +138,8 @@ test("production configuration fails closed without an authenticated HTTPS scann
   assert.match(example, /UPLOAD_LEGACY_READ_POLICY=deny/);
   assert.match(app, /sensitiveAccountKey\("upload-security", req\)/);
   const blueprint = read("render.yaml");
-  assert.match(blueprint, /startCommand: pnpm env:validate -- --process && pnpm db:migrate/);
-  assert.match(blueprint, /healthCheckPath: \/api\/healthz\/deep/);
+  assert.match(blueprint, /startCommand: node scripts\/tools\/validate-environment\.mjs --process && pnpm db:migrate/);
+  assert.match(blueprint, /healthCheckPath: \/api\/healthz\/ready/);
   for (const key of ["UPLOAD_SCAN_MODE", "UPLOAD_SCANNER_URL", "UPLOAD_SCANNER_TOKEN", "UPLOAD_LEGACY_READ_POLICY"]) {
     assert.match(blueprint, new RegExp(`key: ${key}`));
   }

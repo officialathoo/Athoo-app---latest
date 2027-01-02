@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import { db } from "@workspace/db";
 import { adminNotificationsTable } from "@workspace/db/schema";
 import { emitToRole, emitToUser } from "./eventBus";
+import { and, eq, isNull, notInArray, or, sql } from "drizzle-orm";
+import { hasAdminPermission } from "./adminPermissions";
 
 export type CreateAdminNotificationInput = {
   title: string;
@@ -15,7 +17,8 @@ export function normalizeAdminNotificationLink(value: unknown): string | null {
   const raw = String(value || "").trim();
   if (!raw) return null;
   if (raw.length > 500 || /[\r\n]/.test(raw) || /^(?:https?:)?\/\//i.test(raw)) return null;
-  const normalized = raw.startsWith("/") ? raw : `/${raw}`;
+  let normalized = raw.startsWith("/") ? raw : `/${raw}`;
+  if (/^\/(reported-issues|users)(?:\/|\?|$)/.test(normalized)) normalized = `/admin${normalized}`;
   if (!normalized.startsWith("/admin/") && normalized !== "/admin") return null;
   try {
     const parsed = new URL(normalized, "https://admin.invalid");
@@ -26,9 +29,27 @@ export function normalizeAdminNotificationLink(value: unknown): string | null {
   return normalized;
 }
 
-export async function createAdminNotification(input: CreateAdminNotificationInput) {
+type NotificationExecutor = Pick<typeof db, "insert">;
+type AdminIdentity = Parameters<typeof hasAdminPermission>[0] & { userId: string };
+const RESOURCE_TYPES: Record<string, string> = {
+  booking: "bookings.read", broadcast: "broadcasts.read", verification: "verification.read",
+  commission_payment: "finance.read", withdrawal: "finance.read", refund: "finance.read",
+  premium: "finance.read", subscription: "finance.read", rate_request: "verification.read",
+  support: "support.read", support_ticket: "support.read", reported_issue: "support.read",
+  lead: "users.read", account: "users.read", users: "users.read", deletion: "operations.read",
+  service_request: "operations.read", security: "audit.read",
+};
+
+export function adminNotificationVisibility(admin: AdminIdentity) {
+  if (!hasAdminPermission(admin, "notifications.read")) return sql`FALSE`;
+  const prohibited = Object.entries(RESOURCE_TYPES).filter(([, permission]) => !hasAdminPermission(admin, permission)).map(([type]) => type);
+  return and(or(eq(adminNotificationsTable.targetAdminId, admin.userId), isNull(adminNotificationsTable.targetAdminId)),
+    prohibited.length ? notInArray(adminNotificationsTable.type, prohibited) : undefined)!;
+}
+
+export async function persistAdminNotification(executor: NotificationExecutor, input: CreateAdminNotificationInput, eventKey?: string) {
   const notification = {
-    id: crypto.randomUUID(),
+    id: eventKey ? `event:${crypto.createHash("sha256").update(eventKey).digest("hex")}` : crypto.randomUUID(),
     title: input.title.trim().slice(0, 180),
     message: input.message.trim().slice(0, 1200),
     type: String(input.type || "info").trim().slice(0, 60) || "info",
@@ -41,14 +62,19 @@ export async function createAdminNotification(input: CreateAdminNotificationInpu
     throw new Error("Admin notification title and message are required");
   }
 
-  await db.insert(adminNotificationsTable).values(notification);
-  const payload = {
-    notificationId: notification.id,
-    type: notification.type,
-    link: notification.link,
-    title: notification.title,
-  };
+  const [inserted] = await executor.insert(adminNotificationsTable).values(notification).onConflictDoNothing({ target: adminNotificationsTable.id }).returning();
+  return inserted;
+}
+export function publishAdminNotification(notification: typeof adminNotificationsTable.$inferSelect | undefined) {
+  if (!notification) return;
+  // Send a refresh hint only, not sensitive payload to every admin socket.
+  const payload = { notificationId: notification.id };
+
   if (notification.targetAdminId) emitToUser(notification.targetAdminId, "notification:new", payload);
   else emitToRole("admin", "notification:new", payload);
+}
+export async function createAdminNotification(input: CreateAdminNotificationInput, eventKey?: string) {
+  const notification = await persistAdminNotification(db, input, eventKey);
+  publishAdminNotification(notification);
   return notification;
 }

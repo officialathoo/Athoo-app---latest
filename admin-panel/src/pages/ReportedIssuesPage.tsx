@@ -235,7 +235,7 @@ function ReportedIssuesList({ focusId }: { focusId: string }) {
               </div>
 
               <div>
-                <label htmlFor="report-note" className="block text-sm font-medium text-slate-700 mb-1.5">Admin Note</label>
+                <label htmlFor="report-note" className="block text-sm font-medium text-slate-700 mb-1.5">Internal admin note (not visible to reporter)</label>
                 <textarea
                   id="report-note"
                   readOnly={!canReview || reviewMutation.isPending}

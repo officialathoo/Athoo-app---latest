@@ -24,7 +24,8 @@ import {
   AppState,
 } from "react-native";
 import { PrivateImage } from "@/services/storage";
-import { hasUsableStreetDetail, isCoordinateAddress } from "@/services/addressDetails";
+import { hasUsableStreetDetail } from "@/services/addressDetails";
+import { coordinateLabel } from "@/services/coordinateSearch";
 import { createLatestOperation } from "@/services/operationGate";
 import { getProviderRouteMetricsBatch, resolveLocationAddress } from "@/services/maps";
 import { openExternalMap, openExternalDirections } from "@/services/externalMaps";
@@ -255,13 +256,7 @@ export default function SearchScreen() {
       setPickedLocation(coordinates);
       setPickedLocationSource("current");
       const addressRequest = addressOperation.begin();
-      const resolved = await resolveAddressFromCoords(coordinates.latitude, coordinates.longitude, addressRequest, true);
-      if (!operation.isCurrent() || !addressRequest.isCurrent()) return;
-      if (!resolved || isCoordinateAddress(resolved)) {
-        setLocationError(tr("GPS pin found. Street address is temporarily unavailable. You can confirm the pin and add the house or street details."));
-      } else if (!hasUsableStreetDetail(resolved)) {
-        setLocationError(tr("GPS pin found. Only the area is available from the map data. Add the house, street or landmark when booking."));
-      }
+      await resolveAddressFromCoords(coordinates.latitude, coordinates.longitude, addressRequest, true);
     } catch {
       if (!operation.isCurrent()) return;
       setLocationError(tr("Location is temporarily unavailable. Retry or choose an address manually."));
@@ -558,7 +553,7 @@ export default function SearchScreen() {
   const resolveAddressFromCoords = async (
     latitude: number, longitude: number, operation = addressOperation.begin(), includeLandmark = false,
   ): Promise<string | null> => {
-    const fallback = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+    const fallback = coordinateLabel(latitude, longitude);
     setPickedAddress(fallback);
     setResolvingAddress(true);
     try {
@@ -577,23 +572,6 @@ export default function SearchScreen() {
     }
   };
 
-  const navigateBackToBooking = (
-    latitude: number,
-    longitude: number,
-    address: string
-  ) => {
-    router.replace({
-      pathname: "/(customer)/book-service",
-      params: {
-        providerId: providerId || "",
-        providerRate: providerRate ? String(providerRate) : undefined,
-        pickedAddress: address,
-        pickedLat: latitude.toString(),
-        pickedLng: longitude.toString(),
-      },
-    } as any);
-  };
-
   const handleCoordinateChange = async (latitude: number, longitude: number) => {
     gpsOperation.cancel();
     setLocationError("");
@@ -605,14 +583,13 @@ export default function SearchScreen() {
     setPickedLocation({ latitude, longitude });
     setUserLat(latitude);
     setUserLng(longitude);
-    const resolvedAddress = await resolveAddressFromCoords(latitude, longitude, operation);
-    if (providerId && resolvedAddress && operation.isCurrent()) navigateBackToBooking(latitude, longitude, resolvedAddress);
+    await resolveAddressFromCoords(latitude, longitude, operation);
   };
 
   const applyLocationSelection = (selection: LocationSelection) => {
     gpsOperation.cancel();
     addressOperation.cancel();
-    setLocationError(selection.source === "current" && !hasUsableStreetDetail(selection.address) ? tr("GPS pin found. Add house, street or landmark details when booking.") : "");
+    setLocationError("");
     setLocating(false);
     setResolvingAddress(false);
     setMapFocusTarget("location");
@@ -631,7 +608,7 @@ export default function SearchScreen() {
     }
     setPickedLocationSource(selection.source);
     setPickedLocation({ latitude: selection.latitude, longitude: selection.longitude });
-    setPickedAddress(selection.address);
+    setPickedAddress(selection.address?.trim() || coordinateLabel(selection.latitude, selection.longitude));
     setUserLat(selection.latitude);
     setUserLng(selection.longitude);
     setShowMap(true);
@@ -647,14 +624,13 @@ export default function SearchScreen() {
 
   const bookSelectedProvider = () => {
     if (!selectedProvider) return;
-    if (resolvingAddress) { showError(tr("Address updating"), tr("Please wait until the pin address is ready.")); return; }
 
     router.replace({
       pathname: "/(customer)/book-service",
       params: {
         providerId: selectedProvider.id,
         serviceId: selectedService || undefined,
-        pickedAddress: pickedAddress || undefined,
+        pickedAddress: pickedLocation ? (resolvingAddress ? coordinateLabel(pickedLocation.latitude, pickedLocation.longitude) : pickedAddress.trim() || coordinateLabel(pickedLocation.latitude, pickedLocation.longitude)) : undefined,
         pickedLat: pickedLocation?.latitude?.toString(),
         pickedLng: pickedLocation?.longitude?.toString(),
       },
@@ -662,13 +638,15 @@ export default function SearchScreen() {
   };
 
   const usePickedAddressOnly = () => {
-    if (!pickedLocation || !pickedAddress || resolvingAddress) return;
+    if (!pickedLocation || !isValidMapCoord(pickedLocation.latitude, pickedLocation.longitude)) return;
 
     router.replace({
       pathname: "/(customer)/book-service",
       params: {
         providerId: providerId || selectedProvider?.id || "",
-        pickedAddress,
+        pickedAddress: resolvingAddress ? coordinateLabel(pickedLocation.latitude, pickedLocation.longitude) : pickedAddress.trim() || coordinateLabel(pickedLocation.latitude, pickedLocation.longitude),
+        serviceId: selectedService || undefined,
+        providerRate: providerRate ? String(providerRate) : undefined,
         pickedLat: pickedLocation.latitude.toString(),
         pickedLng: pickedLocation.longitude.toString(),
       },
@@ -885,7 +863,7 @@ export default function SearchScreen() {
                 selectedIsCurrentLocation={pickedLocationSource === "current"}
                 providerMarkers={mapProviderMarkers}
                 selectedProviderId={selectedProvider?.id || null}
-                editable={pickAddress === "1" || Boolean(providerId)}
+                editable={true}
                 onCoordinateChange={(latitude, longitude) => void handleCoordinateChange(latitude, longitude)}
                 onProviderPress={(markerProviderId) => {
                   const provider = allProviders.find((candidate) => candidate.id === markerProviderId);
@@ -926,9 +904,15 @@ export default function SearchScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={[styles.pickedAddressLabel, localizedText]}>{tr("Selected Address")}</Text>
                 <Text style={styles.pickedAddressText} numberOfLines={4}>
-                  {pickedAddress || tr("Getting address...")}
+                  {pickedAddress || coordinateLabel(pickedLocation.latitude, pickedLocation.longitude)}
                 </Text>
-                {resolvingAddress ? <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{tr("Refining address…")}</Text> : null}
+                <Text selectable testID="search-selected-pin-coordinates" style={{ color: theme.colors.textSecondary, fontSize: 12, lineHeight: 17 }}>
+                  {coordinateLabel(pickedLocation.latitude, pickedLocation.longitude)}
+                </Text>
+                <Text style={{ color: theme.colors.success, fontSize: 12, fontWeight: "700" }}>{tr("Location pin ready")}</Text>
+                {resolvingAddress ? <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{tr("Refining address…")}</Text> : !hasUsableStreetDetail(pickedAddress) ? (
+                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12, lineHeight: 17 }}>{tr("Add house, street or landmark in the booking form. Your pin is saved.")}</Text>
+                ) : null}
                 <Pressable accessibilityRole="button" onPress={async () => {
                   if (!await openExternalMap(pickedLocation)) showError("Could not open Google Maps. Try again.");
                 }}>
@@ -938,7 +922,6 @@ export default function SearchScreen() {
               <Pressable
                 style={styles.useAddressBtn}
                 onPress={usePickedAddressOnly}
-                disabled={resolvingAddress}
               >
                 <Text style={styles.useAddressBtnText}>Use This</Text>
               </Pressable>

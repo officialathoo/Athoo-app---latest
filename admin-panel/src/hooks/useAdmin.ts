@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, createContext, useContext } from "react";
 import { api, getToken, saveSessionTokens, clearToken, setApiBase } from "@/lib/api";
 import type { AdminUser } from "@/lib/types";
 
@@ -15,7 +15,15 @@ interface UseAdminReturn extends AdminState {
   refresh: () => Promise<void>;
 }
 
+export const AdminSessionContext = createContext<UseAdminReturn | null>(null);
+
 export function useAdmin(): UseAdminReturn {
+  const session = useContext(AdminSessionContext);
+  if (!session) throw new Error("Admin session context is unavailable");
+  return session;
+}
+
+export function useAdminSession(): UseAdminReturn {
   const [state, setState] = useState<AdminState>({
     token: getToken(),
     admin: null,

@@ -4,10 +4,14 @@ import fs from "node:fs";
 
 const read = (path: string) => fs.readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 
-test("booking detail imports the fast location helper it calls", () => {
+test("customer booking pin correction uses the selected service site; provider arrival requires fresh device GPS", () => {
   const source = read("athoo-app/app/(customer)/booking-detail.tsx");
-  assert.match(source, /import \{ getFastForegroundLocation \} from "@\/services\/location"/);
-  assert.match(source, /await getFastForegroundLocation\(/);
+  const provider = read("athoo-app/app/(provider)/job-detail.tsx");
+  assert.match(source, /<LocationSearchPicker/);
+  assert.match(source, /updateCustomerLocation\(bookingId, selection.latitude, selection.longitude/);
+  assert.doesNotMatch(source, /getFastForegroundLocation/);
+  assert.match(provider, /await getFastForegroundLocation\(/);
+  assert.match(provider, /requireFresh: true/);
 });
 
 test("earnings translation mapping does not pass Array.map index as translation params", () => {

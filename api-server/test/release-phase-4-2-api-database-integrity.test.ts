@@ -35,10 +35,11 @@ test("refund creation is client-idempotent in API, schema, migration and mobile"
 test("durable queue reclaims stale workers and protects job ownership", () => {
   const queue = read("api-server/src/lib/queue.ts");
   assert.match(queue, /QUEUE_STALE_LOCK_MINUTES/);
-  assert.match(queue, /Recovered after stale worker lock/);
-  assert.match(queue, /status = 'processing' AND locked_by = \$2/);
+  const leases = read("api-server/src/lib/queueLeases.ts");
+  assert.match(leases, /Recovered after stale worker lock/);
+  assert.match(leases, /status = 'processing' AND locked_by = \$2/);
   assert.match(queue, /QUEUE_COMPLETED_RETENTION_DAYS/);
-  assert.match(queue, /completed_at < now\(\) -/);
+  assert.match(leases, /completed_at < now\(\) -/);
 });
 
 test("core realtime tables have database foreign keys and sanity constraints", () => {

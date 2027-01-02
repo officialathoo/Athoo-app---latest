@@ -1,3 +1,4 @@
+import { expandFixedOriginTemplate, fetchConfiguredUpstream } from "../lib/outboundHttp.ts";
 import type { GeoPrecision } from "./types.ts";
 
 export function normalized(value: unknown): string {
@@ -30,13 +31,7 @@ export async function fetchWithTimeout(
   init: RequestInit = {},
   timeoutMs = Number(process.env.GEO_UPSTREAM_TIMEOUT_MS || 6_000),
 ): Promise<globalThis.Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
+  return fetchConfiguredUpstream(url, init, timeoutMs);
 }
 
 export function precisionFromText(value: unknown, fallback: GeoPrecision = "area"): GeoPrecision {
@@ -76,12 +71,7 @@ export function replaceTemplate(
   template: string,
   values: Record<string, string | number | boolean | undefined>,
 ): string {
-  let output = template;
-  for (const [key, value] of Object.entries(values)) {
-    const encoded = encodeURIComponent(value == null ? "" : String(value));
-    output = output.replaceAll(`{${key}}`, encoded);
-  }
-  return output;
+  return expandFixedOriginTemplate(template, values);
 }
 
 export function appendQueryParameter(url: string, name: string, value: string): string {

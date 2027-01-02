@@ -27,6 +27,8 @@ import { Provider } from "@/data/services";
 import { api } from "@/services/api";
 import { pickFromGallery } from "@/utils/mediaPicker";
 import { uploadPickedImage } from "@/services/storage";
+import { LocationSearchPicker, type LocationSelection } from "@/components/maps/LocationSearchPicker";
+import { parseCoordinateSearch } from "@/services/coordinateSearch";
 import { resolveLocationAddress, searchAddress } from "@/services/maps";
 import { getFastForegroundLocation } from "@/services/location";
 import { useCategories } from "@/context/CategoriesContext";
@@ -154,13 +156,22 @@ export default function NegotiateScreen() {
     area: string;
     province?: string;
     countryCode: string;
-    source: "current" | "search";
+    source: LocationSelection["source"];
     accuracy?: number | null;
     confirmedAt: string;
   } | null>(null);
   const [scheduledDate, setScheduledDate] = useState("");
   const [scheduledTime, setScheduledTime] = useState("");
   const [isGettingLocation, setIsGettingLocation] = useState(false);
+  const [locationPickerVisible, setLocationPickerVisible] = useState(false);
+  const locationBias = useMemo(() => addressLatitude != null && addressLongitude != null ? { latitude: addressLatitude, longitude: addressLongitude } : null, [addressLatitude, addressLongitude]);
+  const applyLocationSelection = (selection: LocationSelection) => {
+    if (!selection.city || !selection.area || !selection.countryCode) {
+      showError("Confirm service area", "Choose a location with a confirmed city and area. The exact pin must be inside Athoo service coverage."); return;
+    }
+    setAddress(selection.address); setAddressLatitude(selection.latitude); setAddressLongitude(selection.longitude);
+    setLocationMeta({city: selection.city, area: selection.area, province: selection.province, countryCode: selection.countryCode, source: selection.source, accuracy: selection.accuracy, confirmedAt: selection.confirmedAt || new Date().toISOString()});
+  };
 
   const UPCOMING_DATES = useMemo(() => getUpcomingDates(30), []);
   const TIME_SLOTS = useMemo(() => getTimeSlots(), []);
@@ -318,6 +329,7 @@ export default function NegotiateScreen() {
       }
       setUploadingMedia(false);
 
+      let addressToSubmit = address.trim();
       let latitude = addressLatitude;
       let longitude = addressLongitude;
       let verifiedLocation = locationMeta;
@@ -346,7 +358,12 @@ export default function NegotiateScreen() {
         setAddressLatitude(exact.lat);
         setAddressLongitude(exact.lng);
         setLocationMeta(verifiedLocation);
-        if (exact.label) setAddress(exact.label);
+        // Coordinates entered manually must send the resolved address, not
+        // a stale coordinates-only string rejected by the canonical contract.
+        if (parseCoordinateSearch(addressToSubmit).kind === "coordinate") {
+          addressToSubmit = exact.label;
+          setAddress(addressToSubmit);
+        }
       }
 
       await createNegotiation({
@@ -355,7 +372,7 @@ export default function NegotiateScreen() {
         service: resolvedServiceLabel,
         customerOffer: price,
         travellingCharge: Math.max(0, parseInt(travelCharge || "0", 10) || 0),
-        address: address.trim(),
+        address: addressToSubmit,
         latitude: latitude!,
         longitude: longitude!,
         locationCity: verifiedLocation.city,
@@ -705,6 +722,7 @@ export default function NegotiateScreen() {
         ))}
       </View>
 
+      <LocationSearchPicker visible={locationPickerVisible} onClose={() => setLocationPickerVisible(false)} onSelect={applyLocationSelection} bias={locationBias} />
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 60 }]}
@@ -745,7 +763,12 @@ export default function NegotiateScreen() {
                 <Icon name="map-pin" size={20} color={theme.colors.primary} />
                 <Text style={styles.sectionTitle}>Where is the service needed?</Text>
               </View>
-              <Text style={styles.stepHint}>Use your GPS location or type your address.</Text>
+              <Text style={styles.stepHint}>Choose a service address, landmark, or coordinates. Your phone does not need to be there.</Text>
+
+              <Pressable style={styles.gpsBtn} onPress={() => setLocationPickerVisible(true)} disabled={isGettingLocation}>
+                <Icon name="search" size={16} color={theme.colors.primary} />
+                <Text style={styles.gpsBtnText}>Search house, street, landmark or coordinates</Text>
+              </Pressable>
 
               {/* GPS button */}
               <Pressable
@@ -773,7 +796,7 @@ export default function NegotiateScreen() {
                 style={styles.addressInput}
                 value={address}
                 onChangeText={(value) => { setAddress(value); setAddressLatitude(null); setAddressLongitude(null); setLocationMeta(null); }}
-                placeholder="e.g. House 12, Street 4, F-7/2, Islamabad"
+                placeholder="House 12, Street 4, Islamabad or 33.6844, 73.0479"
                 placeholderTextColor={theme.colors.textMuted}
                 multiline
                 numberOfLines={3}

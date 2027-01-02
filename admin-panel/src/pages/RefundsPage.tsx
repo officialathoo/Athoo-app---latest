@@ -1,3 +1,4 @@
+import { usePermissions } from "@/hooks/usePermissions";
 import { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, currency, formatDate } from "@/lib/api";
@@ -32,6 +33,8 @@ const STATUS_COLORS: Record<string, string> = {
 };
 
 export function RefundsPage() {
+  const { hasPermission } = usePermissions();
+  const canWrite = hasPermission("finance.write");
   const focusId = new URLSearchParams(window.location.search).get("focus") || "";
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -226,7 +229,7 @@ export function RefundsPage() {
       setPaymentReference(""); }}
                         className="text-xs text-blue-600 hover:text-blue-800 font-medium"
                       >
-                        {r.status === "pending" ? "Review" : "View"}
+                        {r.status === "pending" && canWrite ? "Review" : "View"}
                       </button>
                     </td>
                   </tr>
@@ -312,16 +315,16 @@ export function RefundsPage() {
                 </div>
               )}
 
-              {selected.status === "approved" && (
+              {canWrite && selected.status === "approved" && (
                 <div className="space-y-3 border-t border-slate-100 pt-4">
                   <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">Approval records the decision only. Mark paid after the manual transfer is completed.</div>
                   <input className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" placeholder="Payment reference / transaction ID" value={paymentReference} onChange={(e) => setPaymentReference(e.target.value)} />
                   <textarea className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg resize-none" rows={2} placeholder="Payout note" value={resolutionNote} onChange={(e) => setResolutionNote(e.target.value)} />
-                  <button disabled={actionMut.isPending || paymentReference.trim().length < 3 || resolutionNote.trim().length < 5} onClick={() => actionMut.mutate({ id: selected.id, action: "paid", note: resolutionNote, paymentReference })} className="w-full py-2.5 bg-emerald-600 text-white rounded-lg text-sm font-medium disabled:opacity-50">Mark Refund Paid</button>
+                  <button disabled={!canWrite || actionMut.isPending || paymentReference.trim().length < 3 || resolutionNote.trim().length < 5} onClick={() => actionMut.mutate({ id: selected.id, action: "paid", note: resolutionNote, paymentReference })} className="w-full py-2.5 bg-emerald-600 text-white rounded-lg text-sm font-medium disabled:opacity-50">Mark Refund Paid</button>
                 </div>
               )}
 
-              {selected.status === "pending" && (
+              {canWrite && selected.status === "pending" && (
                 <div className="space-y-3 border-t border-slate-100 pt-4">
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1.5">Resolution Note</label>
@@ -335,14 +338,14 @@ export function RefundsPage() {
                   </div>
                   <div className="flex gap-3">
                     <button
-                      disabled={actionMut.isPending || resolutionNote.trim().length < 5}
+                      disabled={!canWrite || actionMut.isPending || resolutionNote.trim().length < 5}
                       onClick={() => actionMut.mutate({ id: selected.id, action: "approve", note: resolutionNote })}
                       className="flex-1 flex items-center justify-center gap-2 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-medium disabled:opacity-50"
                     >
                       {actionMut.isPending ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />} Approve Refund
                     </button>
                     <button
-                      disabled={actionMut.isPending || !resolutionNote.trim()}
+                      disabled={!canWrite || actionMut.isPending || !resolutionNote.trim()}
                       onClick={() => actionMut.mutate({ id: selected.id, action: "reject", note: resolutionNote })}
                       className="flex-1 flex items-center justify-center gap-2 py-2.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-sm font-medium disabled:opacity-50"
                     >

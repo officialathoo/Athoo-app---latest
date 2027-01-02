@@ -82,12 +82,13 @@ test("profile danger-zone entry points use the centralized verified account cont
   assert.doesNotMatch(provider, /deactivateMe\(\)/);
 });
 
-test("sensitive account actions have token-and-IP-derived rate limits and deployment settings", () => {
+test("sensitive account actions have verified account/IP-derived rate limits and deployment settings", () => {
   const app = read("api-server/src/app.ts");
   const env = read(".env.production.example");
   const blueprint = read("render.yaml");
   assert.match(app, /sensitiveAccountKey/);
-  assert.match(app, /createHash\("sha256"\)/);
+  assert.match(app, /signedAuthQuotaKey\(prefix, verifyRequestToken\(req\)/);
+  assert.match(read("api-server/src/lib/requestAuthQuota.ts"), /createHmac\("sha256", secret\)/);
   assert.match(app, /ACCOUNT_STEP_UP_REQUEST_RATE_LIMIT_MAX/);
   assert.match(app, /ACCOUNT_STEP_UP_VERIFY_RATE_LIMIT_MAX/);
   assert.match(app, /ACCOUNT_ACTION_RATE_LIMIT_MAX/);

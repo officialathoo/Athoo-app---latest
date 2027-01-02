@@ -8,6 +8,7 @@ import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { db, uploadSecurityRecordsTable } from "@workspace/db";
 import { isCanonicalStorageKey, isPublicStorageKey, safeUploadName, uploadScopeForName, userQuarantineKey, userScanQuarantineKey, userUploadKey, validateUploadPolicy } from "../lib/storageSecurity";
 import { scanStoredUpload, UploadScanUnavailableError } from "../lib/uploadScanner";
+import { uploadsTemporarilyPaused } from "../lib/uploadScannerMode";
 import { getUploadSecurityRecord, isUploadReadyForServing } from "../lib/verifiedUploads";
 import { canReadStoredUploadObject } from "../lib/storageObjectAuthorization";
 
@@ -55,6 +56,21 @@ async function authenticateUpload(req: Request, res: Response, next: NextFunctio
   next();
 }
 
+
+// No presigned URL is created and no quarantined bytes can be promoted while
+// the independent scanner is unavailable in explicitly approved maintenance.
+function respondIfUploadsPaused(res: Response): boolean {
+  if (!uploadsTemporarilyPaused()) return false;
+  res.setHeader("Retry-After", "300");
+  res.setHeader("Cache-Control", "no-store");
+  res.status(503).json({
+    error: "New file uploads are temporarily paused for security maintenance. Your existing files remain available. Please try again later.",
+    code: "UPLOAD_SCAN_UNAVAILABLE",
+    uploadsPaused: true,
+    retryAfterSeconds: 300,
+  });
+  return true;
+}
 
 function storageProvider() {
   return getConfiguredStorageProvider();
@@ -118,6 +134,7 @@ function extractToken(req: Request): string | null {
  * Requires a valid JWT.
  */
 router.post("/storage/uploads/request-url", authenticateUpload, uploadAccountLimiter, async (req: Request, res: Response) => {
+  if (respondIfUploadsPaused(res)) return;
   const decoded = res.locals.uploadIdentity as NonNullable<Awaited<ReturnType<typeof verifyActiveAccessToken>>>;
   const parsed = parseUploadUrlBody(req.body);
   if (!parsed.success) {
@@ -196,7 +213,6 @@ router.post("/storage/uploads/complete", authenticateUpload, uploadAccountLimite
   let securityRecordPath: string | null = null;
   let ownedScanStartedAt: Date | null = null;
   try {
-    const provider = storageProvider();
     const record = await db.query.uploadSecurityRecordsTable.findFirst({
       where: and(
         eq(uploadSecurityRecordsTable.quarantinePath, objectPath),
@@ -228,6 +244,10 @@ router.post("/storage/uploads/complete", authenticateUpload, uploadAccountLimite
       res.status(422).json({ error: "This file did not pass Athoo security checks. Choose a different file.", code: "UPLOAD_REJECTED" });
       return;
     }
+    // Existing completed-upload retries stay idempotent. Pending or failed
+    // records remain quarantined without claiming a scan or copying bytes.
+    if (respondIfUploadsPaused(res)) return;
+    const provider = storageProvider();
     if (record.expiresAt.getTime() <= Date.now()) {
       const changed = await db.update(uploadSecurityRecordsTable).set({ scanStatus: "expired", rejectionReason: "upload_expired", updatedAt: new Date() })
         .where(and(eq(uploadSecurityRecordsTable.objectPath, record.objectPath), inArray(uploadSecurityRecordsTable.scanStatus, ["pending", "error"]))).returning({ objectPath: uploadSecurityRecordsTable.objectPath });

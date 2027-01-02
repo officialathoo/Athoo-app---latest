@@ -55,7 +55,8 @@ test("InDrive-style location picker supports search, GPS, saved places, recents 
   const addresses = read("athoo-app/app/(customer)/addresses.tsx");
   const search = read("athoo-app/app/(customer)/(tabs)/search.tsx");
 
-  assert.match(picker, /Search street, area or landmark/);
+  assert.match(picker, /House, street, place or coordinates/);
+  assert.match(picker, /parseCoordinateSearch/);
   assert.match(picker, /Use current location/);
   assert.match(picker, /Choose on map/);
   assert.match(picker, /savedLocations/);

@@ -1,11 +1,14 @@
+import { persistAdminNotification, publishAdminNotification } from "../lib/adminNotifications";
+import { FinanceLedgerConflictError, recordFinanceLedgerEntry, isUniqueConflict } from "../lib/financeLedger";
 import { parsePlainText } from "../lib/contentSecurity";
+import { sameFinancialRequest } from "../domain/financialRequestIdentity";
 import { boundedWholeAmount } from "../domain/bookingAmounts";
 import { bookingPromoReimbursementsTable } from "@workspace/db/schema";
 import crypto from "crypto";
 import { logger } from "../lib/logger";
 import { Router, type Response } from "express";
 import { db } from "@workspace/db";
-import { withdrawalRequestsTable, usersTable, bookingsTable, auditLogTable, financeLedgerTable } from "@workspace/db/schema";
+import { withdrawalRequestsTable, usersTable, bookingsTable, auditLogTable } from "@workspace/db/schema";
 import { and, eq, desc, ilike, inArray, or, sql } from "drizzle-orm";
 import { requireAuth, requireAdmin, requirePermission, type AuthRequest } from "../middlewares/auth";
 import { emitToUser, emitToRole } from "../lib/eventBus";
@@ -61,7 +64,7 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    const me = await db.query.usersTable.findFirst({ where: eq(usersTable.id, userId) });
+    const me = await db.query.usersTable.findFirst({ where: eq(usersTable.id, userId), columns: { id: true, isBlocked: true } });
     if (!me) {
       res.status(404).json({ error: "User not found" });
       return;
@@ -99,7 +102,12 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       const existing = await tx.query.withdrawalRequestsTable.findFirst({
         where: and(eq(withdrawalRequestsTable.providerId, userId), eq(withdrawalRequestsTable.clientRequestId, clientRequestId)),
       });
-      if (existing) return { ok: true as const, existing };
+      if (existing) {
+        if (!sameFinancialRequest(existing, row, ["amount", "accountTitle", "accountNumber", "bankName", "iban", "note"])) {
+          return { ok: false as const, code: 409, errorCode: "IDEMPOTENCY_CONFLICT", error: "This request ID was already used for different withdrawal details" };
+        }
+        return { ok: true as const, existing };
+      }
       const pending = await tx.query.withdrawalRequestsTable.findFirst({
         where: and(
           eq(withdrawalRequestsTable.providerId, userId),
@@ -141,18 +149,20 @@ router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
       }
 
       await tx.insert(withdrawalRequestsTable).values(row);
-      return { ok: true as const, existing: null };
+      const adminNotice = await persistAdminNotification(tx, { title: "New withdrawal request", message: "A provider submitted a withdrawal request for review.", type: "withdrawal", link: `/admin/withdrawals/${row.id}` }, `withdrawal:${row.id}`);
+      return { ok: true as const, existing: null, adminNotice };
     });
 
     if (!result.ok) {
       const body: Record<string, unknown> = { error: result.error };
+      if ("errorCode" in result) body.code = result.errorCode;
       if ("availableBalance" in result) body.availableBalance = result.availableBalance;
       res.status(result.code).json(body);
       return;
     }
 
     if (!result.existing) {
-      emitToRole("admin", "notification:new", { type: "withdrawal" });
+      publishAdminNotification("adminNotice" in result ? result.adminNotice : undefined);
     }
 
     res.status(result.existing ? 200 : 201).json({ withdrawal: result.existing || row, duplicate: Boolean(result.existing) });
@@ -253,9 +263,15 @@ withdrawalsAdminRouter.get("/", requireAuth, requireAdmin, requirePermission("fi
 withdrawalsAdminRouter.patch("/:id", requireAuth, requireAdmin, requirePermission("finance.write"), async (req: AuthRequest, res: Response) => {
   try {
     const id = String(req.params.id || "");
-    const action = String(req.body?.action || "").toLowerCase();
-    const note = String(req.body?.note || "").trim() || null;
-    const reference = String(req.body?.paymentReference || "").trim() || null;
+    const action = parsePlainText(req.body?.action, { min: 1, max: 20 })?.toLowerCase();
+    const parsedNote = parsePlainText(req.body?.note ?? "", { max: 1000, multiline: true });
+    const parsedReference = parsePlainText(req.body?.paymentReference ?? "", { max: 120 });
+    if (!action || parsedNote === null || parsedReference === null) {
+      res.status(400).json({ error: "Invalid withdrawal review details" });
+      return;
+    }
+    const note = parsedNote || null;
+    const reference = parsedReference || null;
     const adminId = req.user?.userId || "admin";
 
     const w = await db.query.withdrawalRequestsTable.findFirst({
@@ -309,11 +325,11 @@ withdrawalsAdminRouter.patch("/:id", requireAuth, requireAdmin, requirePermissio
         details: { providerId: w.providerId, amount: w.amount, note, paymentReference: reference }, ip: req.ip ?? null,
       });
       if (newStatus === "paid") {
-        await tx.insert(financeLedgerTable).values({
+        await recordFinanceLedgerEntry(tx, {
           id: crypto.randomUUID(), entryType: "provider_withdrawal", referenceType: "withdrawal_request", referenceId: id,
           providerId: w.providerId, amount: w.amount, paymentReference: reference || w.paymentReference,
           note, createdBy: adminId, occurredAt: new Date(),
-        }).onConflictDoNothing({ target: [financeLedgerTable.referenceType, financeLedgerTable.referenceId] });
+        });
       }
       return true;
     });
@@ -339,6 +355,8 @@ withdrawalsAdminRouter.patch("/:id", requireAuth, requireAdmin, requirePermissio
 
     res.json({ ok: true, status: newStatus });
   } catch (e) {
+    if (e instanceof FinanceLedgerConflictError) { res.status(409).json({ error: e.message, code: "LEDGER_RECONCILIATION_REQUIRED" }); return; }
+    if (isUniqueConflict(e)) { res.status(409).json({ error: "This withdrawal payment reference has already been used" }); return; }
     logger.error({ err: e }, "admin withdrawal patch error");
     res.status(500).json({ error: "Failed to update withdrawal" });
   }

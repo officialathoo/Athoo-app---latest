@@ -1,3 +1,4 @@
+import { discardUpstreamBody, MAP_JSON_MAX_BYTES, readBoundedUpstreamJson } from "../../lib/outboundHttp.ts";
 import type { DirectionsResult, GeoResult, MapOperationProvider, SearchRequest } from "../types.ts";
 import {
   appendQueryParameter,
@@ -51,8 +52,8 @@ function configuredUrl(template: string, values: Record<string, string | number 
 async function requestJson(template: string, values: Record<string, string | number | boolean | undefined>): Promise<unknown | null> {
   if (!template) return null;
   const response = await fetchWithTimeout(configuredUrl(template, values), { headers: parseHeaders() });
-  if (!response.ok) return null;
-  return response.json();
+  if (!response.ok) { await discardUpstreamBody(response); return null; }
+  return readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES);
 }
 
 function customSearchResult(item: unknown, index: number): GeoResult | null {

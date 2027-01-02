@@ -1,3 +1,4 @@
+import { usePermissions } from "@/hooks/usePermissions";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, currency, formatDate } from "@/lib/api";
 import { TrendingUp, Loader2, CheckCircle, XCircle, Clock } from "lucide-react";
@@ -25,6 +26,8 @@ const STATUS_STYLE: Record<string, string> = {
 };
 
 export function RateRequestsPage() {
+  const { hasPermission } = usePermissions();
+  const canWrite = hasPermission("verification.write");
   const focusId = new URLSearchParams(window.location.search).get("focus") || "";
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -156,7 +159,7 @@ export function RateRequestsPage() {
                           onClick={() => { setSelected(r); setReviewNote(""); }}
                           className="text-xs text-blue-600 hover:text-blue-800 font-medium"
                         >
-                          Review
+                          {canWrite ? "Review" : "View"}
                         </button>
                       )}
                     </td>
@@ -173,7 +176,7 @@ export function RateRequestsPage() {
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md">
             <div className="p-5 border-b border-slate-100">
-              <h2 className="font-semibold text-slate-800">Review Rate Request</h2>
+              <h2 className="font-semibold text-slate-800">{canWrite ? "Review Rate Request" : "Rate request details"}</h2>
             </div>
             <div className="p-5 space-y-4">
               <div className="bg-slate-50 rounded-xl p-4 space-y-2">
@@ -204,6 +207,7 @@ export function RateRequestsPage() {
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">Review Note (optional)</label>
                 <textarea
                   value={reviewNote}
+                  disabled={!canWrite}
                   onChange={e => setReviewNote(e.target.value)}
                   placeholder="Explain your decision…"
                   rows={3}
@@ -215,14 +219,14 @@ export function RateRequestsPage() {
               <button onClick={() => setSelected(null)} className="px-4 py-2 text-sm text-slate-600 hover:text-slate-800">Cancel</button>
               <button
                 onClick={() => reviewMutation.mutate({ id: selected.id, status: "rejected", reviewNote })}
-                disabled={reviewMutation.isPending}
+                disabled={!canWrite || selected.status !== "pending" || reviewMutation.isPending}
                 className="px-4 py-2 bg-red-50 hover:bg-red-100 text-red-700 text-sm font-medium rounded-lg transition-colors disabled:opacity-60"
               >
                 Reject
               </button>
               <button
                 onClick={() => reviewMutation.mutate({ id: selected.id, status: "approved", reviewNote })}
-                disabled={reviewMutation.isPending}
+                disabled={!canWrite || selected.status !== "pending" || reviewMutation.isPending}
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-60"
               >
                 Approve

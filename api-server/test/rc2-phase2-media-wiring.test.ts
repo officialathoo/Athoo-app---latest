@@ -21,7 +21,7 @@ test("profile photos cannot reference another user's upload", () => {
 
 test("support, premium, finance and provider evidence require owned storage", () => {
   assert.match(read("routes/support.ts"), /validateOwnedUploadObjectPaths/);
-  assert.match(read("routes/subscriptions.ts"), /private Athoo storage/);
+  assert.match(read("lib/subscriptionRequests.ts"), /private Athoo storage/);
   assert.match(read("routes/payments.ts"), /private Athoo storage/);
   assert.match(read("routes/refunds.ts"), /isOwnedUploadObjectPath\(evidenceUrl/);
   assert.match(read("routes/me.ts"), /Verification documents must use your private upload path/);

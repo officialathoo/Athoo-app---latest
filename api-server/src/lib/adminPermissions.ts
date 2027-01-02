@@ -1,4 +1,4 @@
-export const ADMIN_ROLES = ["super_admin", "ops", "finance", "support", "marketing", "technical"] as const;
+export const ADMIN_ROLES = ["super_admin", "ops", "finance", "support", "marketing", "technical", "custom"] as const;
 export type AdminRole = typeof ADMIN_ROLES[number];
 
 export const ADMIN_PERMISSIONS = [
@@ -15,6 +15,7 @@ export const ADMIN_PERMISSIONS = [
 
 export const ADMIN_ROLE_PERMISSIONS: Record<string, readonly string[]> = {
   super_admin: ["*"],
+  custom: [],
   ops: [
     "dashboard.read", "notifications.read", "users.read", "users.write", "providers.write",
     "bookings.read", "bookings.write", "operations.read", "operations.write",

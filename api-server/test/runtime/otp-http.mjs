@@ -81,7 +81,9 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
   const details = { phone: "03000000004", purpose: "registration", role: "customer" };
   const [sendStatus, sent] = await request("send-otp", details);
   assert.equal(sendStatus, 200, sent.code);
-  assert.deepEqual(sent.deliveryChannels, ["evolution_whatsapp"]);
+  assert.equal(sent.success, true);
+  assert.equal(Object.hasOwn(sent, "deliveryChannels"), false);
+  assert.equal(Object.hasOwn(sent, "whatsappSent"), false);
   assert.equal(Object.hasOwn(sent, "code"), false);
   assert.equal(deliveredMessage?.url, "/message/sendText/Athoo");
   assert.equal(deliveredMessage?.number, "923000000004");
@@ -691,17 +693,19 @@ test("the production API sends and verifies a registration OTP with a non-UTC da
     await database.query("UPDATE otps SET expires_at = (now() AT TIME ZONE 'UTC') - interval '1 second' WHERE phone = $1", [phone]);
     const [expiredStatus, expiredResponse] = await verify(expired);
     assert.equal(expiredStatus, 400);
-    assert.equal(expiredResponse.code, "OTP_EXPIRED");
+    assert.equal(expiredResponse.code, "OTP_INVALID");
+    assert.equal((await database.query("SELECT invalidated_reason FROM otps WHERE phone = $1 ORDER BY created_at DESC LIMIT 1", [phone])).rows[0].invalidated_reason, "expired");
 
     await ageOtp();
     const limited = await send();
     const wrongCode = limited.code === "1234" ? "1235" : "1234";
-    for (const expected of [400, 400, 429]) {
+    for (const expected of [400, 400, 400]) {
       assert.equal((await verify({ ...limited, code: wrongCode }))[0], expected);
     }
     const [limitedStatus, limitedResponse] = await verify(limited);
-    assert.equal(limitedStatus, 429);
-    assert.equal(limitedResponse.code, "OTP_ATTEMPT_LIMIT");
+    assert.equal(limitedStatus, 400);
+    assert.equal(limitedResponse.code, "OTP_INVALID");
+    assert.equal((await database.query("SELECT invalidated_reason FROM otps WHERE phone = $1 ORDER BY created_at DESC LIMIT 1", [phone])).rows[0].invalidated_reason, "attempt_limit");
 
     await ageOtp();
     const [verifiedStatus, verified] = await verify(await send());

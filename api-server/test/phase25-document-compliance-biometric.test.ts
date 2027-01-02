@@ -113,7 +113,9 @@ test("provider and admin renewal workflows are secure, routed, counted, and deep
   assert.match(route, /providerRouter\.use\(requireAuth\)/);
   assert.doesNotMatch(route, /providerRouter\.use\(requireAuthAllowDeactivated\)/);
   assert.match(route, /isOwnedUploadObjectPath\(url, provider\.id, \["private"\]\)/);
-  assert.match(route, /postgresErrorCode\(error\) === "23505"/);
+  assert.match(route, /code === "23505" && constraint === "provider_document_updates_one_pending_uidx"/);
+  assert.match(route, /isCleanOwnedUploadObjectPath\(url, provider\.id, \["private"\]/);
+  assert.ok(route.indexOf('adminRouter.get("/counts"') < route.indexOf('adminRouter.get("/:id"'));
   assert.match(route, /requirePermission\("verification\.write"\)/);
   assert.match(route, /cleanupReplacedOwnedMedia/);
   const me = readRepo("api-server/src/routes/me.ts");
@@ -126,11 +128,13 @@ test("provider and admin renewal workflows are secure, routed, counted, and deep
   assert.match(auth, /isAvailable: normalizedRole !== "provider"/);
 
   assert.match(admin, /Approve & Apply/);
+  assert.match(admin, /selected.status === "pending" && canWrite/);
+  assert.match(admin, /hasPermission\("verification\.write"\)/);
   assert.match(admin, /Rejection reason/);
   assert.match(admin, /const requestedStatus = searchParams\.get\("status"\)/);
   assert.match(sidebar, /pendingDocumentRenewals/);
-  assert.match(sidebar, /Document Renewals[\s\S]*verification\.write/);
-  assert.match(app, /Guard perm="verification\.write"><DocumentRenewalsPage/);
+  assert.match(sidebar, /Document Renewals[\s\S]*verification\.read/);
+  assert.match(app, /Guard perm="verification\.read"><DocumentRenewalsPage/);
   assert.match(routing, /admin\\\/document-renewals/);
   assert.match(routing, /"\/document-renewals"/);
   assert.match(provider, /createDocumentRenewal/);

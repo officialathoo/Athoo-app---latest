@@ -1,0 +1,173 @@
+name: ATHOO next phase verification (read-only production baseline)
+on:
+  push:
+    branches: [audit/next-phase-runtime-2026-12-28]
+    paths:
+      - ".github/workflows/phase-next-verification.yml"
+      - "api-server/**"
+      - "admin-panel/**"
+      - "athoo-app/**"
+      - "lib/**"
+      - "deploy/**"
+      - "services/upload-scanner/**"
+      - ".github/workflows/android-production-rollback.yml"
+      - "docs/runbooks/**"
+      - "scripts/**"
+      - "render.yaml"
+      - ".env.production.example"
+permissions:
+  contents: read
+concurrency:
+  group: athoo-next-phase-runtime
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Verify release code
+        run: pnpm run release:verify:code
+      - name: Exercise local token buckets with a real isolated HTTP server
+        working-directory: api-server
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/athoo-rate-limit-server.cjs"
+          pnpm exec esbuild test/runtime/rate-limit-server.ts --bundle --platform=node --format=cjs --outfile="$output"
+          RATE_LIMIT_TEST_FIXTURE="$output" node --test test/runtime/local-rate-limit-http.mjs
+      - name: Validate optional HAProxy edge configuration (no production changes)
+        run: |
+          set -euo pipefail
+          command -v haproxy || { sudo apt-get update -qq && sudo apt-get install -y -qq haproxy; }
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -keyout "$RUNNER_TEMP/test-key.pem" -out "$RUNNER_TEMP/test-cert.pem" 2>/dev/null
+          cat "$RUNNER_TEMP/test-cert.pem" "$RUNNER_TEMP/test-key.pem" > "$RUNNER_TEMP/test-edge.pem"
+          sed "s|/etc/haproxy/certs/athoo-api.pem|$RUNNER_TEMP/test-edge.pem|; s|/run/haproxy/athoo-admin.sock|$RUNNER_TEMP/athoo-admin.sock|" deploy/haproxy/athoo-api.cfg > "$RUNNER_TEMP/athoo-api.cfg"
+          haproxy -c -f "$RUNNER_TEMP/athoo-api.cfg"
+      - name: Low-volume, read-only production baseline
+        env:
+          BASELINE_API: https://athoo-api.onrender.com
+          EXPECTED_LIVE_COMMIT: 31dc5c0e05658632e03f97528cca38b83485f8b9
+        run: |
+          node --input-type=module <<'JS'
+          const origin = process.env.BASELINE_API;
+          const expected = process.env.EXPECTED_LIVE_COMMIT;
+          async function read(path, timeout = 10000) {
+            const start = performance.now();
+            try {
+              const response = await fetch(origin + path, { redirect: "error", signal: AbortSignal.timeout(timeout) });
+              const body = await response.json().catch(() => null);
+              return { ms: Math.round(performance.now() - start), status: response.status, headers: response.headers, body };
+            } catch { return { ms: Math.round(performance.now() - start), status: 0, body: null }; }
+          }
+          const warm = await read("/api/healthz", 90000);
+          console.log("Cold/warm first request:", { status: warm.status, durationMs: warm.ms, commitMatches: warm.body?.release?.commitSha === expected });
+          if (warm.status !== 200 || warm.body?.release?.commitSha !== expected) throw Error("Baseline target not verified");
+          const deep = await read("/api/healthz/deep", 15000);
+          console.log("Readiness baseline:", { status: deep.status, database: deep.body?.checks?.database?.ok, databaseMs: deep.body?.checks?.database?.latencyMs, migrations: deep.body?.checks?.migrations?.ok, scannerSafe: deep.body?.checks?.uploadScanner?.productionSafe, rateLimiterReady: deep.body?.checks?.rateLimit?.ready, cacheProvider: deep.body?.checks?.cache?.provider });
+          for (const path of ["/api/healthz", "/api/categories", "/api/settings/public"]) {
+            const samples = [];
+            let errors = 0, hits = 0;
+            for (let i = 0; i < 15; i++) {
+              const r = await read(path);
+              samples.push(r.ms);
+              if (r.status !== 200) errors++;
+              if (r.headers?.get("x-athoo-cache") === "micro-hit") hits++;
+              await new Promise(r => setTimeout(r, 200));
+            }
+            samples.sort((a,b)=>a-b);
+            const p = q => samples[Math.ceil(q*samples.length)-1];
+            console.log("Performance baseline:", JSON.stringify({ path, requests: samples.length, errors, hits, p50Ms: p(.5), p95Ms: p(.95), p99Ms: p(.99), targetMet: errors === 0 && p(.95) < 100 }));
+          }
+          const unauthorized = await read("/api/me");
+          const metrics = await read("/api/healthz/metrics");
+          console.log("Authorization baseline:", { accountRoute: unauthorized.status, protectedMetrics: metrics.status, hsts: !!warm.headers?.get("strict-transport-security"), csp: !!warm.headers?.get("content-security-policy"), nosniff: warm.headers?.get("x-content-type-options") === "nosniff" });
+          JS
+
+  isolated-connected:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: athoo_queue_ci
+          POSTGRES_USER: athoo
+          POSTGRES_PASSWORD: athoo-ci-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U athoo -d athoo_queue_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      NODE_ENV: production
+      JWT_SECRET: isolated-ci-only-auth-signing-secret
+      REFRESH_TOKEN_SECRET: isolated-ci-only-refresh-signing-secret
+      RATE_LIMIT_STORE: redis
+      RATE_LIMIT_REDIS_NAMESPACE: athoo-phase-ci
+      RATE_LIMIT_GLOBAL_ALGORITHM: token-bucket
+      ADMIN_MFA_REQUIRED: "true"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Configure only isolated loopback fixtures
+        run: |
+          printf '%s\n' 'DATABASE_URL=postgresql://athoo:athoo-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/athoo_queue_ci' >> "$GITHUB_ENV"
+          printf '%s\n' 'RATE_LIMIT_REDIS_URL=redis://127.0.0.1:${{ job.services.redis.ports[6379] }}' >> "$GITHUB_ENV"
+      - name: Apply and verify actual migrations on isolated PostgreSQL
+        run: |
+          pnpm db:migrate
+          pnpm db:verify
+      - name: Verify queue, session, address and financial integrity against PostgreSQL
+        working-directory: api-server
+        run: |
+          set -euo pipefail
+          for fixture in queue-lease-runtime session-join-runtime saved-address-concurrency-runtime financial-integrity-runtime admin-live-repair-runtime admin-analytics-runtime auth-privacy-runtime object-authorization-runtime upload-pause-runtime registration-integrity-runtime provider-approval-runtime leads-runtime document-renewal-runtime finance-reconciliation-runtime api-compatibility-runtime support-workflow-runtime reverse-location-runtime session-revocation-runtime booked-job-site-runtime; do
+            output=$(mktemp --suffix=.cjs "$PWD/.phase-runtime-XXXXXX")
+            trap 'rm -f "$output"' EXIT
+            # The admin router includes invoice QR code loading via createRequire(import.meta.url).
+            # Preserve the real bundle filename URL when running that ESM dependency as a CJS test bundle.
+            pnpm exec esbuild "test/runtime/$fixture.ts" --bundle --platform=node --format=cjs \
+              --define:import.meta.url=__athooFixtureUrl \
+              --banner:js="const __athooFixtureUrl = require('node:url').pathToFileURL(__filename).href;" \
+              --outfile="$output"
+            if [[ "$fixture" == "provider-approval-runtime" || "$fixture" == "leads-runtime" || "$fixture" == "document-renewal-runtime" || "$fixture" == "finance-reconciliation-runtime" || "$fixture" == "api-compatibility-runtime" || "$fixture" == "support-workflow-runtime" || "$fixture" == "reverse-location-runtime" || "$fixture" == "session-revocation-runtime" || "$fixture" == "booked-job-site-runtime" ]]; then
+              PUSH_PROVIDER=disabled EMAIL_PROVIDER=disabled timeout 120s node --test "$output"
+            else
+              timeout 120s node --test "$output"
+            fi
+            rm -f "$output"
+            trap - EXIT
+          done
+      - name: Verify shared Redis quotas, multi-process bursts and outage behavior
+        working-directory: api-server
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/athoo-redis-rate-test.cjs"
+          pnpm exec esbuild test/runtime/rate-limit-server.ts --bundle --platform=node --format=cjs --outfile="$output"
+          RATE_LIMIT_TEST_FIXTURE="$output" node --test test/runtime/rate-limit-http.mjs

@@ -103,8 +103,10 @@ test("web and local deployment blueprints use hardened defaults", () => {
 test("broad raw-user production routes and raw verification users are absent", () => {
   assert.equal(existsSync(new URL("../src/routes/production.ts", import.meta.url)), false);
   const email = readRepo("api-server/src/routes/email.ts");
-  assert.match(email, /returning\(\{/);
-  assert.match(email, /returning\(\{[\s\S]*emailVerified: usersTable\.emailVerified/);
+  const proof = readRepo("api-server/src/lib/emailAuth.ts");
+  assert.match(proof, /markCurrentEmailVerified[\s\S]*returning\(\{[\s\S]*emailVerified: usersTable\.emailVerified/);
+  assert.match(email, /user: \{ id, name, email, emailVerified, phone, role, updatedAt \}/);
+  assert.doesNotMatch(proof, /markCurrentEmailVerified[\s\S]*?return current;/);
   assert.doesNotMatch(email, /returning\(\)[\s\S]{0,120}user: updated/);
   const safe = readRepo("api-server/src/lib/admin.ts");
   assert.match(safe, /expoPushToken/);

@@ -1,6 +1,8 @@
+import { toSelfUser } from "../lib/selfUser";
 import { parsePlainText } from "../lib/contentSecurity";
 import { UPLOADED_IMAGE_TYPES } from "../lib/uploadContentPolicy";
-import { revokeAllUserSessions } from "../lib/session";
+import { revokeAllUserSessions, commitAccountPasswordChange, validNewAccountPassword } from "../lib/session";
+import { lockEmailClaim, postgresFailure } from "../lib/emailClaimLock";
 import { normalizeEmailAddress, queuePasswordChangedEmail, sendEmailChallenge, verifyEmailChallenge } from "../lib/emailAuth";
 import { queueEmail } from "../lib/emailDelivery";
 import { notifyUser } from "../lib/notifications";
@@ -14,7 +16,8 @@ import { normalizeStoredObjectPath } from "../lib/storageSecurity";
 import { isCleanOwnedUploadObjectPath } from "../lib/verifiedUploads";
 import { cleanupReplacedOwnedMedia } from "../lib/mediaLifecycle";
 import { recordUserEvent } from "../lib/userAudit";
-import { createAdminNotification } from "../lib/adminNotifications";
+import { createAdminNotification, persistAdminNotification, publishAdminNotification } from "../lib/adminNotifications";
+import { lockProviderApproval } from "../lib/providerApprovalLock";
 import {
   usersTable,
   accountDeletionRequestsTable,
@@ -245,7 +248,7 @@ router.get("/profile", async (req: AuthRequest, res) => {
   try {
     const user = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
     if (!user) return res.status(404).json({ error: "User not found" });
-    const { password, expoPushToken, adminFailedLoginCount, adminLockedUntil, adminTotpLastStep, ...safe } = user;
+    const safe = toSelfUser(user);
     return res.json({ user: safe });
   } catch (e) {
     logger.error({ err: e }, "account.profile.get error");
@@ -315,7 +318,7 @@ router.patch("/profile", async (req: AuthRequest, res) => {
       details: { fields: Object.keys(patch).filter((field) => field !== "updatedAt") },
       ip: req.ip ?? null,
     });
-    const { password, expoPushToken, adminFailedLoginCount, adminLockedUntil, adminTotpLastStep, ...safe } = updated;
+    const safe = toSelfUser(updated);
     return res.json({ user: safe });
   } catch (e) {
     logger.error({ err: e }, "account.profile error");
@@ -327,18 +330,21 @@ router.patch("/profile", async (req: AuthRequest, res) => {
 router.post("/password", async (req: AuthRequest, res) => {
   try {
     const { oldPassword, newPassword } = req.body ?? {};
-    if (!newPassword || String(newPassword).length < 8) {
-      return res.status(400).json({ error: "New password must be at least 8 characters" });
+    if (!validNewAccountPassword(newPassword)) {
+      return res.status(400).json({ error: "Password must be at least 8 characters and at most 72 UTF-8 bytes", code: "INVALID_PASSWORD" });
     }
     const user = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
     if (!user) return res.status(404).json({ error: "User not found" });
     if (user.password) {
-      const ok = await bcrypt.compare(String(oldPassword ?? ""), user.password);
-      if (!ok) return res.status(401).json({ error: "Old password is incorrect" });
+      if (typeof oldPassword !== "string" || oldPassword.length > 1024) return res.status(400).json({ error: "Current password is required" });
+      const ok = await bcrypt.compare(oldPassword, user.password);
+      if (!ok) return res.status(400).json({ error: "Old password is incorrect", code: "CURRENT_PASSWORD_INVALID" });
     }
-    const hashed = await bcrypt.hash(String(newPassword), 10);
-    await db.update(usersTable).set({ password: hashed, biometricEnabled: false, updatedAt: new Date() }).where(eq(usersTable.id, user.id));
-    await revokeAllUserSessions(user.id, "password_changed");
+    const hashed = await bcrypt.hash(newPassword, 10);
+    const changed = await commitAccountPasswordChange({
+      userId: user.id, sessionId: req.user!.sessionId!, expectedPassword: user.password ?? null, passwordHash: hashed,
+    });
+    if (!changed) return res.status(409).json({ error: "Your sign-in or password changed. Please sign in again before changing your password.", code: "PASSWORD_CHANGE_CONFLICT" });
     void queuePasswordChangedEmail(user, "changed").catch(() => undefined);
     void recordUserEvent({
       actorId: user.id,
@@ -555,11 +561,35 @@ router.post("/email/verify", async (req: AuthRequest, res) => {
     }
     const oldEmail = normalizeEmailAddress(user.email);
     try {
-      await db.update(usersTable).set({ email: normalizedEmail, emailVerified: true, updatedAt: new Date() })
-        .where(eq(usersTable.id, user.id));
-    } catch (error: any) {
-      if (String(error?.code || "") === "23505") {
+      const outcome = await db.transaction(async tx => {
+        await lockEmailClaim(tx, normalizedEmail);
+        // Recheck after proof and under the same lock that serializes public
+        // registration. A stale code cannot overwrite a concurrent change.
+        const [current] = await tx.select({
+          id: usersTable.id, email: usersTable.email, role: usersTable.role,
+          emailVerified: usersTable.emailVerified,
+        }).from(usersTable).where(eq(usersTable.id, user.id)).for("update");
+        if (!current || current.role !== user.role || normalizeEmailAddress(current.email) !== oldEmail
+          || current.emailVerified !== user.emailVerified) return "stale";
+        const claimed = await tx.query.usersTable.findFirst({
+          where: and(sql`lower(trim(${usersTable.email})) = ${normalizedEmail}`, ne(usersTable.id, user.id)),
+          columns: { id: true },
+        });
+        if (claimed) return "claimed";
+        await tx.update(usersTable).set({ email: normalizedEmail, emailVerified: true, updatedAt: new Date() })
+          .where(eq(usersTable.id, user.id));
+        return "updated";
+      });
+      if (outcome === "claimed") return res.status(409).json({ error: "Email address already in use", code: "EMAIL_IN_USE" });
+      if (outcome === "stale") return res.status(409).json({ error: "Your email details changed. Request a new verification code.", code: "EMAIL_CHANGE_CONFLICT" });
+    } catch (error: unknown) {
+      const { code, constraint } = postgresFailure(error);
+      if (code === "23505" && constraint === "users_verified_email_lower_uidx") {
         return res.status(409).json({ error: "Email address already verified on another account", code: "EMAIL_IN_USE" });
+      }
+      if (code === "55P03" || code === "40P01") {
+        res.setHeader("Retry-After", "3");
+        return res.status(503).json({ error: "Email change is temporarily busy. Request a new verification code and try again.", code: "EMAIL_CHANGE_BUSY" });
       }
       throw error;
     }
@@ -651,48 +681,55 @@ router.post("/phone/verify", async (req: AuthRequest, res) => {
 router.post("/services/request", async (req: AuthRequest, res) => {
   try {
     if (req.user!.role !== "provider") return res.status(403).json({ error: "Only providers can request new services" });
-    const provider = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
-    if (!provider || provider.verificationStatus !== "approved" || provider.isBlocked || provider.isDeactivated) {
-      return res.status(403).json({ error: "Only active, approved providers can request new services" });
-    }
-    const serviceCategoryId = String(req.body?.serviceCategoryId || "").trim();
-    const note = String(req.body?.note || "").trim();
-    const documents = Array.isArray(req.body?.documents) ? req.body.documents : [];
-    if (documents.length > 10) return res.status(400).json({ error: "A maximum of 10 supporting documents is allowed" });
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) return res.status(400).json({ error: "Invalid service request" });
+    const serviceCategoryId = parsePlainText(req.body.serviceCategoryId, { min: 1, max: 160 });
+    const note = parsePlainText(req.body.note ?? "", { max: 500, multiline: true });
+    const rawDocuments = req.body.documents ?? [];
+    if (!Array.isArray(rawDocuments) || rawDocuments.length > 10) return res.status(400).json({ error: "A maximum of 10 supporting documents is allowed" });
     if (!serviceCategoryId) return res.status(400).json({ error: "serviceCategoryId is required" });
-    if (note.length > 500) return res.status(400).json({ error: "Note must be 500 characters or fewer" });
-    const category = await db.query.serviceCategoriesTable.findFirst({ where: eq(serviceCategoriesTable.id, serviceCategoryId) });
-    if (!category || category.isActive === false) return res.status(404).json({ error: "Active service category not found" });
-    if ((provider.services || []).includes(category.slug)) return res.status(409).json({ error: "Service is already approved on your profile" });
-    const pending = await db.query.serviceAddRequestsTable.findFirst({
-      where: and(
-        eq(serviceAddRequestsTable.providerId, provider.id),
-        eq(serviceAddRequestsTable.serviceCategoryId, category.id),
-        eq(serviceAddRequestsTable.status, "pending"),
-      ),
-    });
-    if (pending) return res.status(409).json({ error: "A request for this service is already pending", request: pending });
-    for (const document of documents) {
-      const url = normalizeStoredObjectPath(document?.url);
+    if (note === null) return res.status(400).json({ error: "Note must be 500 characters or fewer" });
+    const documents: { type: string; url: string; label?: string }[] = [];
+    for (const document of rawDocuments) {
+      if (!document || typeof document !== "object" || Array.isArray(document)) return res.status(400).json({ error: "Invalid supporting document" });
+      const type = parsePlainText(document.type, { min: 1, max: 120 });
+      const label = parsePlainText(document.label ?? "", { max: 160 });
+      if (!type || label === null || typeof document.url !== "string" || document.url.length > 2048) return res.status(400).json({ error: "Invalid supporting document" });
+      const url = normalizeStoredObjectPath(document.url);
       // Replaces isOwnedUploadObjectPath(url, req.user!.userId, ["private"]) with owner + clean-scan enforcement.
       if (!(await isCleanOwnedUploadObjectPath(url, req.user!.userId, ["private"]))) {
         return res.status(400).json({ error: "Service-request documents must be uploaded through your private Athoo storage and pass security scanning before use" });
       }
-      document.url = url;
+      documents.push({ type, url, ...(label ? { label } : {}) });
     }
-    const newId = id();
-    await db.insert(serviceAddRequestsTable).values({
-      id: newId, providerId: provider.id, serviceCategoryId: category.id,
-      serviceName: category.name, documents, note: note || null, status: "pending",
+    const result = await db.transaction(async (tx) => {
+      const provider = await lockProviderApproval(tx, req.user!.userId);
+      if (!provider || provider.verificationStatus !== "approved" || provider.isBlocked || provider.isDeactivated || (provider.accountStatus ?? "active") !== "active") {
+        return { status: 403, body: { error: "Only active, approved providers can request new services" } } as const;
+      }
+      const category = await tx.query.serviceCategoriesTable.findFirst({ where: eq(serviceCategoriesTable.id, serviceCategoryId) });
+      if (!category || category.isActive === false) return { status: 404, body: { error: "Active service category not found" } } as const;
+      if ((provider.services || []).includes(category.slug)) return { status: 409, body: { error: "Service is already approved on your profile" } } as const;
+      const pending = await tx.query.serviceAddRequestsTable.findFirst({
+        where: and(eq(serviceAddRequestsTable.providerId, provider.id), eq(serviceAddRequestsTable.serviceCategoryId, category.id), eq(serviceAddRequestsTable.status, "pending")),
+      });
+      if (pending) return { status: 409, body: { error: "A request for this service is already pending", request: pending } } as const;
+      const newId = id();
+      await tx.insert(serviceAddRequestsTable).values({
+        id: newId, providerId: provider.id, serviceCategoryId: category.id,
+        serviceName: category.name, documents, note: note || null, status: "pending",
+      });
+      const notification = await persistAdminNotification(tx, {
+        title: "New service add request",
+        message: `${provider.name} requested to add "${category.name}"`,
+        type: "service_request",
+        link: `/admin/requests?tab=services&status=pending&focus=${newId}`,
+      });
+      return { status: 201, body: { requestId: newId }, notification } as const;
     });
-    await createAdminNotification({
-      title: "New service add request",
-      message: `${provider.name} requested to add "${category.name}"`,
-      type: "service_request",
-      link: `/admin/requests?tab=services&status=pending&focus=${newId}`,
-    });
-    return res.status(201).json({ requestId: newId });
+    if ("notification" in result) publishAdminNotification(result.notification);
+    return res.status(result.status).json(result.body);
   } catch (e) {
+    if (["55P03", "40P01"].includes(postgresFailure(e).code)) return res.status(503).set("Retry-After", "2").json({ error: "Service requests are busy. Please try again.", code: "APPROVAL_BUSY" });
     logger.error({ err: e }, "account.service-request error");
     return res.status(500).json({ error: "Failed to submit request" });
   }
@@ -740,28 +777,29 @@ adminRouter.post("/service-requests/:id/approve", requirePermission("providers.w
     const reqRow = await db.query.serviceAddRequestsTable.findFirst({ where: eq(serviceAddRequestsTable.id, req.params.id) });
     if (!reqRow) return res.status(404).json({ error: "Request not found" });
     if (reqRow.status !== "pending") return res.status(409).json({ error: "Request has already been reviewed" });
-    const provider = await db.query.usersTable.findFirst({ where: eq(usersTable.id, reqRow.providerId) });
-    if (!provider) return res.status(404).json({ error: "Provider not found" });
-    const category = reqRow.serviceCategoryId
-      ? await db.query.serviceCategoriesTable.findFirst({ where: eq(serviceCategoriesTable.id, reqRow.serviceCategoryId) })
-      : null;
-    if (!category || category.isActive === false) return res.status(409).json({ error: "Service category is no longer active" });
     const admin = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
-    const services = Array.from(new Set([...(provider.services || []), category.slug]));
     const approved = await db.transaction(async (tx) => {
+      const provider = await lockProviderApproval(tx, reqRow.providerId);
+      if (!provider) return { ok: false, error: "Provider not found", status: 404 } as const;
+      const category = reqRow.serviceCategoryId
+        ? await tx.query.serviceCategoriesTable.findFirst({ where: eq(serviceCategoriesTable.id, reqRow.serviceCategoryId) })
+        : null;
+      if (!category || category.isActive === false) return { ok: false, error: "Service category is no longer active", status: 409 } as const;
       const [changed] = await tx.update(serviceAddRequestsTable).set({
         status: "approved", reviewedBy: req.user!.userId, reviewedAt: new Date(), updatedAt: new Date(),
       }).where(and(eq(serviceAddRequestsTable.id, reqRow.id), eq(serviceAddRequestsTable.status, "pending"))).returning();
-      if (!changed) return null;
+      if (!changed) return { ok: false, error: "Request was processed by another action", status: 409 } as const;
+      const services = Array.from(new Set([...(provider.services || []), category.slug]));
       await tx.update(usersTable).set({ services, updatedAt: new Date() }).where(eq(usersTable.id, provider.id));
       await tx.insert(auditLogTable).values({
         id: id(), adminId: req.user!.userId, adminName: admin?.name || "Admin", adminRole: admin?.adminRole || null,
         action: "provider_service.approved", target: "service_add_request", targetId: reqRow.id,
         details: { providerId: provider.id, categoryId: category.id, categorySlug: category.slug }, ip: req.ip || null,
       });
-      return changed;
+      return { ok: true, provider, category, services } as const;
     });
-    if (!approved) return res.status(409).json({ error: "Request was processed by another action" });
+    if (!approved.ok) return res.status(approved.status).json({ error: approved.error });
+    const { provider, category, services } = approved;
     const profileUpdatePayload = {
       resource: "providers",
       action: "service_approved",
@@ -780,6 +818,7 @@ adminRouter.post("/service-requests/:id/approve", requirePermission("providers.w
     }).catch(() => undefined);
     return res.json({ success: true });
   } catch (e) {
+    if (["55P03", "40P01"].includes(postgresFailure(e).code)) return res.status(503).set("Retry-After", "2").json({ error: "Service requests are busy. Please try again.", code: "APPROVAL_BUSY" });
     logger.error({ err: e }, "account.service-approve error");
     return res.status(500).json({ error: "Failed to approve" });
   }
@@ -787,9 +826,9 @@ adminRouter.post("/service-requests/:id/approve", requirePermission("providers.w
 
 adminRouter.post("/service-requests/:id/reject", requirePermission("providers.write"), async (req: AuthRequest, res) => {
   try {
-    const reason = String(req.body?.reason ?? "").trim();
+    const reason = parsePlainText(req.body?.reason ?? "", { max: 500, multiline: true });
+    if (reason === null) return res.status(400).json({ error: "Reason must be 500 characters or fewer" });
     if (reason.length < 3) return res.status(400).json({ error: "A rejection reason is required" });
-    if (reason.length > 500) return res.status(400).json({ error: "Reason must be 500 characters or fewer" });
     const reqRow = await db.query.serviceAddRequestsTable.findFirst({ where: eq(serviceAddRequestsTable.id, req.params.id) });
     if (!reqRow) return res.status(404).json({ error: "Request not found" });
     if (reqRow.status !== "pending") return res.status(409).json({ error: "Request has already been reviewed" });

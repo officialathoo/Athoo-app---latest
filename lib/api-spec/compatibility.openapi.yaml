@@ -1,0 +1,115 @@
+openapi: 3.1.0
+info:
+  title: Athoo API compatibility discovery
+  version: 1.0.0
+  description: |
+    Additive public v1 discovery contract. Existing /api clients remain supported.
+    The other explicitly supported v1 reads are listed in the discovery response.
+    Do not treat the version metadata as authentication, authorization, or proof
+    of an installed update. No version-based blocking is enabled.
+servers:
+  - url: /api/v1
+  - url: /api
+paths:
+  /compatibility:
+    get:
+      operationId: getCompatibility
+      summary: Discover available API paths and native release guidance
+      security: []
+      description: |
+        Supply neither platform nor version to discover platform policies; supply
+        both to evaluate a native release. Duplicate, unknown, or malformed
+        parameters return 400. Status is advisory, including below_minimum.
+      parameters:
+        - in: query
+          name: platform
+          schema:
+            type: string
+            enum: [android, ios]
+        - in: query
+          name: version
+          schema:
+            $ref: '#/components/schemas/NativeVersion'
+      responses:
+        '200':
+          description: Compatibility discovery, not cached
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+            X-Athoo-API-Version:
+              description: Present for the versioned alias
+              schema: { type: string, const: '1' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Compatibility'
+        '400':
+          description: Invalid platform or version
+        '403':
+          description: Origin not allowed
+        '426':
+          description: HTTPS required
+        '429':
+          description: Rate limited, shared with legacy API
+        '503':
+          description: Admission service temporarily unavailable; retry without blocking clients
+components:
+  schemas:
+    NativeVersion:
+      type: string
+      pattern: '^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$'
+    Policy:
+      type: object
+      required: [minimumSupportedVersion, recommendedVersion]
+      additionalProperties: false
+      properties:
+        minimumSupportedVersion:
+          oneOf:
+            - $ref: '#/components/schemas/NativeVersion'
+            - type: 'null'
+        recommendedVersion:
+          oneOf:
+            - $ref: '#/components/schemas/NativeVersion'
+            - type: 'null'
+    Compatibility:
+      type: object
+      required: [schemaVersion, api, enforcement, policies, client]
+      additionalProperties: false
+      properties:
+        schemaVersion: { type: integer, const: 1 }
+        api:
+          type: object
+          required: [legacyBase, legacySupported, version, versionedBase, publicReadPaths]
+          additionalProperties: false
+          properties:
+            legacyBase: { type: string, const: /api }
+            legacySupported: { type: boolean, const: true }
+            version: { type: integer, const: 1 }
+            versionedBase: { type: string, const: /api/v1 }
+            publicReadPaths:
+              type: array
+              uniqueItems: true
+              items: { type: string }
+        enforcement: { type: string, const: advisory }
+        policies:
+          type: object
+          required: [android, ios]
+          additionalProperties: false
+          properties:
+            android: { $ref: '#/components/schemas/Policy' }
+            ios: { $ref: '#/components/schemas/Policy' }
+        client:
+          type: object
+          required: [platform, version, status]
+          additionalProperties: false
+          properties:
+            platform:
+              type: [string, 'null']
+              enum: [android, ios, null]
+            version:
+              oneOf:
+                - $ref: '#/components/schemas/NativeVersion'
+                - type: 'null'
+            status:
+              type: string
+              enum: [unknown, not_configured, below_minimum, update_recommended, supported]

@@ -5,6 +5,7 @@ import { db } from "@workspace/db";
 import { appSettingsTable, usersTable, type User } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
 import { isInProcessCacheEnabled } from "./infrastructureConfiguration";
+import { createPublicReadCache } from "./publicReadCache";
 
 const SETTINGS_KEY = "platform";
 
@@ -12,11 +13,11 @@ const SETTINGS_KEY = "platform";
 // getPlatformSettings is called on every booking, broadcast, and dashboard
 // request. Without a cache, each request hits the DB unnecessarily.
 // Cache is busted immediately when savePlatformSettings() is called.
-let _settingsCache: { value: PlatformSettings; fetchedAt: number } | null = null;
-const SETTINGS_CACHE_TTL_MS = 60_000; // 60 seconds
+const SETTINGS_CACHE_TTL_MS = 60_000; // Cache-aside with jitter and one in-flight read.
+const platformSettingsCache = createPublicReadCache(() => loadPlatformSettings(db), SETTINGS_CACHE_TTL_MS);
 
 export function bustSettingsCache(): void {
-  _settingsCache = null;
+  platformSettingsCache.invalidate();
 }
 
 export type PlatformSettings = {
@@ -140,11 +141,14 @@ export async function getPlatformSettings({ fresh = false, reader = db }: {
   fresh?: boolean;
   reader?: Pick<typeof db, "query">;
 } = {}): Promise<PlatformSettings> {
-  // Return cached value if fresh
-  if (!fresh && isInProcessCacheEnabled() && _settingsCache && Date.now() - _settingsCache.fetchedAt < SETTINGS_CACHE_TTL_MS) {
-    return _settingsCache.value;
-  }
+  // Transactions and fresh financial-policy reads must NEVER take or populate
+  // the process-global cache. A transaction may roll back or see a different
+  // snapshot, and an older in-flight read must not overwrite a saved setting.
+  if (fresh || reader !== db) return loadPlatformSettings(reader);
+  return (await platformSettingsCache.read(isInProcessCacheEnabled())).value;
+}
 
+async function loadPlatformSettings(reader: Pick<typeof db, "query">): Promise<PlatformSettings> {
   const row = await reader.query.appSettingsTable.findFirst({
     where: eq(appSettingsTable.key, SETTINGS_KEY),
   });
@@ -155,9 +159,6 @@ export async function getPlatformSettings({ fresh = false, reader = db }: {
       value: DEFAULT_PLATFORM_SETTINGS,
       updatedAt: new Date(),
     }).onConflictDoNothing();
-    if (isInProcessCacheEnabled()) {
-      _settingsCache = { value: DEFAULT_PLATFORM_SETTINGS, fetchedAt: Date.now() };
-    }
     return DEFAULT_PLATFORM_SETTINGS;
   }
 
@@ -236,9 +237,6 @@ export async function getPlatformSettings({ fresh = false, reader = db }: {
     if (computed.broadcastExpandAfterMinutes >= computed.broadcastTTLMinutes) {
       computed.broadcastExpandAfterMinutes = DEFAULT_PLATFORM_SETTINGS.broadcastExpandAfterMinutes;
     }
-  }
-  if (isInProcessCacheEnabled()) {
-    _settingsCache = { value: computed, fetchedAt: Date.now() };
   }
   return computed;
 }
@@ -416,10 +414,8 @@ export async function savePlatformSettings(input: Partial<PlatformSettings>): Pr
     set: { value: next, updatedAt: new Date() },
   });
 
-  // Immediately populate the selected in-process cache when enabled.
-  _settingsCache = isInProcessCacheEnabled()
-    ? { value: next, fetchedAt: Date.now() }
-    : null;
+  // Invalidate only after the write commits; older reads cannot repopulate it.
+  bustSettingsCache();
   return next;
 }
 

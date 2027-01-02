@@ -5,6 +5,7 @@
  * resolved through the map provider registry and deployment configuration.
  */
 
+import { discardUpstreamBody, readBoundedUpstreamBody, upstreamResponseBudget, UpstreamBodyLimitError } from "../lib/outboundHttp.ts";
 import { Router, type Response } from "express";
 import { db } from "@workspace/db";
 import { usersTable } from "@workspace/db/schema";
@@ -17,9 +18,11 @@ import {
   buildMapTileUpstreamCandidates,
   getMapConfigurationStatus,
   getMapProviderConfiguration,
+  operationCacheable,
 } from "../lib/mapConfiguration";
 import { getMapOperationProvider } from "../maps/providerRegistry.ts";
-import type { DirectionsResult, GeoResult } from "../maps/types.ts";
+import type { DirectionsResult, GeoResult, GeoReverseAddress, GeoLandmark } from "../maps/types.ts";
+import { createReverseFlight, readReverseAddress } from "../maps/reverseAddress.ts";
 import { fetchWithTimeout, haversineKm, validCoordinate } from "../maps/utils.ts";
 
 const router = Router();
@@ -34,7 +37,7 @@ const MAP_TILE_CDN_CACHE_SECONDS = Math.max(
   MAP_TILE_BROWSER_CACHE_SECONDS,
   Number(process.env.MAP_TILE_CDN_CACHE_SECONDS || 604_800),
 );
-const MAP_TILE_MAX_BYTES = Math.max(64 * 1024, Number(process.env.MAP_TILE_MAX_BYTES || 2 * 1024 * 1024));
+const MAP_TILE_MAX_BYTES = upstreamResponseBudget(process.env.MAP_TILE_MAX_BYTES, 2 * 1024 * 1024);
 const configuredMapTileMaxZoom = Number(process.env.MAP_TILE_MAX_ZOOM || 20);
 const MAP_TILE_MAX_ZOOM = Number.isFinite(configuredMapTileMaxZoom)
   ? Math.max(1, Math.min(22, Math.trunc(configuredMapTileMaxZoom)))
@@ -136,6 +139,7 @@ function rankSearchResults(
   results: GeoResult[],
   bias: { lat: number; lng: number } | undefined,
   primaryProvider: string,
+  query: string,
 ): GeoResult[] {
   return results
     .map((result) => {
@@ -148,6 +152,17 @@ function rankSearchResults(
       };
     })
     .sort((a, b) => {
+      const nameMatch = (result: GeoResult) => {
+        const words = (text: string) => text.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+        const name = words(result.primary), normalizedQuery = words(query);
+        if (!name || !normalizedQuery) return 0;
+        if (name === normalizedQuery) return 3;
+        if (name.startsWith(normalizedQuery + " ")) return 2;
+        if (normalizedQuery.startsWith(name + " ") && name.length >= 4 && name.split(" ").length >= 2) return 1;
+        return 0;
+      };
+      const relevanceDifference = nameMatch(b) - nameMatch(a);
+      if (relevanceDifference) return relevanceDifference;
       const precisionDifference = precisionRank(a.precision) - precisionRank(b.precision);
       if (precisionDifference !== 0) return precisionDifference;
       if (a.distanceKm != null && b.distanceKm != null && a.distanceKm !== b.distanceKm) return a.distanceKm - b.distanceKm;
@@ -216,16 +231,21 @@ router.get("/tiles/:z/:x/:y.png", async (req, res) => {
       const contentType = String(upstream.headers.get("content-type") || "").toLowerCase();
       if (!upstream.ok || !contentType.startsWith("image/")) {
         failures.push({ candidateId: candidate.id, status: upstream.status, contentType, reason: "upstream rejected tile" });
+        await discardUpstreamBody(upstream);
         continue;
       }
 
-      const body = Buffer.from(await upstream.arrayBuffer());
-      if (!body.length) {
-        failures.push({ candidateId: candidate.id, status: upstream.status, contentType, reason: "empty tile" });
+      let body: Buffer;
+      try {
+        const bytes = await readBoundedUpstreamBody(upstream, MAP_TILE_MAX_BYTES);
+        body = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      } catch (error) {
+        failures.push({ candidateId: candidate.id, status: upstream.status, contentType,
+          reason: error instanceof UpstreamBodyLimitError ? "tile exceeded size limit" : "tile response interrupted" });
         continue;
       }
-      if (body.length > MAP_TILE_MAX_BYTES) {
-        failures.push({ candidateId: candidate.id, status: upstream.status, contentType, reason: "tile exceeded size limit" });
+      if (!body.length) {
+        failures.push({ candidateId: candidate.id, status: upstream.status, contentType, reason: "empty tile" });
         continue;
       }
 
@@ -283,7 +303,7 @@ router.get("/tiles/:z/:x/:y.png", async (req, res) => {
 });
 
 router.get("/search", requireAuth, async (req: AuthRequest, res: Response) => {
-  const query = String(req.query.q || "").replace(/\s+/g, " ").trim();
+  const query = typeof req.query.q === "string" ? req.query.q.replace(/\s+/g, " ").trim() : "";
   const biasLat = Number(req.query.lat);
   const biasLng = Number(req.query.lng);
   const bias = validCoordinate(biasLat, biasLng) ? { lat: biasLat, lng: biasLng } : undefined;
@@ -299,8 +319,8 @@ router.get("/search", requireAuth, async (req: AuthRequest, res: Response) => {
   const config = getMapProviderConfiguration(runtimeOverrides);
   const status = getMapConfigurationStatus(runtimeOverrides);
   const cacheable = status.searchCacheable;
-  const biasKey = bias ? `${bias.lat.toFixed(2)},${bias.lng.toFixed(2)}` : "pk";
-  const cacheKey = `search:${config.searchProvider}:${query.toLowerCase()}:${biasKey}:${limit}`;
+  const biasKey = bias ? `${bias.lat.toFixed(3)},${bias.lng.toFixed(3)}` : "pk";
+  const cacheKey = `search:v2:${config.searchProvider}:${config.fallbackEnabled ? config.searchFallbackProvider : "disabled"}:${query.toLowerCase()}:${biasKey}:${limit}`;
   const cached = cacheable ? getCached<GeoResult[]>(cacheKey) : null;
   if (cached) {
     res.json({ results: cached, source: `${config.searchProvider}-cache`, cacheable: true });
@@ -309,27 +329,41 @@ router.get("/search", requireAuth, async (req: AuthRequest, res: Response) => {
 
   try {
     const primary = getMapOperationProvider(config.searchProvider);
-    const primaryResults = primary?.search ? await primary.search({ query, limit, bias }) : [];
+    let degraded = false;
+    const safelySearch = async (provider: ReturnType<typeof getMapOperationProvider>, requested: number) => {
+      try { return provider?.search ? await provider.search({ query, limit: requested, bias }) : []; }
+      catch { degraded = true; return []; }
+    };
+    const primaryResults = await safelySearch(primary, limit);
     let fallbackResults: GeoResult[] = [];
     if (config.fallbackEnabled && primaryResults.length < Math.min(4, limit)) {
       const fallback = getMapOperationProvider(config.searchFallbackProvider);
       if (fallback?.search && config.searchFallbackProvider !== config.searchProvider) {
-        fallbackResults = await fallback.search({ query, limit: Math.min(8, limit), bias });
+        fallbackResults = await safelySearch(fallback, Math.min(8, limit));
       }
     }
-    const results = rankSearchResults(mergeResults(primaryResults, fallbackResults), bias, config.searchProvider).slice(0, limit);
-    if (cacheable) setCached(cacheKey, results, 5 * 60 * 1000);
-    res.json({ results, source: results.length ? config.searchProvider : "unavailable", cacheable });
+    const results = rankSearchResults(mergeResults(primaryResults, fallbackResults), bias, config.searchProvider, query).slice(0, limit);
+    // Do not cache a provider outage, empty result, or data from a
+    // fallback whose cache policy differs from the primary provider.
+    const canCache = cacheable && !degraded && results.length > 0 &&
+      results.every(item => item.source === config.searchProvider || (config.fallbackEnabled && item.source === config.searchFallbackProvider && operationCacheable(config.searchFallbackProvider, config)));
+    if (canCache) setCached(cacheKey, results, 5 * 60 * 1000);
+    res.json({ results, source: results[0]?.source || "unavailable", cacheable: canCache });
   } catch (error) {
     logger.warn({ err: error, provider: config.searchProvider, operation: "search" }, "geo search upstream unavailable");
     res.json({ results: [], source: "unavailable", cacheable: false });
   }
 });
 
+type ReverseResponse = { address: string; source: string; cacheable: boolean; details?: GeoReverseAddress; nearbyLandmark?: GeoLandmark };
+const reverseFlight = createReverseFlight<ReverseResponse>();
+
 router.get("/reverse", requireAuth, async (req: AuthRequest, res: Response) => {
-  const lat = Number(req.query.lat);
-  const lng = Number(req.query.lng);
-  if (!validCoordinate(lat, lng)) {
+  // Empty, repeated or non-numeric values must not coerce to a valid pin.
+  const rawLat = req.query.lat, rawLng = req.query.lng;
+  const lat = Number(rawLat), lng = Number(rawLng);
+  const numeric = (value: unknown) => typeof value === "string" && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim());
+  if (!numeric(rawLat) || !numeric(rawLng) || !validCoordinate(lat, lng)) {
     res.status(400).json({ error: "Invalid coordinates" });
     return;
   }
@@ -337,33 +371,48 @@ router.get("/reverse", requireAuth, async (req: AuthRequest, res: Response) => {
   const runtimeOverrides = await getRuntimeMapOverrides();
   const config = getMapProviderConfiguration(runtimeOverrides);
   const status = getMapConfigurationStatus(runtimeOverrides);
-  const cacheable = status.reverseCacheable;
-  const cacheKey = `reverse:${config.reverseProvider}:${lat.toFixed(5)},${lng.toFixed(5)}`;
-  const cached = cacheable ? getCached<{ address: string; source: string }>(cacheKey) : null;
+  const includeLandmark = req.query.landmark === "1";
+  const fallbackId = config.fallbackEnabled ? config.reverseFallbackProvider : "disabled";
+  const cacheKey = `reverse:v3:${config.reverseProvider}:${fallbackId}:${lat.toFixed(5)},${lng.toFixed(5)}:${includeLandmark ? "landmark" : "address"}`;
+  const cached = status.reverseCacheable ? getCached<ReverseResponse>(cacheKey) : null;
   if (cached) {
     res.json({ ...cached, source: `${cached.source}-cache`, cacheable: true });
     return;
   }
 
+  const coordinateResult = (): ReverseResponse => ({address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, source: "coords", cacheable: false});
   try {
-    let source = config.reverseProvider;
-    const primary = getMapOperationProvider(config.reverseProvider);
-    let address = primary?.reverse ? await primary.reverse({ lat, lng }) : null;
-    if (!address && config.fallbackEnabled && config.reverseFallbackProvider !== config.reverseProvider) {
-      const fallback = getMapOperationProvider(config.reverseFallbackProvider);
-      if (fallback?.reverse) {
-        address = await fallback.reverse({ lat, lng });
-        if (address) source = config.reverseFallbackProvider;
+    const flight = reverseFlight.run(cacheKey, async () => {
+      let source = config.reverseProvider;
+      const primary = getMapOperationProvider(source);
+      const landmarkPromise = includeLandmark && primary?.nearbyLandmark
+        ? primary.nearbyLandmark({ lat, lng }).catch(() => null)
+        : Promise.resolve(null);
+      let details = await readReverseAddress(primary, { lat, lng, timeoutMs: 3500 });
+      if (!details && config.fallbackEnabled && config.reverseFallbackProvider !== source) {
+        details = await readReverseAddress(getMapOperationProvider(config.reverseFallbackProvider), { lat, lng, timeoutMs: 2000 });
+        if (details) source = config.reverseFallbackProvider;
       }
+      const nearbyLandmark = await landmarkPromise;
+      if (!details) return coordinateResult();
+      // Respect the ACTUAL selected provider's caching contract even after fallback.
+      const cacheable = operationCacheable(source, config) &&
+        (!nearbyLandmark || operationCacheable(config.reverseProvider, config));
+      const result: ReverseResponse = { address: details.address, details, source, cacheable, ...(nearbyLandmark ? { nearbyLandmark } : {}) };
+      if (cacheable) {
+        const ttl = includeLandmark ? 5 * 60_000 : 24 * 60 * 60_000;
+        setCached(cacheKey, result, Math.round(ttl * (0.9 + Math.random() * 0.2)));
+      }
+      return result;
+    });
+    if (!flight) {
+      res.status(503).set("Retry-After", "2").json({error:"Address lookup is busy; your GPS pin is unchanged.",code:"GEO_REVERSE_BUSY"});
+      return;
     }
-    const result = address && address.length > 4
-      ? { address, source, cacheable }
-      : { address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, source: "coords", cacheable: true };
-    if (result.cacheable) setCached(cacheKey, result, result.source === "coords" ? 60_000 : 24 * 60 * 60 * 1000);
-    res.json(result);
+    res.json(await flight);
   } catch (error) {
     logger.warn({ err: error, provider: config.reverseProvider, operation: "reverse" }, "geo reverse upstream unavailable");
-    res.json({ address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, source: "coords", cacheable: true });
+    res.json(coordinateResult());
   }
 });
 

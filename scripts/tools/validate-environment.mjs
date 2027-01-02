@@ -2,8 +2,16 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
-const useProcessEnvironment = process.argv[2] === "--process";
-const envPath = useProcessEnvironment ? "process.env" : path.resolve(process.argv[2] || ".env");
+// pnpm may retain a leading argument separator; accept the separator, not a
+// fictitious file named "--". Reject ambiguous modes rather than guessing.
+const args = process.argv.slice(2);
+if (args[0] === "--") args.shift();
+if (args.length > 1 || (args[0]?.startsWith("-") && args[0] !== "--process")) {
+  console.error("Usage: validate-environment.mjs [--process | environment-file]");
+  process.exit(1);
+}
+const useProcessEnvironment = args[0] === "--process";
+const envPath = useProcessEnvironment ? "process.env" : path.resolve(args[0] || ".env");
 const values = new Map();
 const duplicates = new Set();
 if (useProcessEnvironment) {
@@ -16,7 +24,7 @@ if (useProcessEnvironment) {
     const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
     const match = line.match(/^([A-Z][A-Z0-9_]*)=(.*)$/);
-    if (!match) throw new Error(`Invalid environment line ${index + 1}: ${raw}`);
+    if (!match) throw new Error(`Invalid environment line ${index + 1}: expected KEY=VALUE`);
     if (values.has(match[1])) duplicates.add(match[1]);
     values.set(match[1], match[2].trim().replace(/^['"]|['"]$/g, ""));
   }
@@ -111,7 +119,14 @@ const uploadScannerTemporaryBypass = uploadScannerTemporaryBypassRaw === "true";
 const uploadScannerUrl = values.get("UPLOAD_SCANNER_URL") || "";
 const uploadScannerToken = values.get("UPLOAD_SCANNER_TOKEN") || "";
 
-if (uploadScannerTemporaryBypass) {
+const uploadPauseRaw = (values.get("UPLOADS_TEMPORARILY_PAUSED") || "false").trim().toLowerCase();
+if (!new Set(["true", "false"]).has(uploadPauseRaw)) errors.push("UPLOADS_TEMPORARILY_PAUSED must be true or false");
+const uploadsPaused = uploadPauseRaw === "true";
+if (uploadsPaused && uploadScannerTemporaryBypass) errors.push("UPLOADS_TEMPORARILY_PAUSED cannot be combined with UPLOAD_SCANNER_TEMPORARY_BYPASS");
+
+if (uploadsPaused) {
+  warnings.push("UPLOADS_TEMPORARILY_PAUSED=true: new files cannot be issued or promoted; full scanner certification remains blocked");
+} else if (uploadScannerTemporaryBypass) {
   warnings.push(
     "UPLOAD_SCANNER_TEMPORARY_BYPASS=true: external malware scanning is temporarily disabled; production certification remains blocked",
   );
@@ -141,10 +156,25 @@ if (!new Set(["memory", "disabled"]).has(cacheProvider)) {
   errors.push("CACHE_PROVIDER must be memory or disabled; redis remains reserved until the shared adapter migration is complete");
 }
 if (cacheProvider === "memory") warnings.push("CACHE_PROVIDER=memory is certified for one API instance only");
+const categoryCacheProvider = values.get("PUBLIC_CATEGORY_CACHE_PROVIDER") || "inherit";
+if (!["inherit", "redis"].includes(categoryCacheProvider)) errors.push("PUBLIC_CATEGORY_CACHE_PROVIDER must be inherit or redis");
+if (categoryCacheProvider === "redis") {
+  try {
+    const url = new URL(values.get("PUBLIC_CATEGORY_REDIS_URL") || "");
+    if (url.protocol !== "rediss:" || !url.hostname) throw new Error("TLS required");
+  } catch { errors.push("PUBLIC_CATEGORY_REDIS_URL must use rediss://"); }
+  const key = values.get("PUBLIC_CATEGORY_REDIS_HMAC_KEY") || "";
+  if (Buffer.byteLength(key) < 32 || /CHANGE_ME|REPLACE_WITH|example|password/i.test(key)) {
+    errors.push("PUBLIC_CATEGORY_REDIS_HMAC_KEY must be a dedicated non-placeholder secret of at least 32 bytes");
+  }
+  if (!/^[a-z0-9_-]{1,48}$/.test((values.get("DEPLOYMENT_ENVIRONMENT") || values.get("NODE_ENV") || "").toLowerCase())) {
+    errors.push("Public Redis cache requires a valid deployment environment namespace");
+  }
+}
 const rateLimitStore = values.get("RATE_LIMIT_STORE") || "memory";
 if (rateLimitStore !== "memory" && rateLimitStore !== "redis") errors.push("RATE_LIMIT_STORE must be memory or redis");
 const globalLimitAlgorithm = values.get("RATE_LIMIT_GLOBAL_ALGORITHM") || "fixed-window";
-if (!["fixed-window", "token-bucket"].includes(globalLimitAlgorithm) || (globalLimitAlgorithm === "token-bucket" && rateLimitStore !== "redis")) errors.push("RATE_LIMIT_GLOBAL_ALGORITHM=token-bucket requires RATE_LIMIT_STORE=redis");
+if (!["fixed-window", "token-bucket"].includes(globalLimitAlgorithm)) errors.push("RATE_LIMIT_GLOBAL_ALGORITHM must be fixed-window or token-bucket");
 for (const key of ["RATE_LIMIT_PUBLIC_FALLBACK", "RATE_LIMIT_REDIS_REQUIRE_TLS", "JWT_ACCESS_ACCEPT_HS256"]) {
   if (values.get(key) && !["true", "false"].includes(values.get(key))) errors.push(`${key} must be true or false`);
 }
@@ -243,15 +273,19 @@ validateBoundedInteger("MAX_JSON_DEPTH", 12, 4, 32);
 validateBoundedInteger("MAX_STRING_FIELD_LENGTH", 1200000, 10000, 5000000);
 validateBoundedInteger("GLOBAL_RATE_LIMIT_WINDOW_MS", 60000, 1000, 3600000);
 validateBoundedInteger("GLOBAL_RATE_LIMIT_MAX", 600, 10, 10000);
+validateBoundedInteger("RATE_LIMIT_LOCAL_MAX_KEYS", 10000, 1000, 50000);
+validateBoundedInteger("AUTH_ADMISSION_RATE_LIMIT_MAX", 120, 20, 10000);
 validateBoundedInteger("UPLOAD_URL_RATE_LIMIT_MAX", 120, 1, 2000);
 validateBoundedInteger("SLOW_REQUEST_MS", 1000, 100, 60000);
 validateBoundedInteger("DB_POOL_MAX", 20, 1, 100);
 validateBoundedInteger("DB_POOL_IDLE_MS", 30000, 1000, 600000);
 validateBoundedInteger("DB_POOL_CONNECT_TIMEOUT_MS", 10000, 1000, 120000);
+validateBoundedInteger("DB_STATEMENT_TIMEOUT_MS", 0, 0, 120000);
 validateBoundedInteger("MAX_UPLOAD_BYTES", 209715200, 1048576, 524288000);
 validateBoundedInteger("SIGNED_UPLOAD_TTL_SECONDS", 900, 60, 3600);
 validateBoundedInteger("SIGNED_READ_TTL_SECONDS", 900, 60, 3600);
 validateBoundedInteger("QUEUE_POLL_MS", 1000, 250, 60000);
+validateBoundedInteger("QUEUE_STATS_REFRESH_MS", 5000, 1000, 60000);
 validateBoundedInteger("QUEUE_CONCURRENCY", 4, 1, 20);
 validateBoundedInteger("QUEUE_STALE_LOCK_MINUTES", 15, 1, 120);
 validateBoundedInteger("QUEUE_COMPLETED_RETENTION_DAYS", 14, 1, 365);
@@ -454,6 +488,9 @@ for (const key of ["PUSH_HTTP_HEADERS_JSON", "PUSH_HTTP_MESSAGE_TEMPLATE_JSON", 
   const raw = values.get(key);
   if (raw) { try { JSON.parse(raw); } catch { errors.push(`${key} must contain valid JSON`); } }
 }
+validateBoundedInteger("MAP_JSON_MAX_BYTES", 8388608, 65536, 16777216);
+validateBoundedInteger("PROVIDER_JSON_MAX_BYTES", 2097152, 65536, 16777216);
+validateBoundedInteger("MAP_TILE_MAX_BYTES", 2097152, 65536, 16777216);
 validateBoundedInteger("PUSH_TIMEOUT_MS", 10000, 1000, 60000);
 validateBoundedInteger("PUSH_RECEIPT_TIMEOUT_MS", 10000, 1000, 60000);
 validateBoundedInteger("PUSH_RECEIPT_DELAY_MS", 20000, 5000, 300000);

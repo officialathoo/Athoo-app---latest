@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   resolveUploadScannerMode,
   uploadScannerTemporaryBypassEnabled,
+  uploadsTemporarilyPaused,
 } from "../src/lib/uploadScannerMode.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -137,3 +138,12 @@ test(
     );
   },
 );
+
+test("explicit upload maintenance cannot fall back to signature-only mode", () => {
+  for (const bypass of ["true", "false"]) {
+    const env = {NODE_ENV: "production", UPLOADS_TEMPORARILY_PAUSED: "true", UPLOAD_SCANNER_TEMPORARY_BYPASS: bypass};
+    assert.equal(uploadsTemporarilyPaused(env), true);
+    assert.equal(resolveUploadScannerMode(env), "required");
+  }
+  assert.equal(uploadsTemporarilyPaused({NODE_ENV: "production"}), false);
+});

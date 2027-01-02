@@ -1,4 +1,5 @@
 import { lockAccountSessionChanges } from "./session";
+import { disconnectSessions } from "./sessionConnections";
 import { db } from "@workspace/db";
 import { authSessionsTable, otpsTable, pushTokensTable, usersTable } from "@workspace/db/schema";
 import { and, eq, isNull, or } from "drizzle-orm";
@@ -12,7 +13,7 @@ interface PasswordResetGrant {
 }
 
 export async function commitPasswordReset(grant: PasswordResetGrant): Promise<boolean> {
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     await lockAccountSessionChanges(tx, grant.userId);
     const now = new Date();
     const [claimed] = await tx.update(otpsTable)
@@ -26,7 +27,7 @@ export async function commitPasswordReset(grant: PasswordResetGrant): Promise<bo
         eq(otpsTable.invalidatedReason, "verified"),
       ))
       .returning({ id: otpsTable.id });
-    if (!claimed) return false;
+    if (!claimed) return null;
 
     await tx.update(otpsTable)
       .set({ used: true, invalidatedReason: "password_reset_superseded" })
@@ -35,9 +36,10 @@ export async function commitPasswordReset(grant: PasswordResetGrant): Promise<bo
         eq(otpsTable.purpose, "password_reset"),
         or(eq(otpsTable.used, false), eq(otpsTable.invalidatedReason, "verified")),
       ));
-    await tx.update(authSessionsTable)
+    const revoked = await tx.update(authSessionsTable)
       .set({ revokedAt: now, revokeReason: "password_reset" })
-      .where(and(eq(authSessionsTable.userId, grant.userId), isNull(authSessionsTable.revokedAt)));
+      .where(and(eq(authSessionsTable.userId, grant.userId), isNull(authSessionsTable.revokedAt)))
+      .returning({ id: authSessionsTable.id });
     await tx.delete(pushTokensTable).where(eq(pushTokensTable.userId, grant.userId));
     const [updatedUser] = await tx.update(usersTable)
       .set({ password: grant.passwordHash, biometricEnabled: false, expoPushToken: null, updatedAt: now })
@@ -45,6 +47,9 @@ export async function commitPasswordReset(grant: PasswordResetGrant): Promise<bo
       .returning({ id: usersTable.id });
     if (!updatedUser) throw new Error("Password reset account changed before the update");
 
-    return true;
+    return revoked.map(row => row.id);
   });
+  if (!result) return false;
+  disconnectSessions(result, "password_reset");
+  return true;
 }

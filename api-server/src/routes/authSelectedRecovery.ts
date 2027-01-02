@@ -9,6 +9,7 @@ import { logger } from "../lib/logger";
 import { reserveAuthenticationOtp } from "../lib/otpReservation";
 import { deliverAuthenticationOtp } from "../lib/otpDelivery";
 import { signPurposeToken } from "../middlewares/auth";
+import { sealResetChallenge } from "../lib/resetChallenge";
 
 const router = Router();
 
@@ -71,9 +72,10 @@ function syntheticPhoneForEmail(email: string): string {
 router.post("/forgot-password/send-otp", async (req, res) => {
   try {
     const { phone, email, identifier, role: rawRole } = req.body;
-    const rawInput = String(identifier || phone || email || "").trim();
+    const suppliedIdentity = identifier || phone || email;
+    const rawInput = typeof suppliedIdentity === "string" ? suppliedIdentity.trim() : "";
 
-    if (!rawInput || rawInput.length < 3) {
+    if (!rawInput || rawInput.length < 3 || rawInput.length > 320) {
       return res.status(400).json({ error: "A valid phone number or email address is required" });
     }
 
@@ -116,6 +118,8 @@ router.post("/forgot-password/send-otp", async (req, res) => {
     }
 
     if (user?.role === "admin") user = undefined;
+    // A suspended account receives the same public response as an unknown account.
+    if (user && await isAuthIdentityBlacklisted(user.phone, user.email)) user = undefined;
 
     const code = generateOtp();
     const isDev = process.env.NODE_ENV === "development" && process.env.ALLOW_DEV_OTP_RESPONSE === "true";
@@ -124,12 +128,9 @@ router.post("/forgot-password/send-otp", async (req, res) => {
     let smsSent = false;
     let deliveryChannel: string | null = null;
     let otpId: string | null = null;
+    let challengeOtpId: string | null = null;
 
     if (user) {
-      if (await isAuthIdentityBlacklisted(user.phone, user.email)) {
-        return res.status(403).json({ error: "This account is suspended. Please contact Athoo Support.", code: "ACCOUNT_SUSPENDED" });
-      }
-
       const reservation = await reserveAuthenticationOtp({
         id: generateId(),
         phone: normalizedPhone,
@@ -141,11 +142,11 @@ router.post("/forgot-password/send-otp", async (req, res) => {
         maxAttempts: OTP_MAX_ATTEMPTS,
       });
       if (reservation.ok) otpId = reservation.id;
+      challengeOtpId = reservation.ok ? reservation.id : reservation.existingId;
     }
 
     if (user && otpId) {
       const userRole = user.role === "provider" ? "provider" : "customer";
-      if (isDev) logger.info(`[auth-otp/reset] phone=${normalizedPhone} code=${code} (expires in 10m)`);
 
       const otpDelivery = await deliverAuthenticationOtp({
         otpId,
@@ -179,7 +180,7 @@ router.post("/forgot-password/send-otp", async (req, res) => {
     }
 
     const challengeToken = signPurposeToken(
-      { userId: `reset-challenge:${normalizedPhone}`, role: "reset", purpose: "password_reset_challenge" },
+      { userId: sealResetChallenge(challengeOtpId), role: "reset", purpose: "password_reset_challenge" },
       "10m",
     );
 
@@ -188,7 +189,7 @@ router.post("/forgot-password/send-otp", async (req, res) => {
       challengeToken,
       expiresInSeconds: OTP_TTL_SECONDS,
       resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
-      ...(isDev && user ? { code, maskedPhone: maskedResetPhone(normalizedPhone), emailSent, whatsappSent, smsSent, deliveryChannel } : {}),
+      ...(isDev && user && otpId ? { code, maskedPhone: maskedResetPhone(normalizedPhone), emailSent, whatsappSent, smsSent, deliveryChannel } : {}),
       message: "If an account matches those details, a reset OTP has been sent.",
     });
   } catch (e) {

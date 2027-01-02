@@ -1,3 +1,4 @@
+import { ADMIN_MUTATION_EVENT } from "./adminLiveState.ts";
 export const API_KEY = "athoo_admin_api";
 export const TOKEN_KEY = "athoo_admin_token";
 export const REFRESH_TOKEN_KEY = "athoo_admin_refresh_token";
@@ -367,7 +368,10 @@ export async function api<T = unknown>(
     if (ttl && requestGeneration === cacheGeneration) {
       cache.set(key, { data, expiresAt: Date.now() + ttl });
     }
-    if (method !== "GET") invalidateClientCache();
+    if (method !== "GET") {
+      invalidateClientCache();
+      if (normalizedPath.startsWith("/api/admin/") && typeof window !== "undefined" && typeof window.dispatchEvent === "function") window.dispatchEvent(new Event(ADMIN_MUTATION_EVENT));
+    }
     return data as T;
   };
   const promise = doFetch().finally(() => {
@@ -420,4 +424,32 @@ export function formatDateShort(
 export async function createPurposeToken(purpose: "realtime" | "object-read"): Promise<string> {
   const result = await api<{ token: string }>("/api/auth/purpose-token", { method: "POST", body: { purpose } });
   return result.token;
+}
+
+// Binary exports use the same session/device checks and bounded refresh as JSON.
+export async function downloadAdminExport(type: string, from: string, to: string): Promise<Blob> {
+  if (!["users", "providers", "bookings", "finance", "support"].includes(type)) throw new Error("Invalid export type");
+  return downloadAdminCsv(`/api/admin/export/${type}?${new URLSearchParams({ from, to })}`);
+}
+
+export function downloadAdminLeadsExport(params: { type: string; status: string; search: string; from: string; to: string }): Promise<Blob> {
+  return downloadAdminCsv(`/api/admin/leads/export?${new URLSearchParams(params)}`);
+}
+
+async function downloadAdminCsv(path: string): Promise<Blob> {
+  const generation = sessionGeneration;
+  const token = getToken();
+  const url = `${getApiBase()}${path}`;
+  const request = (accessToken: string) => fetchWithTimeout(url, { headers: {
+    Authorization: `Bearer ${accessToken}`, "X-Athoo-Device-Id": getAdminDeviceId(),
+  } }, 30_000);
+  let response = await request(token);
+  if (response.status === 401 && token && await recoverUnauthorized(token, generation, true)) response = await request(getToken());
+  if (generation !== sessionGeneration) throw new Error("The admin session changed.");
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.error || `Export failed (${response.status})`);
+  }
+  if (!response.headers.get("content-type")?.includes("text/csv")) throw new Error("Invalid export response");
+  return response.blob();
 }

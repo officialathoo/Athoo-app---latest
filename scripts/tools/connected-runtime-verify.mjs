@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { verifyConnectedPhoneOtp } from "./connected-otp-proof.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const apiBase = normalizeBase(process.env.CONNECTED_API_BASE_URL || process.argv[2] || "", "API");
@@ -328,21 +329,15 @@ if (providerToken) {
   requireCondition(Array.isArray(providerPolicies.body?.policies) && providerPolicies.body.policies.length >= 2, "Published provider policy center is incomplete");
 }
 
-const otpTestPhone = String(process.env.CONNECTED_OTP_TEST_PHONE || "").trim();
-if (otpTestPhone) {
-  const otpTest = await apiRequest("authentication OTP delivery", "/api/auth/send-otp", {
-    method: "POST",
-    body: JSON.stringify({
-      phone: otpTestPhone,
-      purpose: "login",
-      role: process.env.CONNECTED_OTP_TEST_ROLE || "customer",
-    }),
-  });
-  requireCondition(otpTest.body?.success === true, `Authentication OTP delivery failed: ${otpTest.body?.code || otpTest.body?.error || "unknown"}`);
-  requireCondition(!Object.prototype.hasOwnProperty.call(otpTest.body || {}, "code"), "Production OTP response exposed the verification code");
-} else {
-  requireCondition(false, "Real authentication OTP delivery skipped; set CONNECTED_OTP_TEST_PHONE for a controlled registered test account", strict ? "failure" : "warning");
-}
+// A public admission response cannot certify that a provider delivered the code.
+// In strict mode a controlled account's fresh, received OTP must be verified.
+await verifyConnectedPhoneOtp({
+  phone: String(process.env.CONNECTED_OTP_TEST_PHONE || "").trim(),
+  role: String(process.env.CONNECTED_OTP_TEST_ROLE || "customer").trim(),
+  code: String(process.env.CONNECTED_OTP_TEST_CODE || "").trim(),
+  apiRequest,
+  requireCondition,
+});
 
 let adminToken = String(process.env.CONNECTED_ADMIN_TOKEN || "").trim() || null;
 if (!adminToken) {

@@ -6,6 +6,7 @@ type Listener = (msg: RealtimeMsg) => void;
 let ws: WebSocket | null = null;
 let shouldReconnect = false;
 let opening = false;
+let failures = 0;
 let generation = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners = new Set<Listener>();
@@ -14,7 +15,8 @@ async function buildUrl(): Promise<string> { const base = getApiBase().replace(/
 
 function scheduleReconnect(): void {
   if (!shouldReconnect || reconnectTimer) return;
-  reconnectTimer = setTimeout(() => { reconnectTimer = null; void openSocket(); }, 3000);
+  const delay = Math.min(30_000, 1_000 * 2 ** Math.min(failures++, 5)) + Math.floor(Math.random() * 500);
+  reconnectTimer = setTimeout(() => { reconnectTimer = null; void openSocket(); }, delay);
 }
 
 async function openSocket(): Promise<void> {
@@ -26,6 +28,11 @@ async function openSocket(): Promise<void> {
     if (!shouldReconnect || attempt !== generation) return;
     const socket = new WebSocket(url);
     ws = socket;
+    socket.onopen = () => {
+      if (ws !== socket || attempt !== generation) return;
+      failures = 0;
+      listeners.forEach(fn => fn({ type: "connection:open", payload: {} }));
+    };
     socket.onmessage = (e) => {
       if (ws !== socket || attempt !== generation) return;
       try {
@@ -55,6 +62,7 @@ export const adminRealtime = {
   },
   disconnect(): void {
     shouldReconnect = false;
+    failures = 0;
     generation += 1;
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     ws?.close();

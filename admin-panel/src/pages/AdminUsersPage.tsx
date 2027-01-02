@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { api } from "@/lib/api";
+import { ADMIN_ROLE_PERMISSIONS, hasAdminUiPermission } from "@/lib/permissions";
+import { useAdmin } from "@/hooks/useAdmin";
 import { useToast } from "@/hooks/use-toast";
 import {
   Shield, UserPlus, Pencil, Trash2, X, Check, ChevronDown, RotateCcw,
@@ -46,20 +48,8 @@ const ALL_PERMISSIONS = [
   { key: "settings.write", label: "Edit Platform Settings", group: "Admin" },
 ];
 
-const ROLE_PRESETS: Record<string, string[]> = {
-  super_admin: ALL_PERMISSIONS.map((permission) => permission.key),
-  ops: [
-    "dashboard.read", "notifications.read", "users.read", "users.write",
-    "verification.read", "verification.write", "bookings.read", "bookings.write",
-    "complaints.read", "complaints.write", "broadcasts.read", "reports.read", "audit.read",
-  ],
-  finance: ["dashboard.read", "notifications.read", "users.read", "bookings.read", "finance.read", "finance.write", "reports.read", "export.read", "audit.read", "settings.read"],
-  support: ["dashboard.read", "notifications.read", "users.read", "bookings.read", "complaints.read", "complaints.write", "broadcasts.read"],
-  marketing: ["dashboard.read", "notifications.read", "notifications.write", "marketing.read", "marketing.write", "broadcasts.read", "broadcasts.write", "promotions.read", "promotions.write", "reports.read"],
-  technical: ["dashboard.read", "notifications.read", "users.read", "bookings.read", "audit.read", "reports.read", "settings.read", "settings.write", "export.read"],
-};
-
 const ROLE_LABELS: Record<string, { label: string; color: string; icon: React.ReactNode }> = {
+  custom: { label: "Custom access", color: "bg-slate-100 text-slate-800 border-slate-200", icon: <Shield size={12} /> },
   super_admin: { label: "Super Admin", color: "bg-purple-100 text-purple-800 border-purple-200", icon: <Crown size={12} /> },
   ops: { label: "Operations", color: "bg-blue-100 text-blue-800 border-blue-200", icon: <Settings2 size={12} /> },
   finance: { label: "Finance", color: "bg-green-100 text-green-800 border-green-200", icon: <DollarSign size={12} /> },
@@ -94,11 +84,13 @@ function AdminUserModal({
   mode,
   initial,
   onClose,
+  supportedRoles,
   onSave,
   saving,
 }: {
   mode: "create" | "edit";
   initial?: AdminUser | null;
+  supportedRoles: readonly string[];
   onClose: () => void;
   onSave: (data: AdminUserFormData) => void;
   saving: boolean;
@@ -112,8 +104,12 @@ function AdminUserModal({
     adminPermissions: initial?.adminPermissions || [],
   });
 
+  const { admin: currentAdmin } = useAdmin();
+  const ownAccount = initial?.id === currentAdmin?.id;
+  const inherited = (permission: string) => hasAdminUiPermission({ ...({} as any), role: "admin", adminRole: form.adminRole, adminPermissions: [] }, permission);
   function setRole(role: string) {
-    setForm(f => ({ ...f, adminRole: role, adminPermissions: ROLE_PRESETS[role] || [] }));
+    if (ownAccount || !supportedRoles.includes(role)) return;
+    setForm(f => ({ ...f, adminRole: role, adminPermissions: [] }));
   }
 
   function togglePerm(key: string) {
@@ -185,9 +181,10 @@ function AdminUserModal({
           <div>
             <label className="text-xs font-medium text-slate-700 mb-2 block">Role Preset</label>
             <div className="flex gap-2 flex-wrap">
-              {Object.entries(ROLE_LABELS).map(([key, { label, color, icon }]) => (
+              {Object.entries(ROLE_LABELS).filter(([key]) => supportedRoles.includes(key)).map(([key, { label, color, icon }]) => (
                 <button
                   key={key}
+                  disabled={ownAccount}
                   onClick={() => setRole(key)}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-all ${
                     form.adminRole === key ? color + " ring-2 ring-offset-1 ring-blue-400" : "border-slate-200 text-slate-600 hover:bg-slate-50"
@@ -196,17 +193,13 @@ function AdminUserModal({
                   {icon} {label}
                 </button>
               ))}
-              <button
-                onClick={() => setForm(f => ({ ...f, adminRole: "", adminPermissions: [] }))}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
-              >
-                Custom
-              </button>
+
             </div>
           </div>
 
           <div>
-            <label className="text-xs font-medium text-slate-700 mb-2 block">Permissions</label>
+            <label className="text-xs font-medium text-slate-700 mb-2 block">Effective permissions</label>
+            <p className="mb-2 text-xs text-slate-500">{ownAccount ? "Another super admin must change your role or permissions." : "Role defaults are inherited. Add only the extra permissions required. Custom access has no inherited permissions."}</p>
             <div className="border border-slate-200 rounded-xl overflow-hidden">
               {groups.map((group, gi) => (
                 <div key={group} className={gi > 0 ? "border-t border-slate-100" : ""}>
@@ -216,11 +209,12 @@ function AdminUserModal({
                       <label key={perm.key} className="flex items-center gap-2 px-4 py-2 hover:bg-slate-50 cursor-pointer text-sm text-slate-700">
                         <input
                           type="checkbox"
-                          checked={form.adminPermissions.includes(perm.key)}
+                          checked={inherited(perm.key) || form.adminPermissions.includes(perm.key)}
+                          disabled={ownAccount || inherited(perm.key)}
                           onChange={() => togglePerm(perm.key)}
                           className="w-4 h-4 rounded text-blue-600 border-slate-300"
                         />
-                        {perm.label}
+                        {perm.label}{inherited(perm.key) && <span className="ml-1 text-[10px] text-slate-400">Inherited</span>}
                       </label>
                     ))}
                   </div>
@@ -236,7 +230,7 @@ function AdminUserModal({
           </button>
           <button
             onClick={() => onSave(form)}
-            disabled={saving || !form.name.trim() || !form.phone.trim() || (mode === "create" && !form.password.trim())}
+            disabled={saving || !form.adminRole || !form.name.trim() || !form.phone.trim() || (mode === "create" && !form.password.trim())}
             className="px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
           >
             {saving && <Loader2 size={14} className="animate-spin" />}
@@ -258,7 +252,7 @@ export function AdminUsersPage() {
 
   const { data, isLoading } = useQuery({
     queryKey: ["admin-users"],
-    queryFn: () => api<{ admins: AdminUser[] }>("/api/admin/admin-users"),
+    queryFn: () => api<{ admins: AdminUser[]; supportedRoles?: string[] }>("/api/admin/admin-users"),
   });
 
   const createMut = useMutation({
@@ -269,7 +263,7 @@ export function AdminUsersPage() {
   });
 
   const editMut = useMutation({
-    mutationFn: ({ id, d }: { id: string; d: AdminUserFormData }) =>
+    mutationFn: ({ id, d }: { id: string; d: Partial<AdminUserFormData> }) =>
       api(`/api/admin/admin-users/${id}`, { method: "PATCH", body: JSON.stringify(d) }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["admin-users"] }); setModal(null); setError(""); },
     onError: (e: Error) => setError(e.message),
@@ -310,7 +304,13 @@ export function AdminUsersPage() {
 
   function handleSave(d: AdminUserFormData) {
     if (modal?.mode === "create") createMut.mutate(d);
-    else if (modal?.user) editMut.mutate({ id: modal.user.id, d });
+    else if (modal?.user) {
+      const original = modal.user;
+      const changes: Partial<AdminUserFormData> = { name: d.name, email: d.email, ...(d.password ? { password: d.password } : {}) };
+      if (d.adminRole !== original.adminRole) changes.adminRole = d.adminRole;
+      if (JSON.stringify([...d.adminPermissions].sort()) !== JSON.stringify([...(original.adminPermissions || [])].sort())) changes.adminPermissions = d.adminPermissions;
+      editMut.mutate({ id: original.id, d: changes });
+    }
   }
 
   return (
@@ -464,6 +464,7 @@ export function AdminUsersPage() {
         <AdminUserModal
           mode={modal.mode}
           initial={modal.user}
+          supportedRoles={data?.supportedRoles || Object.keys(ADMIN_ROLE_PERMISSIONS).filter(role => role !== "custom")}
           onClose={() => setModal(null)}
           onSave={handleSave}
           saving={createMut.isPending || editMut.isPending}

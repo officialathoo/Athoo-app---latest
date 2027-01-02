@@ -13,6 +13,9 @@ test("admin build emits a safe non-cacheable release manifest", () => {
   assert.match(vite, /athoo-admin-release-manifest/);
   assert.match(vite, /fileName:\s*"release\.json"/);
   assert.match(vite, /VERCEL_GIT_COMMIT_SHA/);
+  assert.match(vite, /commitSha: safeCommit\(process\.env\.VERCEL_GIT_COMMIT_SHA\)[\s\S]*?checkoutCommit\(\)[\s\S]*?VITE_RELEASE_COMMIT_SHA/);
+  assert.match(vite, /execFileSync\("git", \["rev-parse", "HEAD"\]/);
+  assert.match(vite, /environment: first\(\s*process\.env\.VERCEL_ENV,/);
   assert.match(vite, /VITE_RELEASE_VERSION/);
   assert.doesNotMatch(vite, /password|apiKey|credential/i);
   assert.match(vercel, /"source": "\/release\.json"/);
@@ -45,11 +48,12 @@ test("strict connected verifier checks API, admin, Neon-backed infrastructure an
     "safe EICAR antivirus test signature",
     "map provider connectivity",
     "email transport verification",
-    "authentication OTP delivery",
     "provider broadcast eligibility",
     "Configured cache is not safe",
     "Durable queue worker is not running",
   ]) assert.match(verifier, new RegExp(required.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(verifier, /verifyConnectedPhoneOtp/);
+  assert.match(read("scripts/tools/connected-otp-proof.mjs"), /authentication OTP delivery proof/);
   assert.match(verifier, /schemaVersion: 4/);
   assert.match(verifier, /release-evidence/);
 });

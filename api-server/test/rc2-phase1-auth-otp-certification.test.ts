@@ -50,9 +50,10 @@ test("auth route validates account before login OTP and scopes OTP by purpose an
   assert.match(auth, /REGISTRATION_PHONE_NOT_VERIFIED/);
   assert.match(auth, /deliveryChannel/);
   assert.match(auth, /invalidatedReason/);
-  assert.match(auth, /OTP_REQUEST_IN_PROGRESS/);
+  assert.match(auth, /if \(!reservation\.ok\) return res\.json\(accepted\(\)\)/);
   assert.match(auth, /postgresErrorCode\(error\) === "23505"/);
-  assert.ok(auth.includes("return /^03\\d{9}$/.test(normalized)"));
+  assert.match(auth, /import \{ cleanPhone, validPasswordLogin \} from "\.\.\/lib\/authAdmission"/);
+  assert.ok(read("api-server/src/lib/authAdmission.ts").includes("return /^03\\d{9}$/.test(normalized)"));
 });
 
 test("mobile login and registration send distinct OTP purposes", () => {

@@ -15,6 +15,8 @@ if (SCANNER_TOKEN.length < 24) {
 }
 
 let activeScans = 0;
+let healthProbe;
+let cachedHealth = { ready: false, expiresAt: 0 };
 
 function boundedInteger(value, fallback, min, max) {
   const parsed = Number(value);
@@ -22,7 +24,7 @@ function boundedInteger(value, fallback, min, max) {
 }
 
 function sendJson(res, statusCode, payload) {
-  if (res.headersSent) return;
+  if (res.headersSent || res.destroyed) return;
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
@@ -47,21 +49,21 @@ function writeSocket(socket, chunk) {
       reject(new Error("clamd_socket_closed"));
       return;
     }
-    const ok = socket.write(chunk, (error) => error ? reject(error) : resolve());
-    if (!ok) socket.once("drain", resolve);
+    socket.write(chunk, (error) => error ? reject(error) : resolve());
   });
 }
 
-function connectClamd() {
+function connectClamd(timeoutMs = Math.min(5_000, SCANNER_TIMEOUT_MS), readTimeoutMs = SCANNER_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     const socket = createConnection({ host: CLAMD_HOST, port: CLAMD_PORT });
     const timer = setTimeout(() => {
       socket.destroy();
       reject(new Error("clamd_connect_timeout"));
-    }, SCANNER_TIMEOUT_MS);
+    }, timeoutMs);
+    socket.on("error", () => {}); // A late socket error must not crash the process.
     socket.once("connect", () => {
       clearTimeout(timer);
-      socket.setTimeout(SCANNER_TIMEOUT_MS, () => socket.destroy(new Error("clamd_timeout")));
+      socket.setTimeout(readTimeoutMs, () => socket.destroy(new Error("clamd_timeout")));
       resolve(socket);
     });
     socket.once("error", (error) => {
@@ -97,13 +99,10 @@ function readClamdResponse(socket) {
       if (chunk.includes(0)) finish();
     };
     const onError = (error) => { cleanup(); reject(error); };
-    const onEnd = () => finish();
-    const onClose = () => {
-      if (total === 0) {
-        cleanup();
-        reject(new Error("clamd_closed_without_response"));
-      }
-    };
+    // Clamd was sent a z-prefixed command. A complete response must be
+    // NUL-terminated; a truncated "OK" response cannot establish safety.
+    const onEnd = () => { cleanup(); reject(new Error("clamd_incomplete_response")); };
+    const onClose = onEnd;
     socket.on("data", onData);
     socket.once("error", onError);
     socket.once("end", onEnd);
@@ -112,15 +111,27 @@ function readClamdResponse(socket) {
 }
 
 async function clamdPing() {
-  const socket = await connectClamd();
+  const socket = await connectClamd(2500, 2500);
   try {
     const responsePromise = readClamdResponse(socket);
+    void responsePromise.catch(() => {});
     await writeSocket(socket, Buffer.from("zPING\0", "ascii"));
     const response = await responsePromise;
     return response === "PONG";
   } finally {
     socket.destroy();
   }
+}
+
+function scannerReadiness() {
+  if (cachedHealth.expiresAt > performance.now()) return Promise.resolve(cachedHealth.ready);
+  if (!healthProbe) {
+    healthProbe = clamdPing().catch(() => false).then(ready => {
+      cachedHealth = { ready, expiresAt: performance.now() + 1000 };
+      return ready;
+    }).finally(() => { healthProbe = undefined; });
+  }
+  return healthProbe;
 }
 
 async function scanRequest(req) {
@@ -133,8 +144,17 @@ async function scanRequest(req) {
 
   const socket = await connectClamd();
   let total = 0;
+  const deadline = setTimeout(() => {
+    socket.destroy(new Error("scan_deadline"));
+    if (!req.complete) req.destroy();
+  }, SCANNER_TIMEOUT_MS);
+  const onAborted = () => socket.destroy(new Error("request_aborted"));
+  req.once("aborted", onAborted);
   try {
     const responsePromise = readClamdResponse(socket);
+    // Attach a rejection handler before uploading: clamd can disconnect while
+    // the request is still streaming. The awaited promise still fails closed.
+    void responsePromise.catch(() => {});
     await writeSocket(socket, Buffer.from("zINSTREAM\0", "ascii"));
 
     for await (const value of req) {
@@ -154,10 +174,12 @@ async function scanRequest(req) {
     await writeSocket(socket, Buffer.alloc(4));
     const response = await responsePromise;
 
-    if (/\bFOUND$/i.test(response)) return { clean: false };
-    if (/\bOK$/i.test(response)) return { clean: true };
+    if (/^stream: .+ FOUND$/i.test(response)) return { clean: false };
+    if (/^stream: OK$/i.test(response)) return { clean: true };
     throw new Error("clamd_invalid_response");
   } finally {
+    clearTimeout(deadline);
+    req.removeListener("aborted", onAborted);
     socket.destroy();
   }
 }
@@ -167,7 +189,7 @@ const server = createServer(async (req, res) => {
 
   if (req.method === "GET" && url.pathname === "/healthz") {
     try {
-      const ready = await clamdPing();
+      const ready = await scannerReadiness();
       sendJson(res, ready ? 200 : 503, { ok: ready, engine: "clamav" });
     } catch {
       sendJson(res, 503, { ok: false, engine: "clamav" });

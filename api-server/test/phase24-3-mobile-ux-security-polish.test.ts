@@ -36,11 +36,12 @@ test("password changes and logout invalidate biometric login on the server", () 
   const account = readRepo("api-server/src/routes/account.ts");
 
   const reset = readRepo("api-server/src/lib/passwordReset.ts");
-  assert.match(auth, /password: hashed, biometricEnabled: false/);
+  assert.match(auth, /commitAccountPasswordChange\(\{/);
   assert.match(reset, /password: grant\.passwordHash, biometricEnabled: false/);
   const sessions = readRepo("api-server/src/lib/session.ts");
-  assert.match(sessions, /expoPushToken: remaining\?\.token \?\? null, biometricEnabled: false/);
-  assert.match(account, /password: hashed, biometricEnabled: false/);
+  assert.match(sessions, /expoPushToken: null, biometricEnabled: false/);
+  assert.match(sessions, /return revokeAccountSessionsInTransaction\(tx, input\.userId, "password_changed"\)/);
+  assert.match(account, /commitAccountPasswordChange\(\{/);
 });
 
 test("availability time selection uses a modal and rejects overlapping ranges", () => {

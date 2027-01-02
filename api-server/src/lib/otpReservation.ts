@@ -16,7 +16,7 @@ interface OtpReservation {
 
 type ReservationResult =
   | { ok: true; id: string; expiresAt: Date }
-  | { ok: false; retryAfterSeconds: number };
+  | { ok: false; retryAfterSeconds: number; existingId: string | null };
 
 export async function reserveAuthenticationOtp(args: OtpReservation): Promise<ReservationResult> {
   return db.transaction(async (tx) => {
@@ -27,13 +27,13 @@ export async function reserveAuthenticationOtp(args: OtpReservation): Promise<Re
     const scope = and(eq(otpsTable.phone, args.phone), eq(otpsTable.purpose, args.purpose));
     const previous = await tx.query.otpsTable.findFirst({
       where: and(scope, eq(otpsTable.used, false)),
-      columns: { createdAt: true },
+      columns: { id: true, role: true, createdAt: true },
       orderBy: [desc(otpsTable.createdAt), desc(otpsTable.id)],
     });
     const now = Date.now();
     if (previous?.createdAt) {
       const remainingMs = previous.createdAt.getTime() + args.cooldownSeconds * 1000 - now;
-      if (remainingMs > 0) return { ok: false, retryAfterSeconds: Math.ceil(remainingMs / 1000) };
+      if (remainingMs > 0) return { ok: false, retryAfterSeconds: Math.ceil(remainingMs / 1000), existingId: previous.role === args.role ? previous.id : null };
     }
 
     await tx.update(otpsTable)

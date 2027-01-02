@@ -16,6 +16,7 @@ import { useToast } from "@/context/ToastContext";
 import { openExternalDirections } from "@/services/externalMaps";
 import { createLatestOperation } from "@/services/operationGate";
 import { reverseGeocode } from "@/services/maps";
+import { coordinateLabel } from "@/services/coordinateSearch";
 import { getDistanceKm } from "@/utils/distance";
 import { router, useLocalSearchParams } from "expo-router";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -169,13 +170,13 @@ export default function CustomerMapScreen() {
 
   const resolveAddress = useCallback(async (latitude: number, longitude: number) => {
     const operation = addressOperation.begin();
-    setPickedAddress("");
+    setPickedAddress(coordinateLabel(latitude, longitude));
     setResolving(true);
     try {
       const resolved = await reverseGeocode(latitude, longitude, operation.signal);
-      if (operation.isCurrent()) setPickedAddress(resolved || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
+      if (operation.isCurrent()) setPickedAddress(resolved || coordinateLabel(latitude, longitude));
     } catch {
-      if (operation.isCurrent()) setPickedAddress(`${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
+      if (operation.isCurrent()) setPickedAddress(coordinateLabel(latitude, longitude));
     } finally {
       if (operation.isCurrent()) { setResolving(false); operation.cancel(); }
     }
@@ -186,17 +187,17 @@ export default function CustomerMapScreen() {
     setResolving(false);
     const coordinates = { latitude: selection.latitude, longitude: selection.longitude };
     setPickedLocation(coordinates);
-    setPickedAddress(selection.address);
+    setPickedAddress(selection.address?.trim() || coordinateLabel(selection.latitude, selection.longitude));
   }, [addressOperation]);
 
   const handleUsePickedLocation = () => {
-    if (!pickedLocation || resolving) return;
+    if (!pickedLocation || !isValidMapCoord(pickedLocation.latitude, pickedLocation.longitude)) return;
     router.replace({
       pathname: "/(customer)/book-service",
       params: {
         ...(providerId ? { providerId } : {}),
         ...(serviceId ? { serviceId } : {}),
-        pickedAddress: pickedAddress || tr("Pinned location"),
+        pickedAddress: resolving ? coordinateLabel(pickedLocation.latitude, pickedLocation.longitude) : pickedAddress.trim() || coordinateLabel(pickedLocation.latitude, pickedLocation.longitude),
         pickedLat: String(pickedLocation.latitude),
         pickedLng: String(pickedLocation.longitude),
       },
@@ -318,12 +319,13 @@ export default function CustomerMapScreen() {
               <Text style={[styles.cardText, { color: theme.colors.textSecondary, textAlign, writingDirection }]}>
                 {resolving ? tr("Getting address...") : pickedAddress || tr("Search for an address or tap the map to place the pin.")}
               </Text>
+              {pickedLocation ? <Text selectable testID="map-selected-pin-coordinates" style={[styles.cardText, { color: theme.colors.textSecondary }]}>{coordinateLabel(pickedLocation.latitude, pickedLocation.longitude)}</Text> : null}
               <Pressable
                 accessibilityRole="button"
-                accessibilityState={{ disabled: !pickedLocation || resolving }}
-                style={[styles.primaryBtn, { backgroundColor: theme.colors.primary }, (!pickedLocation || resolving) && styles.disabledBtn]}
+                accessibilityState={{ disabled: !pickedLocation }}
+                style={[styles.primaryBtn, { backgroundColor: theme.colors.primary }, !pickedLocation && styles.disabledBtn]}
                 onPress={handleUsePickedLocation}
-                disabled={!pickedLocation || resolving}
+                disabled={!pickedLocation}
               >
                 <Text style={styles.primaryBtnText}>{tr("Use This Location")}</Text>
               </Pressable>

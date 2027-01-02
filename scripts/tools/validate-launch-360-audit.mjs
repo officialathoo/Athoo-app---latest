@@ -194,10 +194,21 @@ requireText("api-server/src/middlewares/auth.ts", [
   ["issuer configured", "JWT_ISSUER"],
   ["audience configured", "JWT_AUDIENCE"],
   ["access token type guard", "decoded.tokenType !== \"access\""],
-  ["session active guard", "isSessionActive"],
+  ["current account and session guard", "loadActiveSessionUser(decoded.sessionId, decoded.userId"],
   ["session revoked response", "SESSION_REVOKED"],
   ["blocked account guard", "isBlocked"],
   ["deleted account guard", "accountStatus === \"deleted\""],
+]);
+
+requireText("api-server/src/lib/session.ts", [
+  ["bound session ID", "eq(authSessionsTable.id, sessionId)"],
+  ["bound session owner", "eq(authSessionsTable.userId, userId)"],
+  ["revocation guard", "isNull(authSessionsTable.revokedAt)"],
+  ["expiry guard", "gt(authSessionsTable.expiresAt, new Date())"],
+  ["joined current user", ".innerJoin(usersTable, eq(authSessionsTable.userId, usersTable.id))"],
+  ["device and MFA check using current role", "sessionDeviceAndMfaAllowed(row.session, userId, deviceId, row.user.role)"],
+  ["device binding", "row.deviceId === normalizeSessionDeviceId(deviceId)"],
+  ["MFA guard", "adminMfaPolicy(userId).required && !row.adminMfaVerifiedAt"],
 ]);
 
 requireText("api-server/src/routes/authSelectedRecovery.ts", [
@@ -206,7 +217,8 @@ requireText("api-server/src/routes/authSelectedRecovery.ts", [
   ["Evolution WhatsApp reset delivery", "evolution_whatsapp"],
   ["email reset delivery", "deliveryChannels: selectedContact === \"email\""],
   ["opaque challenge token", "password_reset_challenge"],
-  ["production code hidden", "...(isDev && user ? { code"],
+  ["production code hidden and no undelivered dev code during cooldown", "...(isDev && user && otpId ? { code"],
+  ["opaque reset challenge", "userId: sealResetChallenge(challengeOtpId)"],
 ]);
 
 requireText("api-server/src/lib/otpDelivery.ts", [

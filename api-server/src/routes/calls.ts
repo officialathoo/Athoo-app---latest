@@ -226,7 +226,8 @@ async function getAuthorizedCall(callId: string, userId: string, res: Response) 
   return call;
 }
 
-// Prune stores older than 5 minutes
+// Prune stores older than 5 minutes. The HTTP server owns process lifetime;
+// this maintenance timer must not keep a stopped server or test process alive.
 setInterval(() => {
   const cutoff = Date.now() - 5 * 60_000;
   for (const [id, chunks] of audioStore.entries()) {
@@ -238,7 +239,7 @@ setInterval(() => {
   for (const [userId, cached] of incomingCallCache.entries()) {
     if (cached.ts < cutoff) incomingCallCache.delete(userId);
   }
-}, 60_000);
+}, 60_000).unref();
 
 router.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
   try {

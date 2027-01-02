@@ -1,4 +1,5 @@
-import type { GeoResult, MapOperationProvider, SearchRequest } from "../types.ts";
+import { discardUpstreamBody, MAP_JSON_MAX_BYTES, readBoundedUpstreamJson } from "../../lib/outboundHttp.ts";
+import type { GeoResult, GeoReverseAddress, MapOperationProvider, ReverseRequest, SearchRequest } from "../types.ts";
 import { baseUrl, fetchWithTimeout, precisionFromText, validCoordinate } from "../utils.ts";
 
 interface PhotonFeature {
@@ -92,14 +93,25 @@ async function search(request: SearchRequest): Promise<GeoResult[]> {
   const response = await fetchWithTimeout(url.toString(), {
     headers: { "User-Agent": "AthooApp/1.0", Accept: "application/json" },
   });
-  if (!response.ok) return [];
-  const data = (await response.json()) as PhotonResponse;
+  if (!response.ok) { await discardUpstreamBody(response); return []; }
+  const data = (await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES)) as PhotonResponse;
   return Array.isArray(data.features)
     ? data.features.map(toResult).filter((result): result is GeoResult => Boolean(result))
     : [];
 }
 
-async function reverse({ lat, lng }: { lat: number; lng: number }): Promise<string | null> {
+function reverseFromFeature(feature: PhotonFeature): GeoReverseAddress | null {
+  const props = feature.properties || {};
+  const label = buildLabel(props);
+  if (label.length < 3) return null;
+  return { address: label, streetNumber: props.housenumber, street: props.street || (props.type === "street" ? props.name : undefined),
+    name: props.type === "house" || props.type === "other" ? props.name : undefined,
+    city: props.city, area: props.district, province: props.state,
+    countryCode: props.countrycode?.toUpperCase(), postcode: props.postcode,
+    precision: props.street && props.housenumber ? "building" : props.street ? "street" : precisionFromText(props.type) };
+}
+
+async function reverseDetails({ lat, lng, timeoutMs }: ReverseRequest): Promise<GeoReverseAddress | null> {
   const url = new URL(`${baseUrl("PHOTON_BASE_URL", "https://photon.komoot.io")}/reverse`);
   url.searchParams.set("lat", String(lat));
   url.searchParams.set("lon", String(lng));
@@ -107,20 +119,21 @@ async function reverse({ lat, lng }: { lat: number; lng: number }): Promise<stri
   url.searchParams.set("lang", String(process.env.MAP_LANGUAGE || "en"));
   const response = await fetchWithTimeout(url.toString(), {
     headers: { "User-Agent": "AthooApp/1.0", Accept: "application/json" },
-  });
-  if (!response.ok) return null;
-  const data = (await response.json()) as PhotonResponse;
+  }, timeoutMs ?? 3500);
+  if (!response.ok) { await discardUpstreamBody(response); return null; }
+  const data = (await readBoundedUpstreamJson(response, MAP_JSON_MAX_BYTES)) as PhotonResponse;
   if (!Array.isArray(data.features) || data.features.length === 0) return null;
   const sorted = [...data.features].sort(
     (a, b) => (TYPE_RANK[a.properties.type || ""] ?? 10) - (TYPE_RANK[b.properties.type || ""] ?? 10),
   );
   for (const feature of sorted) {
     if (["county", "state", "country"].includes(feature.properties.type || "")) continue;
-    const label = buildLabel(feature.properties);
-    if (label.length > 4 && label.includes(",")) return label;
+    const result = reverseFromFeature(feature);
+    if (result && result.address.includes(",")) return result;
   }
-  const label = buildLabel(sorted[0].properties);
-  return label.length > 2 ? label : null;
+  return reverseFromFeature(sorted[0]);
 }
 
-export const photonProvider: MapOperationProvider = { id: "photon", search, reverse };
+async function reverse(request: ReverseRequest): Promise<string | null> { return (await reverseDetails(request))?.address || null; }
+
+export const photonProvider: MapOperationProvider = { id: "photon", search, reverse, reverseDetails };

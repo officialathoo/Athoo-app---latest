@@ -1,5 +1,7 @@
 # Athoo Closed Beta Test Checklist
 
+For the deduplicated engineering backlog and acceptance gates, see [ATHOO master engineering checklist](MASTER_ENGINEERING_CHECKLIST.md). This document remains the physical journey test checklist.
+
 Build under test: ____________________  
 Build URL: __________________________  
 Tester: ______________________________  

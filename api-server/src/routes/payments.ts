@@ -1,3 +1,7 @@
+import { parseReconciliationWindow, reconcileFinanceLedgerReport } from "../lib/financeReconciliation";
+import { createPaymentAccount, updatePaymentAccount, removePaymentAccount, PaymentAccountError } from "../lib/paymentAccountMutations";
+import { FinanceLedgerConflictError, recordFinanceLedgerEntry, isUniqueConflict } from "../lib/financeLedger";
+import { sameFinancialRequest } from "../domain/financialRequestIdentity";
 import { UPLOADED_IMAGE_TYPES } from "../lib/uploadContentPolicy";
 import { parsePlainText } from "../lib/contentSecurity";
 import { boundedWholeAmount } from "../domain/bookingAmounts";
@@ -18,7 +22,6 @@ import {
   paymentAccountsTable,
   usersTable,
   auditLogTable,
-  financeLedgerTable,
 } from "@workspace/db/schema";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import {
@@ -33,6 +36,14 @@ import { canReviewCommissionPayment } from "../domain/financialPolicy";
 
 const router = Router();
 const id = () => crypto.randomUUID();
+async function financeAdmin(req: AuthRequest) {
+  const adminId = req.user!.userId;
+  const adminUser = await db.query.usersTable.findFirst({ where: eq(usersTable.id, adminId), columns: { name: true } });
+  return { id: adminId, name: adminUser?.name ?? "Admin", ip: req.ip ?? null };
+}
+function validSortOrder(value: unknown) {
+  return typeof value === "number" && Number.isInteger(value) && Math.abs(value) <= 2_147_483_647;
+}
 
 // LIST active payment accounts (any logged-in user can see where to pay)
 router.get("/accounts", requireAuthAllowCommissionRecovery, async (_req, res) => {
@@ -109,13 +120,18 @@ router.post("/", requireAuthAllowCommissionRecovery, async (req: AuthRequest, re
       const existing = await tx.query.commissionPaymentsTable.findFirst({
         where: and(eq(commissionPaymentsTable.providerId, providerId), eq(commissionPaymentsTable.clientRequestId, clientRequestId)),
       });
-      if (existing) return { existing };
+      if (existing) {
+        if (!sameFinancialRequest(existing, { amount, accountId, reference, screenshotUrl, note: note || null }, ["amount", "accountId", "reference", "screenshotUrl", "note"])) {
+          return { error: "This request ID was already used for different commission payment details", conflict: true as const };
+        }
+        return { existing };
+      }
       const [account] = await tx.select({ id: paymentAccountsTable.id })
         .from(paymentAccountsTable)
         .where(and(eq(paymentAccountsTable.id, accountId), eq(paymentAccountsTable.isActive, true)))
         .for("share");
       if (!account) return { error: "Selected payment account is not active" };
-      const provider = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, providerId) });
+      const provider = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, providerId), columns: { name: true, pendingCommission: true } });
       if (!provider) throw new Error("PROVIDER_NOT_FOUND");
       const [reserved] = await tx.select({ total: sql<number>`COALESCE(SUM(${commissionPaymentsTable.amount}), 0)` })
         .from(commissionPaymentsTable)
@@ -129,18 +145,21 @@ router.post("/", requireAuthAllowCommissionRecovery, async (req: AuthRequest, re
       }).returning();
       return { payment, providerName: provider.name };
     });
-    if ("error" in result) return res.status(400).json({ error: result.error, availableToSubmit: result.available });
+    if ("error" in result) {
+      if ("conflict" in result && result.conflict) return res.status(409).json({ error: result.error, code: "IDEMPOTENCY_CONFLICT" });
+      return res.status(400).json({ error: result.error, availableToSubmit: result.available });
+    }
     if (!("existing" in result)) {
       await createAdminNotification({
         title: "New commission payment",
         message: `${result.providerName} submitted a payment of Rs ${amount}`,
         type: "commission_payment",
         link: `/admin/payments/${result.payment.id}`,
-      });
+      }).catch((error) => logger.warn({ err: error }, "Commission payment admin notification failed"));
     }
     return res.status("existing" in result ? 200 : 201).json({ payment: "existing" in result ? result.existing : result.payment, duplicate: "existing" in result });
   } catch (e: any) {
-    if (String(e?.code) === "23505") return res.status(409).json({ error: "This transaction reference or request has already been submitted" });
+    if (isUniqueConflict(e)) return res.status(409).json({ error: "This transaction reference or request has already been submitted" });
     logger.error({ err: e }, "payments.submit error");
     return res.status(500).json({ error: "Failed to submit payment" });
   }
@@ -149,6 +168,21 @@ router.post("/", requireAuthAllowCommissionRecovery, async (req: AuthRequest, re
 // ADMIN sub-router
 const adminRouter = Router();
 adminRouter.use(requireAuth, requireAdmin);
+
+// Read-only aggregate consistency check. Deliberately bounded to a 31-day
+// creation window and does not expose account numbers or raw references.
+adminRouter.get("/reconciliation", requirePermission("finance.read"), async (req, res) => {
+  const window = parseReconciliationWindow(req.query.from, req.query.to);
+  if (!window) return res.status(400).json({ error: "Choose a valid date range of up to 31 days (YYYY-MM-DD)" });
+  try {
+    const report = await reconcileFinanceLedgerReport(window);
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ window, scope: "source-created-at", ledgerScope: "ledger-occurred-at", ...report });
+  } catch (error) {
+    logger.error({ err: error }, "finance reconciliation failed");
+    return res.status(503).json({ error: "Reconciliation is temporarily unavailable. Try a shorter date range." });
+  }
+});
 
 // Payment accounts CRUD
 adminRouter.get("/accounts", requirePermission("finance.read"), async (_req, res) => {
@@ -168,8 +202,9 @@ adminRouter.post("/accounts", requirePermission("finance.write"), async (req: Au
     if (normalizedQrCodeUrl && !(await isCleanOwnedUploadObjectPath(normalizedQrCodeUrl, req.user!.userId, ["shared"], UPLOADED_IMAGE_TYPES))) {
       return res.status(400).json({ error: "QR code must be uploaded through the admin Athoo storage uploader" });
     }
+    if ((isActive !== undefined && typeof isActive !== "boolean") || (sortOrder !== undefined && !validSortOrder(sortOrder))) return res.status(400).json({ error: "Invalid account active status or sort order" });
     const newId = id();
-    await db.insert(paymentAccountsTable).values({
+    const row = await createPaymentAccount({
       id: newId,
       ...parsed.values,
       label: parsed.values.label!,
@@ -177,21 +212,8 @@ adminRouter.post("/accounts", requirePermission("finance.write"), async (req: Au
       accountNumber: parsed.values.accountNumber!,
       qrCodeUrl: normalizedQrCodeUrl || null,
       isActive: isActive !== false,
-      sortOrder: Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : 0,
-    });
-    const adminUser = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
-    await db.insert(auditLogTable).values({
-      id: id(),
-      adminId: req.user!.userId,
-      adminName: adminUser?.name ?? "Admin",
-      action: "payment_account.create",
-      target: "payment_account",
-      targetId: newId,
-      ip: req.ip ?? null,
-    });
-    const row = await db.query.paymentAccountsTable.findFirst({
-      where: eq(paymentAccountsTable.id, newId),
-    });
+      sortOrder: sortOrder ?? 0,
+    }, await financeAdmin(req));
     return res.status(201).json({ account: row });
   } catch (e) {
     logger.error({ err: e }, "payments.account.create error");
@@ -208,7 +230,7 @@ adminRouter.patch("/accounts/:id", requirePermission("finance.write"), async (re
     const { qrCodeUrl, isActive, sortOrder } = req.body ?? {};
     const parsed = paymentAccountTextFields(req.body ?? {}, false);
     if (!parsed.values) return res.status(400).json({ error: `Invalid payment account field: ${parsed.invalid}. Enter text without links.` });
-    const patch: Record<string, unknown> = { ...parsed.values, updatedAt: new Date() };
+    const patch: Record<string, unknown> = { ...parsed.values };
     if (qrCodeUrl === null || qrCodeUrl === "") patch.qrCodeUrl = null;
     if (typeof qrCodeUrl === "string" && qrCodeUrl.trim()) {
       const normalizedQrCodeUrl = normalizeStoredObjectPath(qrCodeUrl);
@@ -219,20 +241,13 @@ adminRouter.patch("/accounts/:id", requirePermission("finance.write"), async (re
         patch.qrCodeUrl = normalizedQrCodeUrl;
       }
     }
+    if ((isActive !== undefined && typeof isActive !== "boolean") || (sortOrder !== undefined && !validSortOrder(sortOrder))) return res.status(400).json({ error: "Invalid account active status or sort order" });
     if (typeof isActive === "boolean") patch.isActive = isActive;
-    if (Number.isFinite(Number(sortOrder))) patch.sortOrder = Number(sortOrder);
-    await db.update(paymentAccountsTable).set(patch).where(eq(paymentAccountsTable.id, acct.id));
-    const adminUser = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
-    await db.insert(auditLogTable).values({
-      id: id(), adminId: req.user!.userId, adminName: adminUser?.name ?? "Admin",
-      action: "payment_account.update", target: "payment_account", targetId: acct.id,
-      details: { before: { label: acct.label, isActive: acct.isActive, sortOrder: acct.sortOrder }, patch }, ip: req.ip ?? null,
-    });
-    const row = await db.query.paymentAccountsTable.findFirst({
-      where: eq(paymentAccountsTable.id, acct.id),
-    });
+    if (sortOrder !== undefined) patch.sortOrder = sortOrder;
+    const row = await updatePaymentAccount(acct.id, patch, await financeAdmin(req));
     return res.json({ account: row });
   } catch (e) {
+    if (e instanceof PaymentAccountError) return res.status(e.status).json({ error: e.message });
     logger.error({ err: e }, "payments.account.update error");
     return res.status(500).json({ error: "Failed to update account" });
   }
@@ -241,32 +256,10 @@ adminRouter.patch("/accounts/:id", requirePermission("finance.write"), async (re
 adminRouter.delete("/accounts/:id", requirePermission("finance.write"), async (req: AuthRequest, res) => {
   try {
     const accountId = String(req.params.id);
-    const result = await db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('athoo-payment-account-removal'))`);
-      const [account] = await tx.select().from(paymentAccountsTable)
-        .where(eq(paymentAccountsTable.id, accountId)).for("update");
-      if (!account) return { success: true, duplicate: true, outcome: "deleted" } as const;
-      if (account.isActive && (await tx.$count(paymentAccountsTable, eq(paymentAccountsTable.isActive, true))) <= 1) {
-        return { error: "Activate another payment account before removing the last active account." } as const;
-      }
-      const used = (await tx.$count(commissionPaymentsTable, eq(commissionPaymentsTable.accountId, account.id))) > 0;
-      if (used && !account.isActive) return { success: true, duplicate: true, outcome: "deactivated" } as const;
-      if (used) {
-        await tx.update(paymentAccountsTable).set({ isActive: false, updatedAt: new Date() }).where(eq(paymentAccountsTable.id, account.id));
-      } else {
-        await tx.delete(paymentAccountsTable).where(eq(paymentAccountsTable.id, account.id));
-      }
-      const adminUser = await tx.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
-      await tx.insert(auditLogTable).values({
-        id: id(), adminId: req.user!.userId, adminName: adminUser?.name ?? "Admin",
-        action: used ? "payment_account.deactivate" : "payment_account.delete",
-        target: "payment_account", targetId: account.id,
-        details: { label: account.label }, ip: req.ip ?? null,
-      });
-      return { success: true, duplicate: false, outcome: used ? "deactivated" : "deleted" } as const;
-    });
-    return "error" in result ? res.status(409).json(result) : res.json(result);
+    return res.json(await removePaymentAccount(accountId, await financeAdmin(req)));
+
   } catch (error) {
+    if (error instanceof PaymentAccountError) return res.status(error.status).json({ error: error.message });
     logger.error({ err: error }, "payments.account.delete error");
     return res.status(500).json({ error: "Failed to remove account" });
   }
@@ -357,11 +350,11 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
         details: { providerId: provider.id, amount: pay.amount },
         ip: req.ip ?? null,
       });
-      await tx.insert(financeLedgerTable).values({
+      await recordFinanceLedgerEntry(tx, {
         id: id(), entryType: "commission_received", referenceType: "commission_payment", referenceId: pay.id,
         providerId: provider.id, amount: pay.amount, paymentReference: pay.reference,
         note: pay.note, createdBy: req.user!.userId, occurredAt: new Date(),
-      }).onConflictDoNothing({ target: [financeLedgerTable.referenceType, financeLedgerTable.referenceId] });
+      });
       return lockedShouldUnblock;
     });
     // Notify provider in real-time (DB insert + WS emit + push notification)
@@ -374,9 +367,10 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
       data: { paymentId: pay.id },
     
       email: { category: "transactional" },
-    });
+    }).catch((error) => logger.warn({ err: error }, "Commission approval notification failed"));
     return res.json({ success: true });
   } catch (e) {
+    if (e instanceof FinanceLedgerConflictError) return res.status(409).json({ error: e.message, code: "LEDGER_RECONCILIATION_REQUIRED" });
     if (e instanceof Error && e.message === "COMMISSION_PAYMENT_CONFLICT") {
       return res.status(409).json({ error: "Payment was processed by another request" });
     }
@@ -390,25 +384,28 @@ adminRouter.post("/commission/:id/approve", requirePermission("finance.write"), 
 
 adminRouter.post("/commission/:id/reject", requirePermission("finance.write"), async (req: AuthRequest, res) => {
   try {
-    const reason = String(req.body?.reason ?? "").trim();
-    if (reason.length < 3) return res.status(400).json({ error: "A rejection reason is required" });
+    const reason = parsePlainText(req.body?.reason, { min: 3, max: 500, multiline: true });
+    if (!reason) return res.status(400).json({ error: "A rejection reason of 3–500 characters is required" });
     const pay = await db.query.commissionPaymentsTable.findFirst({
       where: eq(commissionPaymentsTable.id, req.params.id),
     });
     if (!pay) return res.status(404).json({ error: "Payment not found" });
     if (!canReviewCommissionPayment(pay.status, "rejected")) return res.status(409).json({ error: `Payment is already ${pay.status}` });
-    const changed = await db
-      .update(commissionPaymentsTable)
-      .set({
-        status: "rejected",
-        rejectionNote: reason || null,
-        reviewedBy: req.user!.userId,
-        reviewedAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(and(eq(commissionPaymentsTable.id, pay.id), eq(commissionPaymentsTable.status, "pending")))
-      .returning({ id: commissionPaymentsTable.id });
-    if (changed.length !== 1) return res.status(409).json({ error: "Payment was processed by another request" });
+    const actor = await financeAdmin(req);
+    const changed = await db.transaction(async (tx) => {
+      const rows = await tx.update(commissionPaymentsTable)
+        .set({ status: "rejected", rejectionNote: reason, reviewedBy: actor.id, reviewedAt: new Date(), updatedAt: new Date() })
+        .where(and(eq(commissionPaymentsTable.id, pay.id), eq(commissionPaymentsTable.status, "pending")))
+        .returning({ id: commissionPaymentsTable.id });
+      if (rows.length !== 1) return false;
+      await tx.insert(auditLogTable).values({
+        id: id(), adminId: actor.id, adminName: actor.name,
+        action: "payment.reject", target: "commission_payment", targetId: pay.id,
+        details: { reason }, ip: actor.ip,
+      });
+      return true;
+    });
+    if (!changed) return res.status(409).json({ error: "Payment was processed by another request" });
     // Notify provider in real-time (DB insert + WS emit + push notification)
     await notifyUser({
       userId: pay.providerId,
@@ -419,18 +416,7 @@ adminRouter.post("/commission/:id/reject", requirePermission("finance.write"), a
       data: { paymentId: pay.id },
     
       email: { category: "transactional" },
-    });
-    const adminUser = await db.query.usersTable.findFirst({ where: eq(usersTable.id, req.user!.userId) });
-    await db.insert(auditLogTable).values({
-      id: id(),
-      adminId: req.user!.userId,
-      adminName: adminUser?.name ?? "Admin",
-      action: "payment.reject",
-      target: "commission_payment",
-      targetId: pay.id,
-      details: { reason },
-      ip: req.ip ?? null,
-    });
+    }).catch((error) => logger.warn({ err: error }, "Commission rejection notification failed"));
     return res.json({ success: true });
   } catch (e) {
     logger.error({ err: e }, "payments.reject error");

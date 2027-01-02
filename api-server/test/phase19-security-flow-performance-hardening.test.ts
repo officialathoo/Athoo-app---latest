@@ -55,7 +55,7 @@ test("production request firewall enforces HTTPS and IP plus bearer-token quotas
   assert.match(app, /GLOBAL_RATE_LIMIT_MAX/);
   assert.match(app, /AUTH_TOKEN_RATE_LIMIT_WINDOW_MS/);
   assert.match(app, /AUTH_TOKEN_RATE_LIMIT_MAX/);
-  assert.match(app, /auth-token:/);
+  assert.match(app, /sensitiveAccountKey\("auth-token", req\)/);
   assert.match(app, /authenticated token rate limit exceeded/);
   assert.match(app, /status\(429\)/);
   assert.match(app, /Invalid request payload/);
@@ -137,8 +137,8 @@ test("invoice verification is signed, rate-limited, non-PII and rendered as a re
 test("Render fails closed on scanner readiness and process-environment validation", () => {
   const render = read("render.yaml");
   const validator = read("scripts/tools/validate-environment.mjs");
-  assert.match(render, /startCommand: pnpm env:validate -- --process && pnpm db:migrate/);
-  assert.match(render, /healthCheckPath: \/api\/healthz\/deep/);
+  assert.match(render, /startCommand: node scripts\/tools\/validate-environment\.mjs --process && pnpm db:migrate/);
+  assert.match(render, /healthCheckPath: \/api\/healthz\/ready/);
   for (const key of [
     "UPLOAD_SCAN_MODE",
     "UPLOAD_SCANNER_URL",

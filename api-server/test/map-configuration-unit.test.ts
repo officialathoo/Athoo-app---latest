@@ -282,3 +282,16 @@ test("disabled runtime overrides preserve deployment configuration", () => {
     assert.equal(provider.tileProvider, "tomtom");
   });
 });
+
+test("tile readiness refuses authority placeholders and URL credentials before a provider request", () => {
+  for (const template of [
+    "https://{z}.example.test/{x}/{y}.png",
+    "https://user@example.test/{z}/{x}/{y}.png",
+    "https://example.test:{z}/{x}/{y}.png",
+  ]) {
+    withEnvironment({ NODE_ENV: "production", MAP_TILE_UPSTREAM_URL: template }, () => {
+      assert.equal(getMapConfigurationStatus().configured, false);
+      assert.throws(() => buildMapTileUpstreamUrl(12, 1000, 1000));
+    });
+  }
+});

@@ -1,3 +1,4 @@
+import { readBoundedUpstreamText } from "./outboundHttp.ts";
 import { db } from "@workspace/db";
 import { pushTokensTable, usersTable } from "@workspace/db/schema";
 import { eq, inArray } from "drizzle-orm";
@@ -269,12 +270,13 @@ async function sendExpoBatch(messages: PushMessage[]): Promise<PushBatchResult> 
         method: "POST",
         headers,
         body: JSON.stringify(expoMessages),
+        redirect: "error",
         signal: controller.signal,
       });
-      const text = await response.text();
+      const text = await readBoundedUpstreamText(response);
       if (!response.ok) {
         lastError = `expo_http_${response.status}`;
-        logger.warn({ status: response.status, attempt, body: text.slice(0, 500) }, "expo push rejected by provider");
+        logger.warn({ status: response.status, attempt }, "expo push rejected by provider");
         if (attempt < maxAttempts && isTransientExpoStatus(response.status)) {
           await sleep(retryDelayMs(response, attempt));
           continue;
@@ -405,7 +407,7 @@ async function sendHttpPushBatch(messages: PushMessage[]): Promise<PushBatchResu
         headers,
         body: JSON.stringify(body),
       }, config.timeoutMs);
-      const text = await response.text();
+      const text = await readBoundedUpstreamText(response);
       if (!response.ok) {
         logger.warn({ status: response.status, attempt, provider: "http_json" }, "HTTP push provider rejected delivery");
         if (attempt < maxAttempts && isTransientExpoStatus(response.status)) {
@@ -472,9 +474,10 @@ async function fetchExpoReceipts(tickets: PushTicketToken[]): Promise<{ invalidT
       method: "POST",
       headers,
       body: JSON.stringify({ ids: tickets.map((ticket) => ticket.id) }),
+      redirect: "error",
       signal: controller.signal,
     });
-    const text = await response.text();
+    const text = await readBoundedUpstreamText(response);
     if (!response.ok) {
       throw new Error(`expo_receipt_http_${response.status}:${text.slice(0, 250)}`);
     }

@@ -1,22 +1,34 @@
 import { Router, type Response } from "express";
 import { db } from "@workspace/db";
 import { bookingsTable, reportIssuesTable, usersTable } from "@workspace/db/schema";
-import { and, eq, desc, or } from "drizzle-orm";
+import { and, eq, desc, or, sql } from "drizzle-orm";
 import { requireAuth, requireAdmin, requirePermission, type AuthRequest } from "../middlewares/auth";
 import { logger } from "../lib/logger";
-import { createAdminNotification } from "../lib/adminNotifications";
+import { persistAdminNotification, publishAdminNotification } from "../lib/adminNotifications";
+import { persistAdminAction } from "../lib/adminAudit";
+import { parseClientRequestId, supportRequestIdentity } from "../lib/supportValidation";
+import { postgresFailure } from "../lib/emailClaimLock";
 import { parseReportIssue, parseReportReview, bookingReportCounterpart, isReportStatus } from "../lib/reportIssueValidation";
-import crypto from "crypto";
-
-function generateId(): string { return crypto.randomUUID(); }
 
 const userRouter = Router();
 const adminRouter = Router();
+const publicReportColumns = {
+  id: reportIssuesTable.id, bookingId: reportIssuesTable.bookingId, reporterId: reportIssuesTable.reporterId,
+  reporterName: reportIssuesTable.reporterName, reporterRole: reportIssuesTable.reporterRole, reportedId: reportIssuesTable.reportedId,
+  reportedName: reportIssuesTable.reportedName, category: reportIssuesTable.category, description: reportIssuesTable.description,
+  status: reportIssuesTable.status, resolvedAt: reportIssuesTable.resolvedAt, createdAt: reportIssuesTable.createdAt, updatedAt: reportIssuesTable.updatedAt,
+};
+function busy(error: unknown, res: Response) {
+  if (!["55P03", "40P01"].includes(postgresFailure(error).code)) return false;
+  res.status(503).set("Retry-After", "2").json({ error: "Reports are busy. Please try again.", code: "SUPPORT_BUSY" });
+  return true;
+}
 
 // POST /report-issues — authenticated user reports an issue
 userRouter.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
   const input = parseReportIssue(req.body);
-  if (!input) return res.status(400).json({ error: "Enter a valid category and description (up to 4,000 characters)." });
+  const clientRequestId = parseClientRequestId(req.body?.clientRequestId);
+  if (!input || clientRequestId === null) return res.status(400).json({ error: "Enter a valid category and description (up to 4,000 characters)." });
   const { bookingId, reportedId, reportedName, category, description } = input;
 
   try {
@@ -45,31 +57,43 @@ userRouter.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
     } else if (reportedId) {
       return res.status(400).json({ error: "Select a booking before reporting a participant." });
     }
+    const reporter = await db.query.usersTable.findFirst({ where: eq(usersTable.id, reporterId), columns: { name: true, role: true } });
+    if (!reporter) return res.status(404).json({ error: "User not found." });
     const report = {
-      id: generateId(),
+      id: supportRequestIdentity("report-issue", reporterId, clientRequestId),
       bookingId: bookingId || null,
       reporterId,
-      reporterName: (req.user as any).name || "Unknown",
-      reporterRole: req.user!.role,
+      reporterName: reporter.name || "Unknown",
+      reporterRole: reporter.role,
       reportedId: resolvedReportedId,
       reportedName: resolvedReportedName,
       category: category.trim(),
       description: description.trim(),
       status: "open",
     };
-    await db.insert(reportIssuesTable).values(report);
-    try {
-      await createAdminNotification({
+    const result = await db.transaction(async tx => {
+      await tx.execute(sql`SELECT set_config('lock_timeout', '5000', true)`);
+      const [created] = await tx.insert(reportIssuesTable).values(report).onConflictDoNothing({ target: reportIssuesTable.id }).returning(publicReportColumns);
+      if (!created) {
+        const [existing] = await tx.select(publicReportColumns).from(reportIssuesTable)
+          .where(and(eq(reportIssuesTable.id, report.id), eq(reportIssuesTable.reporterId, reporterId))).limit(1);
+        if (!existing || existing.bookingId !== report.bookingId || existing.reportedId !== report.reportedId ||
+            (!bookingId && existing.reportedName !== report.reportedName) || existing.category !== report.category || existing.description !== report.description) {
+          return { status: 409, body: { error: "This request was already submitted with different details.", code: "IDEMPOTENCY_CONFLICT" } } as const;
+        }
+        return { status: 200, body: { report: existing, duplicate: true } } as const;
+      }
+      const notification = await persistAdminNotification(tx, {
         title: `New reported issue (${report.category})`,
         message: `${report.reporterName} [ID ${report.reporterId}]${resolvedReportedName ? ` reported ${resolvedReportedName}${resolvedReportedPublicId ? ` [${resolvedReportedPublicId}]` : ` [ID ${resolvedReportedId}]`}` : ""}`,
-        type: "support",
-        link: `/reported-issues?focus=${encodeURIComponent(report.id)}`,
-      });
-    } catch (adminNotificationError) {
-      logger.error({ err: adminNotificationError }, "report issue admin notification error");
-    }
-    return res.status(201).json({ report });
+        type: "support", link: `/reported-issues?focus=${encodeURIComponent(report.id)}`,
+      }, `reported-issue:${report.id}`);
+      return { status: 201, body: { report: created }, notification } as const;
+    });
+    if ("notification" in result) publishAdminNotification(result.notification);
+    return res.status(result.status).json(result.body);
   } catch (e) {
+    if (busy(e, res)) return;
     logger.error({ err: e }, "report-issues create error");
     return res.status(500).json({ error: "Failed to submit report" });
   }
@@ -79,7 +103,7 @@ userRouter.post("/", requireAuth, async (req: AuthRequest, res: Response) => {
 userRouter.get("/mine", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const reports = await db
-      .select()
+      .select(publicReportColumns)
       .from(reportIssuesTable)
       .where(eq(reportIssuesTable.reporterId, req.user!.userId))
       .orderBy(desc(reportIssuesTable.createdAt));
@@ -114,16 +138,29 @@ adminRouter.patch("/:id", requirePermission("support.write"), async (req: AuthRe
   const { status, adminNote } = input;
 
   try {
-    const now = new Date();
-    const closed = status === "resolved" || status === "dismissed";
-    const [report] = await db.update(reportIssuesTable).set({
-      updatedAt: now,
-      ...(status !== undefined ? { status, resolvedBy: closed ? req.user!.userId : null, resolvedAt: closed ? now : null } : {}),
-      ...(adminNote !== undefined ? { adminNote: adminNote?.trim() || null } : {}),
-    }).where(eq(reportIssuesTable.id, req.params.id as string)).returning();
+    const report = await db.transaction(async tx => {
+      await tx.execute(sql`SELECT set_config('lock_timeout', '5000', true)`);
+      const [existing] = await tx.select().from(reportIssuesTable).where(eq(reportIssuesTable.id, req.params.id as string)).for("update");
+      if (!existing) return null;
+      const now = new Date();
+      const update: Partial<typeof reportIssuesTable.$inferInsert> = {};
+      if (status !== undefined && status !== existing.status) {
+        const closed = status === "resolved" || status === "dismissed";
+        Object.assign(update, { status, resolvedBy: closed ? req.user!.userId : null, resolvedAt: closed ? now : null });
+      }
+      if (adminNote !== undefined && adminNote !== existing.adminNote) update.adminNote = adminNote;
+      const fields = Object.keys(update);
+      if (!fields.length) return existing;
+      const [changed] = await tx.update(reportIssuesTable).set({ ...update, updatedAt: now })
+        .where(eq(reportIssuesTable.id, req.params.id as string)).returning();
+      await persistAdminAction(tx, req, "reported_issue_reviewed", "reported_issue", changed.id, { fields, ...(update.status ? { status: update.status } : {}) });
+      return changed;
+    });
     if (!report) return res.status(404).json({ error: "Report not found." });
     return res.json({ report });
-  } catch {
+  } catch (error) {
+    if (busy(error, res)) return;
+    logger.error({ err: error }, "report-issues update error");
     return res.status(500).json({ error: "Failed to update report" });
   }
 });

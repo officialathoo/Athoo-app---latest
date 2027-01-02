@@ -113,8 +113,10 @@ test("password change verifies the current password and revokes every session", 
   const auth = await source("api-server/src/routes/auth.ts");
   const screen = await source("athoo-app/components/screens/ChangePasswordScreen.tsx");
   assert.match(auth, /bcrypt\.compare\(currentPassword, user\.password\)/);
-  assert.match(auth, /revokeAllUserSessions\(req\.user!\.userId, "password_changed"\)/);
-  assert.match(auth, /biometricEnabled: false/);
+  assert.match(auth, /commitAccountPasswordChange\(\{[\s\S]*expectedPassword: user\.password/);
+  const sessions = await source("api-server/src/lib/session.ts");
+  assert.match(sessions, /return revokeAccountSessionsInTransaction\(tx, input\.userId, "password_changed"\)/);
+  assert.match(sessions, /expoPushToken: null, biometricEnabled: false/);
   assert.match(screen, /api\.setPassword/);
   assert.match(screen, /logout/);
 });

@@ -1,3 +1,4 @@
+import { discardUpstreamBody, readBoundedUpstreamJson } from "./outboundHttp.ts";
 import { logger } from "./logger";
 
 export type IceServerConfiguration = {
@@ -174,14 +175,16 @@ async function generateCloudflareTurnConfiguration(subjectId: string): Promise<R
           Accept: "application/json",
         },
         body: JSON.stringify({ ttl: settings.ttlSeconds }),
+        redirect: "error",
         signal: controller.signal,
       });
 
       if (!response.ok) {
+        await discardUpstreamBody(response);
         throw new Error(`Cloudflare TURN credential request failed with status ${response.status}`);
       }
 
-      const payload = await response.json() as { iceServers?: unknown };
+      const payload = await readBoundedUpstreamJson(response) as { iceServers?: unknown };
       const iceServers = sanitizeCloudflareIceServers(payload.iceServers);
       const hasTurn = iceServers.some((server) => {
         const urls = Array.isArray(server.urls) ? server.urls : [server.urls];

@@ -1,16 +1,20 @@
 import { isInProcessCacheEnabled } from "./lib/infrastructureConfiguration";
-import crypto from "crypto";
+import { ipKeyGenerator } from "express-rate-limit";
+import { verifyRequestToken } from "./middlewares/auth";
+import { signedAuthQuotaKey } from "./lib/requestAuthQuota";
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
-import pinoHttp from "pino-http";
+import type {} from "pino-http"; // Express req.log / res.log type augmentation
 import { rateLimit, rateLimitPublicFallback, RateLimitStoreUnavailable, getRateLimitStoreStatus } from "./lib/rateLimits";
 import router from "./routes";
 import { logger } from "./lib/logger";
+import { requestTrace } from "./lib/requestTrace";
 import { getPlatformSettings } from "./lib/admin";
 import { queueStats } from "./lib/queue";
-import { beginRequest, recordRequest } from "./lib/runtimeMetrics";
+import { beginRequest, recordRequest, matchedRouteLabel } from "./lib/runtimeMetrics";
+import { AUTH_ADMISSION_PATHS, authAdmissionOptions, authIdentityQuotaKey, canonicalAuthIdentity } from "./lib/authAdmission";
 import { getRuntimeEmailConfigurationStatus } from "./lib/email";
 import { getMapConfigurationStatus } from "./lib/mapConfiguration";
 import { getRuntimeMapOverrides } from "./lib/mapRuntime";
@@ -20,13 +24,14 @@ import { getStorageConfigurationStatus } from "./lib/storageProvider";
 import { getUploadScannerStatus } from "./lib/uploadScanner";
 import { getReleaseIdentity } from "./lib/releaseIdentity";
 import { getCallConfigurationStatus } from "./lib/callConfiguration";
+import { buildCompatibilityResponse, canonicalVersionedRead } from "./domain/apiCompatibility";
 
 const app: Express = express();
 // Disable weak ETag 304s on dynamic mobile/admin API data; Athoo uses realtime events and explicit client caching instead.
 app.disable("etag");
 
-const healthLimiterPaths = new Set(["/health", "/healthz", "/healthz/deep", "/healthz/metrics"]);
-const livenessPaths = new Set(["/", "/api/health", "/api/healthz", "/api/healthz/deep"]);
+const healthLimiterPaths = new Set(["/health", "/healthz", "/healthz/deep", "/healthz/ready", "/healthz/metrics"]);
+const livenessPaths = new Set(["/", "/api/health", "/api/healthz", "/api/healthz/deep", "/api/healthz/ready"]);
 
 const trustProxyRaw = String(process.env.TRUST_PROXY || "false").trim();
 let trustProxy: boolean | number | string = trustProxyRaw;
@@ -34,6 +39,48 @@ if (trustProxyRaw === "false") trustProxy = false;
 else if (trustProxyRaw === "true") trustProxy = 1;
 else if (/^\d+$/.test(trustProxyRaw)) trustProxy = Number(trustProxyRaw);
 app.set("trust proxy", trustProxy);
+
+// Canonicalize only exact, explicitly certified read aliases before every
+// path-sensitive middleware. One global quota/cache/auth path for both forms.
+app.use((req, res, next) => {
+  const canonical = canonicalVersionedRead(req.method, req.url);
+  if (canonical !== null) {
+    req.url = canonical;
+    res.setHeader("X-Athoo-API-Version", "1");
+  }
+  next();
+});
+
+app.use(requestTrace);
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const startedAt = performance.now();
+  const endActive = beginRequest();
+  let completed = false;
+  const complete = () => {
+    if (completed) return;
+    completed = true;
+    endActive();
+    const durationMs = performance.now() - startedAt;
+    const route = matchedRouteLabel(req.baseUrl, req.route?.path);
+    const statusCode = res.writableFinished ? res.statusCode : 499;
+    recordRequest(req.method, route, statusCode, durationMs);
+    const fields = { method: req.method, route, statusCode, durationMs: Math.round(durationMs), requestId: req.id };
+    if (durationMs >= Number(process.env.SLOW_REQUEST_MS || 1000) || statusCode >= 500) logger.warn(fields, "request completed");
+    else logger.info(fields, "request completed");
+  };
+  res.once("finish", complete);
+  res.once("close", complete);
+  next();
+});
+
+// Reuse the application sink, not request-derived child bindings (which Pino
+// serializes outside the logMethod hook). requestTrace supplies correlation.
+app.use((req, res, next) => {
+  req.log = logger;
+  res.log = logger;
+  next();
+});
 
 // Production API traffic must arrive over HTTPS. Reverse proxies such as Render
 // communicate the original scheme through X-Forwarded-Proto. Health probes and
@@ -46,48 +93,12 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   return res.status(426).json({ error: "HTTPS is required", code: "HTTPS_REQUIRED" });
 });
 
-app.use((req: Request, res: Response, next: NextFunction) => {
-  const startedAt = performance.now();
-  const endActive = beginRequest();
-  let completed = false;
-  const complete = () => {
-    if (completed) return;
-    completed = true;
-    endActive();
-    const durationMs = performance.now() - startedAt;
-    recordRequest(req.method, req.route?.path || req.path || req.originalUrl, res.statusCode, durationMs);
-    if (durationMs >= Number(process.env.SLOW_REQUEST_MS || 1000)) {
-      logger.warn({ method: req.method, path: req.path, statusCode: res.statusCode, durationMs: Math.round(durationMs), requestId: req.id }, "slow request");
-    }
-  };
-  res.once("finish", complete);
-  res.once("close", complete);
-  next();
-});
-
-app.use(
-  pinoHttp({
-    logger,
-    serializers: {
-      req(req) {
-        return { id: req.id, method: req.method, url: req.url?.split("?")[0] };
-      },
-      res(res) {
-        return { statusCode: res.statusCode };
-      },
-    },
-  }),
-);
-
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
   referrerPolicy: { policy: "no-referrer" },
   hsts: process.env.NODE_ENV === "production" ? { maxAge: 31_536_000, includeSubDomains: true, preload: true } : false,
 }));
 app.use((req: Request, res: Response, next: NextFunction) => {
-  const incoming = typeof req.headers["x-request-id"] === "string" ? req.headers["x-request-id"].trim() : "";
-  const requestId = /^[a-zA-Z0-9._:-]{8,128}$/.test(incoming) ? incoming : String(req.id);
-  res.setHeader("X-Request-Id", requestId);
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   next();
 });
@@ -115,13 +126,14 @@ app.use(
       return callback(new Error("CORS origin denied"));
     },
     credentials: true,
+    exposedHeaders: ["X-Request-Id", "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "RateLimit-Reset", "X-Athoo-API-Version"],
   }),
 );
 // Gzip/deflate compression for all responses (skip already-compressed payloads).
 // Cuts JSON response size ~70% on typical admin/list endpoints.
 app.use(compression({ threshold: 1024 }));
 
-app.use(["/api/health", "/api/healthz/deep"], (_req, res, next) => {
+app.use(["/api/health", "/api/healthz/deep", "/api/healthz/ready"], (_req, res, next) => {
   if (!app.locals.draining) return next();
   res.setHeader("Cache-Control", "no-store");
   res.status(503).json({ status: "draining" });
@@ -137,7 +149,7 @@ app.use(
     windowMs: GLOBAL_RATE_LIMIT_WINDOW_MS,
     max: GLOBAL_RATE_LIMIT_MAX,
     standardHeaders: true,
-    legacyHeaders: false,
+    legacyHeaders: true,
     skip: (req: Request) =>
       healthLimiterPaths.has(req.path.replace(/\/$/, "")) || req.method === "OPTIONS",
     message: { error: "Too many requests. Please slow down and try again." },
@@ -147,7 +159,7 @@ app.use(
 
 // Readiness calls may query the database and provider configuration.
 app.use(
-  ["/api/health", "/api/healthz/deep", "/api/healthz/metrics"],
+  ["/api/health", "/api/healthz/deep", "/api/healthz/ready", "/api/healthz/metrics"],
   rateLimit("readiness", {
     windowMs: 60_000,
     max: 60,
@@ -156,6 +168,12 @@ app.use(
     skip: (req: Request) => req.method === "OPTIONS",
     message: { error: "Too many readiness requests. Please try again later." },
   }),
+);
+
+// Limit rotating-identity credential stuffing and OTP abuse before body parsing.
+app.use(
+  [...AUTH_ADMISSION_PATHS],
+  rateLimit("auth-admission-ip", authAdmissionOptions(boundedRuntimeInt(process.env.AUTH_ADMISSION_RATE_LIMIT_MAX, 120, 20, 10000))),
 );
 
 const BODY_LIMIT = process.env.BODY_LIMIT || "2mb";
@@ -255,15 +273,15 @@ function safeString(value: unknown): string {
 }
 
 function normalizePhone(value: unknown): string {
-  return safeString(value).replace(/\s+/g, "");
+  return canonicalAuthIdentity(value);
 }
 
 function normalizeEmail(value: unknown): string {
-  return safeString(value).toLowerCase();
+  return typeof value === "string" && value.length <= 320 ? safeString(value).toLowerCase() : "";
 }
 
 function normalizeIdentifier(value: unknown): string {
-  return safeString(value).toLowerCase();
+  return canonicalAuthIdentity(value);
 }
 
 function requestIp(req: Request): string {
@@ -271,22 +289,15 @@ function requestIp(req: Request): string {
 }
 
 function authKey(prefix: string, identity: string, req: Request): string {
-  const cleanIdentity = identity.trim().toLowerCase();
-  if (cleanIdentity) return `${prefix}:${cleanIdentity}`;
-  return `${prefix}:ip:${requestIp(req)}`;
+  return authIdentityQuotaKey(prefix, identity, requestIp(req));
 }
 
 function sensitiveAccountKey(prefix: string, req: Request): string {
-  const authorization = safeString(req.headers.authorization);
-  const deviceId = safeString(req.headers["x-athoo-device-id"]);
-  const material = `${authorization}|${deviceId}|${requestIp(req)}`;
-  const digest = crypto.createHash("sha256").update(material).digest("base64url").slice(0, 32);
-  return `${prefix}:${digest}`;
+  return signedAuthQuotaKey(prefix, verifyRequestToken(req), ipKeyGenerator(requestIp(req)), process.env.RATE_LIMIT_REDIS_HMAC_KEY || process.env.JWT_SECRET!);
 }
 
-// A second general quota is keyed by the bearer credential rather than IP.
-// The IP limiter above still catches attackers rotating random/invalid tokens;
-// this layer prevents one valid token from overwhelming the API through many IPs.
+// The general authenticated quota now follows a verified account rather than
+// its replaceable bearer credential; invalid credentials share an IP bucket.
 const AUTH_TOKEN_RATE_LIMIT_WINDOW_MS = boundedRuntimeInt(
   process.env.AUTH_TOKEN_RATE_LIMIT_WINDOW_MS,
   60_000,
@@ -305,19 +316,15 @@ app.use(
     windowMs: AUTH_TOKEN_RATE_LIMIT_WINDOW_MS,
     max: AUTH_TOKEN_RATE_LIMIT_MAX,
     standardHeaders: true,
-    legacyHeaders: false,
+    legacyHeaders: true,
     skip: (req: Request) => {
       if (req.method === "OPTIONS" || healthLimiterPaths.has(req.path.replace(/\/$/, ""))) return true;
       return !/^Bearer\s+\S+$/i.test(safeString(req.headers.authorization));
     },
-    keyGenerator: (req: Request) => {
-      const authorization = safeString(req.headers.authorization);
-      const digest = crypto.createHash("sha256").update(authorization).digest("base64url").slice(0, 32);
-      return `auth-token:${digest}`;
-    },
+    keyGenerator: (req: Request) => sensitiveAccountKey("auth-token", req),
     handler: (req: Request, res: Response) => {
       logger.warn(
-        { path: req.path, method: req.method, ip: requestIp(req), requestId: req.id },
+        { method: req.method, requestId: req.id },
         "authenticated token rate limit exceeded",
       );
       res.status(429).json({
@@ -511,7 +518,7 @@ app.use(
   "/api/auth/forgot-password/send-otp",
   rateLimit("password-reset-send", {
     ...rateLimitConfig((req) =>
-      authKey("forgot-send-otp", normalizePhone(req.body?.phone), req),
+      authKey("forgot-send-otp", canonicalAuthIdentity(req.body?.identifier || req.body?.phone || req.body?.email), req),
     ),
     message: { error: "Too many password reset OTP requests. Please try again in 15 minutes." },
   }),
@@ -569,6 +576,23 @@ app.use(
     message: { error: "Too many registration attempts. Please try again in 15 minutes." },
   }),
 );
+
+// Compatibility discovery is intentionally independent of the database and
+// maintenance toggle. Global admission, HTTPS, CORS and request tracing have
+// already run. No version metadata may relax authentication or authorization.
+app.get("/api/compatibility", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const body = buildCompatibilityResponse(req.query);
+  if (!body) return res.status(400).json({ error: "Provide a valid native platform and release version.", code: "INVALID_CLIENT_VERSION" });
+  return res.json(body);
+});
+
+// Never accidentally expose writes or an unreviewed version namespace.
+app.use((req, res, next) => {
+  if (!/^\/api\/v[0-9]+(?:\/|$)/i.test(req.path)) return next();
+  res.set("Cache-Control", "no-store");
+  res.status(404).json({ error: "This versioned API route is not available.", code: "API_VERSION_ROUTE_UNAVAILABLE" });
+});
 
 // Maintenance mode — cached for 60 s to avoid a DB round-trip on every request.
 // Admin routes (/api/admin/*) and health checks are always allowed through.
@@ -763,7 +787,7 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
     res.status(400).json({ error: "Invalid request payload.", code: "INVALID_PAYLOAD" });
     return;
   }
-  logger.error({ err }, "unhandled route error");
+  logger.error({ errorType: err.name, requestId: _req.id }, "unhandled route error");
   res.status(500).json({ error: "Internal server error" });
 });
 

@@ -4,6 +4,7 @@ import test from "node:test";
 
 const account = readFileSync(new URL("../src/routes/account.ts", import.meta.url), "utf8");
 const addresses = readFileSync(new URL("../src/routes/addresses.ts", import.meta.url), "utf8");
+const addressMutations = readFileSync(new URL("../src/lib/savedAddressMutations.ts", import.meta.url), "utf8");
 const mobileApi = readFileSync(new URL("../../athoo-app/services/api.ts", import.meta.url), "utf8");
 const profile = readFileSync(new URL("../../athoo-app/app/(customer)/(tabs)/profile.tsx", import.meta.url), "utf8");
 const privacySecurity = readFileSync(new URL("../../athoo-app/components/screens/PrivacySecurityScreen.tsx", import.meta.url), "utf8");
@@ -32,9 +33,9 @@ test("identity changes prevent duplicate emails and revoke sessions", () => {
 });
 
 test("saved addresses enforce limits, duplicate prevention, coordinate validation, and atomic default switching", () => {
-  assert.match(addresses, /save up to 10 addresses/);
-  assert.match(addresses, /This address is already saved/);
+  assert.match(addressMutations, /save up to 10 addresses/);
+  assert.match(addressMutations, /This address is already saved/);
   assert.match(addresses, /parseCanonicalLocation/);
   assert.match(addresses, /assertLocationInActiveServiceArea/);
-  assert.match(addresses, /db\.transaction/);
+  assert.match(addressMutations, /db\.transaction/);
 });

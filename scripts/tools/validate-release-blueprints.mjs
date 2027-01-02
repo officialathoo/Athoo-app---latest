@@ -37,7 +37,7 @@ for (const key of [
   "BOOKING_ARRIVAL_MAX_ACCURACY_METERS", "SERVICE_COUNTRY_CODE", "SERVICE_COUNTRY_MIN_LAT", "SERVICE_COUNTRY_MAX_LAT",
   "SERVICE_COUNTRY_MIN_LNG", "SERVICE_COUNTRY_MAX_LNG", "LOCATION_MAX_ACCURACY_METERS",
   "LOCATION_CONFIRMATION_MAX_AGE_MS", "UPLOAD_SCAN_MODE", "UPLOAD_SCANNER_URL",
-  "UPLOAD_SCANNER_TOKEN", "UPLOAD_LEGACY_READ_POLICY", "UPLOAD_SECURITY_MAINTENANCE_ENABLED",
+  "UPLOAD_SCANNER_TOKEN", "UPLOADS_TEMPORARILY_PAUSED", "UPLOAD_LEGACY_READ_POLICY", "UPLOAD_SECURITY_MAINTENANCE_ENABLED",
   "INVOICE_VERIFICATION_SECRET", "AUTH_TOKEN_RATE_LIMIT_WINDOW_MS", "AUTH_TOKEN_RATE_LIMIT_MAX",
   "INVOICE_VERIFY_RATE_LIMIT_MAX",
 ]) {
@@ -59,14 +59,15 @@ for (const key of [
   "BOOKING_ARRIVAL_MAX_ACCURACY_METERS", "SERVICE_COUNTRY_CODE", "SERVICE_COUNTRY_MIN_LAT", "SERVICE_COUNTRY_MAX_LAT",
   "SERVICE_COUNTRY_MIN_LNG", "SERVICE_COUNTRY_MAX_LNG", "LOCATION_MAX_ACCURACY_METERS",
   "LOCATION_CONFIRMATION_MAX_AGE_MS", "UPLOAD_SCAN_MODE", "UPLOAD_SCANNER_URL",
-  "UPLOAD_SCANNER_TOKEN", "UPLOAD_LEGACY_READ_POLICY", "INVOICE_VERIFICATION_SECRET",
+  "UPLOAD_SCANNER_TOKEN", "UPLOADS_TEMPORARILY_PAUSED", "UPLOAD_LEGACY_READ_POLICY", "INVOICE_VERIFICATION_SECRET",
   "AUTH_TOKEN_RATE_LIMIT_WINDOW_MS", "AUTH_TOKEN_RATE_LIMIT_MAX", "INVOICE_VERIFY_RATE_LIMIT_MAX",
 ]) {
   if (!new RegExp(`- key: ${key}(?:\\n|\\r\\n)`).test(render)) errors.push(`render.yaml: missing ${key}`);
 }
 if (!/pnpm install --frozen-lockfile/.test(render)) errors.push("render.yaml: build must use the frozen lockfile");
-if (!/startCommand: pnpm env:validate -- --process && pnpm db:migrate && pnpm --filter @workspace\/api-server start/.test(render)) errors.push("render.yaml: environment-validation/migration/start command is not the certified sequence");
-if (!/healthCheckPath: \/api\/healthz\/deep/.test(render)) errors.push("render.yaml: deep production readiness health check is required");
+if (!/startCommand: node scripts\/tools\/validate-environment\.mjs --process && pnpm db:migrate && pnpm --filter @workspace\/api-server start/.test(render)) errors.push("render.yaml: environment-validation/migration/start command is not the certified sequence");
+if (!/healthCheckPath: \/api\/healthz\/ready/.test(render)) errors.push("render.yaml: operational readiness health check is required");
+requireText("api-server/src/routes/health.ts", /router.get\("\/healthz\/deep"[\s\S]*res.status\(certified \? 200 : 503\)/, "strict deep certification remains mandatory");
 
 const rootEas = JSON.parse(read("eas.json"));
 const appEas = JSON.parse(read("athoo-app/eas.json"));

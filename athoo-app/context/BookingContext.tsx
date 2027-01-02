@@ -71,6 +71,8 @@ export interface Booking {
   providerProfileImage?: string | null;
   providerProfileColor?: string | null;
   providerArrivedAt?: string;
+  pickedLat?: number | null;
+  pickedLng?: number | null;
   customerLat?: number | null;
   customerLng?: number | null;
   providerLat?: number | null;
