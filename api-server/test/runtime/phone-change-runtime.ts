@@ -42,7 +42,7 @@ test("phone change requires fresh proof, delivers to new phone, limits attempts,
   let requests = 0;
   const post = async (path:string,body:object,token=session.token) => {
     requests++;
-    const response = await fetch("http://127.0.0.1:"+addr.port+"/account/phone/"+path,{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+token,"x-athoo-device-id":device},body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+    const response = await fetch("http://127.0.0.1:"+addr.port+"/account/"+(path.startsWith("step-up/") ? path : "phone/"+path),{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+token,"x-athoo-device-id":device},body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
     return {status:response.status,body:await response.json()};
   };
   const clearCooldown = async () => db.update(phoneChangeRequestsTable).set({createdAt:new Date(Date.now()-120000)}).where(eq(phoneChangeRequestsTable.userId,id));
@@ -56,7 +56,12 @@ test("phone change requires fresh proof, delivers to new phone, limits attempts,
     const failed = await db.query.phoneChangeRequestsTable.findFirst({where:eq(phoneChangeRequestsTable.userId,id)});
     assert.ok(failed); assert.equal((await post("verify",{requestId:failed.id,code:deliveredCode})).status,400);
     await clearCooldown(); failDelivery = false;
-    const issued = await post("request",{newPhone:"+923000009772",password});
+    const oldProofIssued = await post("step-up/request",{action:"phone_change",channel:"phone"});
+    assert.equal(oldProofIssued.status,200,JSON.stringify(oldProofIssued.body));
+    assert.equal(deliveredNumber,"923000009771");
+    const oldProof = await post("step-up/verify",{action:"phone_change",channel:"phone",code:deliveredCode});
+    assert.equal(oldProof.status,200,JSON.stringify(oldProof.body));
+    const issued = await post("request",{newPhone:"+923000009772",verificationToken:oldProof.body.verificationToken});
     assert.equal(issued.status,200,JSON.stringify(issued.body)); assert.equal(deliveredNumber,"923000009772"); assert.match(deliveredCode,/^\d{6}$/); assert.equal(issued.body.code,undefined);
     const challenge = issued.body.requestId;
     assert.equal((await post("request",{newPhone,password})).status,429);
